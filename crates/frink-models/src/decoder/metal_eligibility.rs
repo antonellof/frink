@@ -681,6 +681,14 @@ impl Decoder {
     /// ([`Self::try_metal_moe_prefill_batch`]).
     #[cfg_attr(not(feature = "metal"), allow(dead_code))]
     pub(super) fn routing_is_plain_top_k(layer: &LayerWeights, config: &ModelConfig) -> bool {
+        Self::weighs_by_plain_softmax(layer, config)
+            && config.moe.selection == frink_moe::SelectionRule::BiasAfterGating
+    }
+
+    /// [`Self::routing_is_plain_top_k`] but for what the router ranks,
+    /// which is all a launch has to ask that is given the host's choice.
+    #[cfg_attr(not(feature = "metal"), allow(dead_code))]
+    pub(super) fn weighs_by_plain_softmax(layer: &LayerWeights, config: &ModelConfig) -> bool {
         matches!(config.moe.gating, frink_moe::GatingFunction::Softmax)
             // Every GPU router reads `normed2`; a model whose router
             // reads the raw layer input (`crate::router_input`) would

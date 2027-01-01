@@ -90,6 +90,7 @@ pub const FACTS: ArchFacts = ArchFacts {
         no_topk_renormalize: true,
         routed_weight_before_ffn: true,
         interleave_step_honoured: Some("src/models/llama4.cpp:6,49-51,64"),
+        selection: frink_moe::SelectionRule::Logits,
         ..ArchFacts::DEFAULT.moe
     },
     swa: SwaFacts {

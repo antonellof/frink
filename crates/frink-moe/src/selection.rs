@@ -21,17 +21,82 @@
 //! `(0, 1)`, so a bias of a given size reorders far more experts after
 //! the gating than before it.
 
-/// The higher score first, for every ranking of scores on the host.
-///
-/// A NaN of either sign is ahead of them all. It means the model's numbers
-/// have left their range, and a generation ends by name once its logits
-/// show that (#1205), so the NaN has to reach them: refusing to compare it
-/// was a panic, which ends a whole batch, and ranking it last would leave
-/// its expert out and answer as if nothing had happened.
-pub fn descending(a: f32, b: f32) -> std::cmp::Ordering {
-    match b.partial_cmp(&a) {
-        Some(order) => order,
-        None => b.is_nan().cmp(&a.is_nan()),
+pub use frink_quant::tie_order::{descending, TieOrder};
+
+use crate::GatingFunction;
+
+/// Where a run's routers rank, which decides the order of equal scores.
+/// Experts kept on the host change nothing: llama.cpp's argsort stays with
+/// the router, on Metal (seen in its scheduler's log for a file with every
+/// `_exps` tensor on the CPU).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RankedOn {
+    /// A CPU run, and one on a device whose kernels are not ggml-metal's.
+    Host,
+    /// A Metal run, with the most threads a threadgroup of the GPU has.
+    Metal { threads: usize },
+}
+
+/// What a router ranks, as far as ggml-metal tells it apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ranked {
+    /// `build_moe_ffn`'s own selection: the gated scores, or those plus
+    /// `exp_probs_b`.
+    Gated {
+        gating: GatingFunction,
+        biased: bool,
+    },
+    /// Anything else: the logits, with a bias or without one, a second
+    /// gating of them, scores some groups of which are masked, and a
+    /// selection whose graph asks for the ids before the scores.
+    Other,
+}
+
+impl RankedOn {
+    /// This process's.
+    pub fn this_run() -> Self {
+        #[cfg(feature = "metal")]
+        if frink_core::metal_dense_enabled() {
+            return Self::Metal {
+                threads: frink_core::metal_group_threads(),
+            };
+        }
+        Self::Host
+    }
+
+    /// [`Self::ties`] for a router of `n_expert` that ranks by `rule`,
+    /// where a kernel and not a route function of this crate takes them.
+    pub fn router(
+        self,
+        rule: SelectionRule,
+        gating: GatingFunction,
+        biased: bool,
+        n_expert: usize,
+    ) -> TieOrder {
+        self.ties(rule.ranked(gating, biased), n_expert)
+    }
+
+    /// The order of `n_expert` of them. ggml-metal fuses a router where
+    /// `ggml_metal_fusion_check_topk_moe` matches it, and ranks any other
+    /// with its argsort (#1193).
+    pub fn ties(self, ranked: Ranked, n_expert: usize) -> TieOrder {
+        /// `GGML_METAL_TOPK_MOE_MAX_EXPERTS`.
+        const MOST_FUSED: usize = 1024;
+        let Self::Metal { threads } = self else {
+            return TieOrder::LowestIndex;
+        };
+        let fused = match ranked {
+            Ranked::Gated { gating, biased } => match gating {
+                GatingFunction::Softmax => !biased,
+                GatingFunction::Sigmoid | GatingFunction::SqrtSoftplus => biased,
+            },
+            Ranked::Other => false,
+        };
+        if fused && n_expert <= MOST_FUSED {
+            TieOrder::LowestIndex
+        } else {
+            TieOrder::MetalSort { threads }
+        }
     }
 }
 
@@ -46,6 +111,14 @@ pub enum SelectionRule {
     /// `top_k(logits + bias)`: `bienenelfe1.cpp:138`. The group filter is
     /// not applied, because the ids bypass `build_moe_ffn`'s selection.
     BiasBeforeGating,
+    /// `top_k(logits)`, whatever the gating: `llama4`, in `build_moe_ffn`.
+    /// Two logits may round to one sigmoid, so ranking that is not the same.
+    Logits,
+    /// `top_k(sigmoid(logits))`, whatever the gating: `grovemoe`, which
+    /// weighs by the softmax, in `build_moe_ffn`.
+    SecondSigmoid,
+    /// [`Self::BiasAfterGating`] in `k2-horizon.cpp`'s own value router.
+    ValueRouter,
 }
 
 impl SelectionRule {
@@ -59,6 +132,11 @@ impl SelectionRule {
         probs: &[f32],
         bias: Option<&[f32]>,
     ) -> Vec<f32> {
+        match self {
+            Self::Logits => return logits.to_vec(),
+            Self::SecondSigmoid => return logits.iter().map(|&l| crate::sigmoid(l)).collect(),
+            Self::BiasAfterGating | Self::BiasBeforeGating | Self::ValueRouter => {}
+        }
         let Some(bias) = bias else {
             return probs.to_vec();
         };
@@ -68,8 +146,8 @@ impl SelectionRule {
             "exp_probs_b must have one entry per expert"
         );
         let ranked = match self {
-            Self::BiasAfterGating => probs,
             Self::BiasBeforeGating => logits,
+            _ => probs,
         };
         ranked.iter().zip(bias).map(|(s, b)| s + b).collect()
     }
@@ -79,8 +157,17 @@ impl SelectionRule {
     /// supplies the ids, and the masked scores are never read.
     pub(crate) fn masks_groups(self) -> bool {
         match self {
-            Self::BiasAfterGating => true,
-            Self::BiasBeforeGating => false,
+            Self::BiasAfterGating | Self::Logits | Self::SecondSigmoid => true,
+            Self::BiasBeforeGating | Self::ValueRouter => false,
+        }
+    }
+
+    /// What ggml-metal is asked to rank.
+    pub(crate) fn ranked(self, gating: GatingFunction, biased: bool) -> Ranked {
+        match self {
+            Self::BiasBeforeGating if biased => Ranked::Other,
+            Self::BiasAfterGating | Self::BiasBeforeGating => Ranked::Gated { gating, biased },
+            Self::Logits | Self::SecondSigmoid | Self::ValueRouter => Ranked::Other,
         }
     }
 }
@@ -89,7 +176,8 @@ impl SelectionRule {
 mod tests {
     use super::descending;
     use super::SelectionRule::{BiasAfterGating, BiasBeforeGating};
-    use crate::{route_top_k_biased, route_top_k_grouped_biased, GatingFunction};
+    use super::{Ranked, SelectionRule, TieOrder};
+    use crate::{route_top_k_biased, route_top_k_grouped_biased, GatingFunction, RankedOn};
 
     fn sigmoid(x: f32) -> f32 {
         1.0 / (1.0 + (-x).exp())
@@ -122,6 +210,7 @@ mod tests {
                 GatingFunction::Sigmoid,
                 false,
                 1.0,
+                RankedOn::Host,
             )
         };
         let after = route(BiasAfterGating);
@@ -146,6 +235,7 @@ mod tests {
                 GatingFunction::Sigmoid,
                 true,
                 1.0,
+                RankedOn::Host,
             )
         };
         let after = route(BiasAfterGating);
@@ -165,6 +255,7 @@ mod tests {
             GatingFunction::Sigmoid,
             true,
             1.0,
+            RankedOn::Host,
         );
         let before3 = route_top_k_biased(
             &LOGITS,
@@ -174,6 +265,7 @@ mod tests {
             GatingFunction::Sigmoid,
             true,
             1.0,
+            RankedOn::Host,
         );
         // sigmoid + b: [0.95, 0.5, 2.38, 1.52] -> {2, 3};
         // l + b:       [3.0, 0.0, 1.5, 1.4]    -> {0, 2}.
@@ -193,8 +285,26 @@ mod tests {
             GatingFunction::Sigmoid,
             GatingFunction::SqrtSoftplus,
         ] {
-            let a = route_top_k_biased(&LOGITS, None, BiasAfterGating, 2, gating, true, 1.0);
-            let b = route_top_k_biased(&LOGITS, None, BiasBeforeGating, 2, gating, true, 1.0);
+            let a = route_top_k_biased(
+                &LOGITS,
+                None,
+                BiasAfterGating,
+                2,
+                gating,
+                true,
+                1.0,
+                RankedOn::Host,
+            );
+            let b = route_top_k_biased(
+                &LOGITS,
+                None,
+                BiasBeforeGating,
+                2,
+                gating,
+                true,
+                1.0,
+                RankedOn::Host,
+            );
             assert_eq!(a.expert_ids, b.expert_ids, "{gating:?}");
             assert_eq!(a.weights, b.weights, "{gating:?}");
         }
@@ -215,11 +325,100 @@ mod tests {
                 GatingFunction::Sigmoid,
                 false,
                 1.0,
+                RankedOn::Host,
             )
         };
         // Groups {0, 1} and {2, 3}; the first wins on its top two, so
         // the grouped rule takes both of its experts.
         assert_eq!(route(BiasAfterGating).expert_ids, vec![0, 1]);
         assert_eq!(route(BiasBeforeGating).expert_ids, vec![0, 3]);
+    }
+
+    /// Which routers ggml-metal fuses, as its log showed them for the
+    /// fixtures of each graph (#1193).
+    ///
+    /// Sabotage: fuse a softmax with a bias, or a sigmoid without; red.
+    #[test]
+    fn a_router_ggml_metal_does_not_fuse_is_ranked_by_its_argsort() {
+        use GatingFunction::{Sigmoid, Softmax, SqrtSoftplus};
+        let metal = RankedOn::Metal { threads: 1024 };
+        let sort = TieOrder::MetalSort { threads: 1024 };
+        let gated = |gating, biased| Ranked::Gated { gating, biased };
+        for (ranked, fused) in [
+            (gated(Softmax, false), true),       // qwen3moe
+            (gated(Softmax, true), false),       // ernie4_5-moe
+            (gated(Sigmoid, false), false),      // smallthinker
+            (gated(Sigmoid, true), true),        // glm4moe
+            (gated(SqrtSoftplus, true), true),   // deepseek4
+            (gated(SqrtSoftplus, false), false), // by the rule alone
+            (Ranked::Other, false),              // gpt-oss
+        ] {
+            let want = if fused { TieOrder::LowestIndex } else { sort };
+            assert_eq!(metal.ties(ranked, 6), want, "{ranked:?}");
+            assert_eq!(metal.ties(ranked, 1025), sort, "{ranked:?}");
+            assert_eq!(RankedOn::Host.ties(ranked, 6), TieOrder::LowestIndex);
+        }
+    }
+
+    /// On the CPU as on Metal: `llama4` ranks its logits, which differ where
+    /// their sigmoids are both 1, and `grovemoe` a sigmoid, which is equal
+    /// where its softmax is not (`llama-graph.cpp:2592-2600`).
+    ///
+    /// Sabotage: rank `probs` under either rule; red.
+    #[test]
+    fn two_graphs_rank_something_other_than_they_weigh_by() {
+        let logits = [30.0, 40.0, 1.0];
+        let pick = |rule, gating| {
+            let on = RankedOn::Host;
+            route_top_k_biased(&logits, None, rule, 1, gating, false, 1.0, on).expert_ids
+        };
+        assert_eq!(sigmoid(30.0), sigmoid(40.0));
+        assert_eq!(pick(SelectionRule::Logits, GatingFunction::Sigmoid), [1]);
+        assert_eq!(pick(BiasAfterGating, GatingFunction::Sigmoid), [0]);
+        assert_eq!(
+            pick(SelectionRule::SecondSigmoid, GatingFunction::Softmax),
+            [0]
+        );
+        assert_eq!(pick(BiasAfterGating, GatingFunction::Softmax), [1]);
+    }
+
+    /// Five saturated sigmoids of six: what each route takes of equal scores.
+    ///
+    /// Sabotage: hand any of the routes the other order; red.
+    #[test]
+    fn a_route_takes_equal_scores_in_its_graphs_order() {
+        use GatingFunction::{Sigmoid, Softmax};
+        let logits = [-1.0, 50.0, 60.0, 41.0, 51.0, 61.0];
+        let on = RankedOn::Metal { threads: 1024 };
+        let sorted =
+            TieOrder::MetalSort { threads: 1024 }.top_k(&[0.0, 1.0, 1.0, 1.0, 1.0, 1.0], 2);
+        assert_eq!(sorted, [1, 3]);
+        let plain = |on| crate::route_top_k(&logits, 2, Sigmoid, false, on).expert_ids;
+        assert_eq!(plain(on), sorted);
+        assert_eq!(plain(RankedOn::Host), [1, 2]);
+        let by = |rule, gating, bias: Option<&[f32]>, groups| {
+            route_top_k_grouped_biased(&logits, bias, rule, groups, 1, 2, gating, false, 1.0, on)
+                .expert_ids
+        };
+        let none = [0.0; 6];
+        assert_eq!(by(BiasAfterGating, Sigmoid, Some(&none), 1), [1, 2]);
+        assert_eq!(
+            by(SelectionRule::ValueRouter, Sigmoid, Some(&none), 1),
+            sorted
+        );
+        // The two graphs that rank something other than they weigh by.
+        assert_eq!(by(SelectionRule::Logits, Sigmoid, None, 1), [5, 2]);
+        assert_eq!(by(SelectionRule::SecondSigmoid, Softmax, None, 1), sorted);
+        assert_eq!(by(BiasAfterGating, Softmax, None, 1), [5, 2]);
+        // Two groups of equal sums, then the survivors of one.
+        let group = TieOrder::MetalSort { threads: 1024 }.top_k(&[2.0; 2], 1)[0];
+        let in_group = by(BiasAfterGating, Sigmoid, None, 2);
+        assert!(in_group.iter().all(|e| e / 3 == group), "{in_group:?}");
+        // gpt-oss ranks the logits: two that differ are never equal.
+        let near = [1.0, 30.0, 30.000002, 2.0];
+        assert_eq!(
+            crate::route_top_k_softmax_weight(&near, 1, on).expert_ids,
+            [2]
+        );
     }
 }

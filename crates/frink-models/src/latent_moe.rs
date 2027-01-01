@@ -146,6 +146,7 @@ pub fn kimi_latent_moe_forward(
         cfg.n_experts_active,
         cfg.moe_renormalize,
         cfg.routed_scaling_factor,
+        frink_moe::RankedOn::this_run(),
     );
     weights.routed.observe_if_watched(&decision.expert_ids);
 

@@ -181,6 +181,12 @@ pub(crate) fn experts<'a>(
             func,
             given: hashed,
             selection_bias: plan.selection_bias.as_ref(),
+            ties: frink_moe::RankedOn::this_run().router(
+                frink_moe::SelectionRule::BiasAfterGating,
+                m.routing.gating,
+                plan.selection_bias.is_some(),
+                m.routed.router.rows(),
+            ),
             sum,
             scale: match m.routing.scale {
                 0.0 => 1.0,

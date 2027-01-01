@@ -577,6 +577,13 @@ pub fn metal_dense_enabled() -> bool {
     Metal::dense_enabled()
 }
 
+/// [`frink_metal::gpu::probe_group_threads`], asked once.
+#[cfg(feature = "metal")]
+pub fn metal_group_threads() -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| frink_metal::gpu::probe_group_threads().unwrap_or(1024))
+}
+
 /// Whether dense [`WeightMatrix::apply`] should try CUDA first (when
 /// built with `--features cuda`).
 ///

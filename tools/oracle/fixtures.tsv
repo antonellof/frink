@@ -560,6 +560,7 @@ seed_oss_tiny                            match                        make_seed_
 smallthinker_nowindow_tiny               match                        make_smallthinker_fixture.py OUT --no-window
 smallthinker_swa2_tiny                   match                        make_smallthinker_fixture.py OUT --swa-period 2
 smallthinker_tiny                        match                        make_smallthinker_fixture.py OUT
+smallthinker_wide_tiny                   match                        make_smallthinker_fixture.py OUT --wide
 smollm3_tiny                             match                        make_smollm3_fixture.py OUT
 spark25_model_rope_tiny                  match                        make_spark25_fixture.py OUT --model-rope
 spark25_nowindow_tiny                    both-fail                    make_spark25_fixture.py OUT --no-window  # refusal evidence: spark2-5.cpp:5 reads the window REQUIRED (#470)

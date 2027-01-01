@@ -211,7 +211,7 @@ fn the_fused_bias_kernels_match_the_dispatch_pairs_they_replaced_bit_for_bit() {
                 top_k as u32,
                 true,
                 1,
-                bias,
+                bias.map(|b| (b, frink_quant::tie_order::TieOrder::LowestIndex)),
             )
             .unwrap()
         });

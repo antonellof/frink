@@ -71,6 +71,9 @@ pub enum RouteGate<'a> {
         sum: ScoreSum,
         /// `expert_weights_scale`, 1 for none.
         scale: f32,
+        /// Which of equal scores is taken: whether ggml-metal fuses this
+        /// graph's router decides it (`frink_moe::RankedOn::router`).
+        ties: frink_quant::tie_order::TieOrder,
         /// The batch's experts where the router does not choose them
         /// (`ffn_gate_tid2eid`), `[n_tokens][top_k]`: it weighs them alone.
         given: Option<&'a [i32]>,

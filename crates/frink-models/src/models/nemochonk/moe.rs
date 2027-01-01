@@ -70,6 +70,7 @@ impl LatentMoe {
                     GatingFunction::Sigmoid,
                     hp.expert_weights_norm,
                     hp.expert_weights_scale,
+                    frink_moe::RankedOn::this_run(),
                 )
             })
             .collect();

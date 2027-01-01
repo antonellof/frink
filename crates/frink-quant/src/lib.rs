@@ -31,6 +31,7 @@ pub mod low_bit;
 pub mod nvfp4;
 /// The base-3 trit formats, ggml's `TQ1_0` and PrismML's `PTQ1_0`.
 pub mod ternary;
+pub mod tie_order;
 pub use iq4_xs_q8::{dot_iq4_xs_q8_k, dot_iq4_xs_q8_k_scalar};
 pub mod fingerprint;
 pub mod iq_q8k;

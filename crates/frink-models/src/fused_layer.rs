@@ -666,6 +666,7 @@ mod tests {
                 top_k,
                 frink_moe::GatingFunction::Softmax,
                 true,
+                frink_moe::RankedOn::this_run(),
             );
             let logit: f32 = shared_gate.iter().zip(&normed).map(|(g, x)| g * x).sum();
             let scale = 1.0 / (1.0 + (-logit).exp());

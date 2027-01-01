@@ -409,6 +409,7 @@ fn experts_are_scored_each_and_chosen_with_a_bias() {
                 scale,
                 func,
                 given.is_some(),
+                frink_quant::tie_order::TieOrder::LowestIndex,
             )
             .unwrap();
             got = vec![i, w];

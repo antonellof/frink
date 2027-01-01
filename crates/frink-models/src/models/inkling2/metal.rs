@@ -209,6 +209,7 @@ impl Inkling2Engine {
             ffn_norm: &l.ffn_norm,
             router,
             exp_probs_b: l.exp_probs_b.as_deref(),
+            ties: super::graph::ties(l),
             experts: InklingExperts {
                 gate_up: gu.bytes.as_slice(),
                 gate_up_kind: plane_kind(gu, "ffn_gate_up_exps kind")?,

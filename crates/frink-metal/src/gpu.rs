@@ -240,6 +240,15 @@ pub fn probe_recommended_working_set_bytes() -> Option<u64> {
     Some(device.recommendedMaxWorkingSetSize())
 }
 
+/// The most threads a threadgroup of this GPU has, which bounds the blocks
+/// of ggml-metal's argsort ([`frink_quant::tie_order`]). ggml reads the
+/// limit of its own pipeline, which a GPU may set lower; on an M5 both are
+/// 1024.
+pub fn probe_group_threads() -> Option<usize> {
+    let device = MTLCreateSystemDefaultDevice()?;
+    Some(device.maxThreadsPerThreadgroup().width)
+}
+
 /// Whether the GPU works in the CPU's memory. `None` without a device.
 pub fn probe_shared_memory() -> Option<bool> {
     let device = MTLCreateSystemDefaultDevice()?;

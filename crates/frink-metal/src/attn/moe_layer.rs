@@ -323,7 +323,10 @@ fn encode_moe_layer_fused(
             norm_topk_prob || oai.is_some(),
             1,
             // gpt-oss: `ffn_gate_inp.bias` on the logits before selection.
-            oai.as_ref().map(|o| &*o.router_bias.buffer),
+            oai.as_ref().map(|o| {
+                let ties = crate::score_order::argsort_ties(device);
+                (&*o.router_bias.buffer, ties)
+            }),
         )?;
         mrs.end_op(&srcs, &dsts);
     }
