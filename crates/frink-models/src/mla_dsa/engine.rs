@@ -88,7 +88,8 @@ pub struct Header {
     /// Whether each block's answers are normed before the residual takes
     /// them ([`PostNorms`]).
     pub post_norms: bool,
-    /// The n-gram memory, where there is one. Only beside `streams`.
+    /// The n-gram memory, where there is one. It writes into the streams:
+    /// a family that sets it sets `streams` too, and [`load`] panics if not.
     pub(crate) engram: Option<EngramHeader>,
 }
 
@@ -628,10 +629,14 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
             None => None,
             Some(block) => Some(Residual::load(file, block, hp.n_layer, d)?),
         },
-        engram: match header.engram.zip(streams.as_ref()) {
+        engram: match header.engram {
             None => None,
-            // `HY_V4_FLASH_ENGRAM_EPS`, whatever the file's own epsilon is.
-            Some((of, s)) => Some(load_engram(file, of, (s.count(), d), f32::EPSILON)?),
+            Some(of) => {
+                let s = streams.as_ref();
+                let s = s.expect("`Header::engram` is only set beside `Header::streams`");
+                // `HY_V4_FLASH_ENGRAM_EPS`, whatever the file's own epsilon is.
+                Some(load_engram(file, of, (s.count(), d), f32::EPSILON)?)
+            }
         },
         streams,
     };
