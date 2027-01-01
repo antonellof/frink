@@ -205,6 +205,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Metal device present
         run: system_profiler SPDisplaysDataType | head -20
+      # A virtual GPU: ggml-metal multiplies nothing on it, and goldens held to
+      # libllama's own spread have twice that here (ADR 0011).
       # `--no-fail-fast`: only this runner has this GPU, so a red suite must
       # not hide what the ones after it say. The steps after a red one run
       # too, and the job still ends red.

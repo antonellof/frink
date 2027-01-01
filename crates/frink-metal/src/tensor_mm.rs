@@ -62,6 +62,16 @@ pub(crate) fn has_tensor() -> bool {
     })
 }
 
+/// Whether ggml-metal multiplies matrices on this process's GPU
+/// (`has_simdgroup_reduction`). Every Apple silicon Mac has what it asks for. A
+/// virtual machine's GPU, as GitHub's Macs have, does not, and there libllama
+/// computes the products, the softmax and the sorts between them on the CPU.
+pub(crate) fn ggml_multiplies_here() -> bool {
+    MTLCreateSystemDefaultDevice().is_some_and(|d| {
+        d.supportsFamily(MTLGPUFamily::Apple7) || d.supportsFamily(MTLGPUFamily::Metal3)
+    })
+}
+
 /// Tokens and rows per GEMM tile on this device: `(batch, rows)`.
 pub(crate) fn mm_tile() -> (usize, usize) {
     if has_tensor() {
@@ -474,12 +484,15 @@ mod tests {
             [F::Metal3, F::Metal4, F::Apple5, F::Apple6, F::Apple7].map(|f| d.supportsFamily(f));
         let _ = writeln!(
             std::io::stderr(),
-            "GPU {}: [Metal3, Metal4, Apple5, Apple6, Apple7] {has:?}, bfloat {}, tensor units {}",
+            "GPU {}: [Metal3, Metal4, Apple5, Apple6, Apple7] {has:?}, ggml multiplies {}, \
+             bfloat {}, tensor units {}",
             d.name(),
+            super::ggml_multiplies_here(),
             super::has_bfloat(),
             super::has_tensor(),
         );
         let off = std::env::var("FRINK_METAL_BF16").as_deref() == Ok("0");
         assert_eq!(super::has_bfloat(), (has[0] || has[3]) && !off);
+        assert_eq!(super::ggml_multiplies_here(), has[0] || has[4]);
     }
 }
