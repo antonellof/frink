@@ -123,35 +123,21 @@ pub fn launch_q8_0_matvec(
     )
 }
 
-/// CUDA-kernel-equivalent MSL source for a fused Q4_0 dequant+dot
-/// kernel: same one-threadgroup-per-row / threadgroup-reduction
-/// structure as `Q8_0_MATVEC_KERNEL_SRC`, but unpacking Q4_0's 18-byte
-/// blocks (2-byte `half` scale + 16 bytes of packed 4-bit nibbles, low
-/// nibble = element `i`, high nibble = element `i+16`, both biased by
-/// -8) to mirror `frink_quant::dot_q4_0_f32_scalar`'s exact math and
-/// Dense f32 matvec (every MoE GGUF ships the router `ffn_gate_inp` as
-/// F32, so this is on the decode hot path 16-plus times per token).
-///
-/// ggml-metal `kernel_mul_mv_t_t_impl<float, float>` port: `NR0 = 2`
-/// output rows per threadgroup, `NSG` simdgroups splitting the reduction
-/// axis between them, per-lane partials folded by `simd_sum` and then
-/// across simdgroups through threadgroup memory
-/// (`helper_mv_reduce_and_write`). Consecutive lanes read consecutive
-/// columns, so every load coalesces.
-///
-/// It replaces a one-thread-per-row kernel, which for a `64 x 2048`
-/// router meant the entire GEMM ran as a *single* 64-thread threadgroup
-/// on one GPU core with each lane striding its own 8 KB row: ~1.1-1.8
-/// ms/tok on OLMoE (see the MoE decode diagnosis in
-/// `4dc195e5:docs/plans/llama-cpp-parity-push.md`).
-///
-/// Host dispatches `ceil(rows/2)` threadgroups of `32 * nsg` threads.
-pub const F32_MATVEC_KERNEL_SRC: &str = r#"
+/// The source of a plain type's matvec: [`F32_MATVEC_KERNEL_SRC`] says how
+/// it runs.
+macro_rules! plain_matvec_src {
+    ($name:literal, $weight:literal) => {
+        concat!(
+            r#"
 #include <metal_stdlib>
 using namespace metal;
 
-kernel void f32_matvec(
-    device const float* weights [[buffer(0)]],
+kernel void "#,
+            $name,
+            r#"(
+    device const "#,
+            $weight,
+            r#"* weights [[buffer(0)]],
     device const float* x [[buffer(1)]],
     device float* out [[buffer(2)]],
     constant uint& cols [[buffer(3)]],
@@ -205,7 +191,39 @@ kernel void f32_matvec(
         }
     }
 }
-"#;
+"#
+        )
+    };
+}
+
+/// CUDA-kernel-equivalent MSL source for a fused Q4_0 dequant+dot
+/// kernel: same one-threadgroup-per-row / threadgroup-reduction
+/// structure as `Q8_0_MATVEC_KERNEL_SRC`, but unpacking Q4_0's 18-byte
+/// blocks (2-byte `half` scale + 16 bytes of packed 4-bit nibbles, low
+/// nibble = element `i`, high nibble = element `i+16`, both biased by
+/// -8) to mirror `frink_quant::dot_q4_0_f32_scalar`'s exact math and
+/// Dense f32 matvec (every MoE GGUF ships the router `ffn_gate_inp` as
+/// F32, so this is on the decode hot path 16-plus times per token).
+///
+/// ggml-metal `kernel_mul_mv_t_t_impl<float, float>` port: `NR0 = 2`
+/// output rows per threadgroup, `NSG` simdgroups splitting the reduction
+/// axis between them, per-lane partials folded by `simd_sum` and then
+/// across simdgroups through threadgroup memory
+/// (`helper_mv_reduce_and_write`). Consecutive lanes read consecutive
+/// columns, so every load coalesces.
+///
+/// It replaces a one-thread-per-row kernel, which for a `64 x 2048`
+/// router meant the entire GEMM ran as a *single* 64-thread threadgroup
+/// on one GPU core with each lane striding its own 8 KB row: ~1.1-1.8
+/// ms/tok on OLMoE (see the MoE decode diagnosis in
+/// `4dc195e5:docs/plans/llama-cpp-parity-push.md`).
+///
+/// Host dispatches `ceil(rows/2)` threadgroups of `32 * nsg` threads.
+pub const F32_MATVEC_KERNEL_SRC: &str = plain_matvec_src!("f32_matvec", "float");
+
+/// The same over half rows, widened as they are read
+/// (`kernel_mul_mv_f16_f32`).
+pub const F16_MATVEC_KERNEL_SRC: &str = plain_matvec_src!("f16_matvec", "half");
 
 /// ggml-metal `kernel_mul_mv_q4_0_f32` / `mul_vec_q_n_f32_impl` port:
 /// `N_R0=4` rows per simdgroup, `NSG=2` simdgroups (64 threads → 8 rows

@@ -117,11 +117,7 @@ impl VisionOps for MetalOps {
         let x = self.s.upload(&ordered).map_err(device)?;
         let e = first.rows();
         let conv = |s: &mut VisionSession, m: &Matrix| {
-            let w = match m {
-                Matrix::F32 { data, .. } => VisionWeight::PatchKernel(data),
-                _ => weight_rows(m, 0, e),
-            };
-            s.matmul(w, e, k, None, &x, n).map_err(device)
+            s.conv(weight_rows(m, 0, e), e, k, &x, n).map_err(device)
         };
         let sum = conv(&mut self.s, first)?;
         for m in &kernels[1..] {

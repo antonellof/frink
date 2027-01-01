@@ -45,18 +45,18 @@ include!("common/mmproj_minicpmv_goldens.rs");
 /// kernels' order. Half's relative step is 2^-11, and the encoder has
 /// five products between the image and a row.
 ///
-/// Measured on an Apple M5 Max (2026-12-19), the CPU encoder matching
+/// Measured on an Apple M5 Max without its tensor units (2027-01-01), the CPU encoder matching
 /// libmtmd within [`TOL`] on every golden:
 ///
 /// | golden | max | mean |
 /// |---|---|---|
-/// | qwen2vl_small | 2.58e-2 | 5.31e-3 |
-/// | qwen2vl_large | 4.00e-2 | 6.13e-3 |
-/// | qwen2vl_f16 | 1.78e-2 | 4.18e-3 |
-/// | qwen25vl_wide | 5.04e-2 | 7.88e-3 |
-/// | qwen25vl_grid | 8.49e-2 | 9.60e-3 |
-/// | qwen3vl_small | 1.88e-2 | 1.78e-3 |
-/// | qwen3vl_large | 1.84e-2 | 1.80e-3 |
+/// | qwen2vl_small | 2.19e-2 | 4.70e-3 |
+/// | qwen2vl_large | 3.99e-2 | 6.11e-3 |
+/// | qwen2vl_f16 | 1.54e-2 | 3.76e-3 |
+/// | qwen25vl_wide | 5.03e-2 | 7.79e-3 |
+/// | qwen25vl_grid | 8.41e-2 | 9.28e-3 |
+/// | qwen3vl_small | 1.95e-2 | 1.73e-3 |
+/// | qwen3vl_large | 1.88e-2 | 1.81e-3 |
 ///
 /// The smallest change to an op that was tried, GELU without its cubic
 /// term, moves the max to 0.10 to 0.54 and the mean to 0.020 to 0.043
@@ -67,11 +67,15 @@ include!("common/mmproj_minicpmv_goldens.rs");
 /// 1.6 times the worst mean, under every sabotage's.
 ///
 /// That was without the patch kernel's cut on tensor units (#1160). With it
-/// `qwen25vl_wide` is the worst there, at 0.104: farther from libmtmd's CPU
+/// `qwen25vl_wide` was the worst there, at 0.104: farther from libmtmd's CPU
 /// and nearer its Metal (0.13 before, 0.06 after), which is itself 0.13 from
 /// that CPU (#1178). Without tensor units the table holds. Activations handed
 /// over in f32, which the tensor units cut to 11 bits, took 45 of the 54 images
-/// nearer libmtmd's Metal and 7 farther.
+/// nearer libmtmd's Metal and 7 farther. The kernel by rows and width, and not
+/// the GEMM for every product, took 37 nearer and 3 farther, by 3% at most
+/// (#1200). Against a libmtmd whose flash attention covers these heads too, as
+/// Frink's does, it is 40 and none. No limit here sees that change:
+/// `frink-metal`'s `a_product_the_gemm_does_not_take_rounds_nothing` holds it.
 ///
 /// With tensor units none of this judges: every tower here has heads ggml-metal
 /// has no flash kernel for, and with such a kernel added libmtmd's own Metal is
