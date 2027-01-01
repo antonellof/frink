@@ -326,22 +326,25 @@ mod tests {
             ("time mix's shape", |e| time7(e).r_k = vec![1.0; 3].into()),
             ("wrong layer", |e| time7(e).first_value = None),
         ];
-        let six: [(&str, Edit); 2] = [
-            ("time mix's shape", |e| time6(e).lerp = vec![1.0; 3].into()),
+        let six: [(&str, Edit); 1] =
+            [("time mix's shape", |e| time6(e).lerp = vec![1.0; 3].into())];
+        // The gate is in Q8_0 there; an F16 one is held in F32.
+        let six_q8: [(&str, Edit); 2] = [
+            six[0],
             ("`time_mix_w2` is not in F32", |e| {
                 let time = time6(e);
                 std::mem::swap(&mut time.mix_up[4], &mut time.gate);
             }),
         ];
         for (file, own) in [
-            ("rwkv7_gpu_tiny", &seven),
-            ("rwkv7_gpu_q8_tiny", &seven),
-            ("arwkv7_gpu_tiny", &seven),
-            ("arwkv7_gpu_q8_tiny", &seven),
-            ("rwkv6_gpu_tiny", &six),
-            ("rwkv6_gpu_q8_tiny", &six),
-            ("rwkv6qwen2_gpu_tiny", &six),
-            ("rwkv6qwen2_gpu_q8_tiny", &six),
+            ("rwkv7_gpu_tiny", &seven[..]),
+            ("rwkv7_gpu_q8_tiny", &seven[..]),
+            ("arwkv7_gpu_tiny", &seven[..]),
+            ("arwkv7_gpu_q8_tiny", &seven[..]),
+            ("rwkv6_gpu_tiny", &six[..]),
+            ("rwkv6_gpu_q8_tiny", &six_q8[..]),
+            ("rwkv6qwen2_gpu_tiny", &six[..]),
+            ("rwkv6qwen2_gpu_q8_tiny", &six_q8[..]),
         ] {
             for (why, edit) in every.iter().chain(own) {
                 let mut engine = load(file);
