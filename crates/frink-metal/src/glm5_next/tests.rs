@@ -224,7 +224,7 @@ fn choices_are_the_hosts(own_read: bool) {
                 stride,
                 n,
                 start,
-                ix,
+                (ix, frink_quant::tie_order::Columns::Cells),
                 w,
             )
             .unwrap();

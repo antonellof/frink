@@ -19,6 +19,8 @@ use frink_core::weight_matrix::WeightMatrix;
 use super::NemochonkHparams;
 use crate::models::deepseek4::graph::mul_mat;
 use crate::sparse_index;
+use frink_moe::RankedOn;
+use frink_quant::tie_order::Columns;
 
 /// `build_norm(x, w, b, LLM_NORM)`: ggml's LayerNorm, then the weight,
 /// then the bias.
@@ -183,6 +185,7 @@ impl Attention {
         let scale = 1.0 / (width as f32).sqrt();
         let mut weights = mul_mat(&ix.proj, x, n);
         weights.iter_mut().for_each(|w| *w *= scale);
+        let columns = Columns::Cells.count(start + n, 1);
         for (i, row) in held.chunks_exact_mut(total).enumerate() {
             let seen = start + i + 1;
             if seen <= top_k {
@@ -195,7 +198,7 @@ impl Attention {
                 keys,
                 seen,
             );
-            for p in sparse_index::top(&scores, top_k) {
+            for p in sparse_index::top(&scores, top_k, columns, RankedOn::this_run()) {
                 row[p] = true;
             }
         }

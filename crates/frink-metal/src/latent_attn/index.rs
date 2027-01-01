@@ -15,11 +15,14 @@ use crate::gpu::{resident_f32_shared, MetalError, MulMmSgLaunch};
 use crate::index_rotation::encode_index_rotation;
 use crate::rope_positions::RopePositions;
 use crate::row_store::{store_rows, RowStore};
+use frink_quant::tie_order::Columns;
 
 /// Keys that stand for blocks of positions (`indexer_compressor_*`).
 pub struct PoolMetal<'a> {
     /// Positions a block holds.
     pub block: usize,
+    /// What ggml ranks to choose among the blocks.
+    pub columns: Columns,
     /// Reads the layer's input, or with `projected` the normed keys.
     pub gate: MulMmSgLaunch<'a>,
     /// `[block][dim]`.
@@ -300,7 +303,7 @@ impl LatentPass {
             score_stride(scored),
             n,
             start,
-            b,
+            (b, ix.pool.as_ref().map_or(Columns::Cells, |p| p.columns)),
             HeadWeights::PerToken(At::of(weights)),
         )?;
         let shape = crate::choice_trace::Shape {

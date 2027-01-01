@@ -103,3 +103,59 @@ fn a_nan_comes_first_whatever_its_sign() {
         assert_eq!(TieOrder::LowestIndex.top_k(&scores, 3), [2, 1, 3]);
     }
 }
+
+/// `ggml_metal_top_k.txt` is `ggml_top_k` on an M5 at the pin, over rows
+/// whose last columns are masked (`tools/oracle/top_k_ties.cpp`).
+///
+/// The masked columns count for the kernel, and change nothing in the sort.
+///
+/// Sabotage: sort past 128 columns; the lowest index up to there; the
+/// order of `seen` columns; each red.
+#[test]
+fn a_masked_row_is_cut_as_ggml_metals_top_k_cuts_it() {
+    let (mut lines, mut not_lowest, mut not_by_seen) = (0, 0, 0);
+    for line in include_str!("ggml_metal_top_k.txt").lines() {
+        let words: Vec<usize> = line.split(' ').map(|w| w.parse().unwrap()).collect();
+        let ([n, kinds, seen], want) = words.split_first_chunk().unwrap();
+        let mut scores = row(*n, *kinds as u32);
+        scores[*seen..].fill(f32::NEG_INFINITY);
+        let kept = |ties: TieOrder, scores: &[f32]| {
+            let mut ids = ties.top_k(scores, want.len());
+            ids.sort_unstable();
+            ids
+        };
+        let ties = TieOrder::of_metal_top_k(*n, 1024);
+        assert_eq!(
+            kept(ties, &scores),
+            want,
+            "{n} columns, {kinds} kinds, {seen} seen"
+        );
+        lines += 1;
+        not_lowest += usize::from(kept(TieOrder::LowestIndex, &scores) != want);
+        assert_eq!(
+            kept(ties, &scores[..*seen]),
+            want,
+            "{n} columns, {seen} alone"
+        );
+        let by_seen = TieOrder::of_metal_top_k(*seen, 1024);
+        not_by_seen += usize::from(kept(by_seen, &scores) != want);
+    }
+    assert_eq!(lines, 108);
+    assert!(not_lowest > 0, "a rule that is the lowest index throughout");
+    assert!(not_by_seen > 0, "no row tells the columns from those seen");
+}
+
+/// The counts libllama's Metal log shows for a cache of 256 cells, and where
+/// each rule steps (`kpool_pad`, `get_n_kv`, `n_blk`).
+#[test]
+fn the_columns_are_those_the_graphs_make() {
+    let pools = |held| Columns::Pools.count(held, 4);
+    assert_eq!([pools(1), pools(255), pools(256)], [64, 64, 128]);
+    assert_eq!([pools(511), pools(512)], [128, 192]);
+    let cells = |held| Columns::CellPools.count(held, 3);
+    assert_eq!([cells(1), cells(256), cells(257)], [86, 86, 171]);
+    let runs = |held| Columns::Runs.count(held, 3);
+    assert_eq!([runs(0), runs(256), runs(257)], [86, 86, 171]);
+    assert_eq!(Columns::Cells.count(0, 1), 256);
+    assert_eq!(Columns::Cells.count(257, 1), 512);
+}
