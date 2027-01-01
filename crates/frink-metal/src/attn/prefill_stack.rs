@@ -18,7 +18,6 @@ fn encode_prefill_dense_layer(
     n_heads: usize,
     batch: usize,
     hidden_dim: usize,
-    rope_layout: MetalRope,
     rope: EncodedRope<'_>,
     positions: EncodedPositions<'_>,
     rms_eps: f32,
@@ -116,7 +115,7 @@ fn encode_prefill_dense_layer(
     // the KV store and the attention exactly as the projections left
     // them, which is what `ggml` does when the graph never builds the
     // `ggml_rope_ext` node.
-    if let Some((rope_theta, ff_buf)) = rope {
+    if let Some((rope_layout, rope_theta, ff_buf)) = rope {
         spans.span(cmd_buf, encoder, "pf_rope")?;
         let qk: &[&ProtocolObject<dyn MTLBuffer>] = if own_kv.is_some() {
             &[q_buf, k_buf]
@@ -639,10 +638,10 @@ impl StackRun<'_> {
                 self.n_heads,
                 self.batch,
                 hidden_dim,
-                self.rope_layout,
-                layer
-                    .rope
-                    .map(|r| (r.theta, ff.as_ref().map(|b| b.buffer.as_ref()))),
+                layer.rope.map(|r| {
+                    let ff = ff.as_ref().map(|b| b.buffer.as_ref());
+                    (self.rope_layout.on(&r), r.theta, ff)
+                }),
                 positions.encoded(),
                 self.rms_eps,
                 self.gelu_ffn,

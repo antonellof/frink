@@ -56,7 +56,7 @@ use crate::act_plane::{ActElem, ActPlane};
 pub use crate::altup::{AltupMetal, LayerAltupMetal};
 use crate::argmax::encode_argmax;
 pub use crate::decode_dense::{
-    launch_decode_dense_stack, AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal,
+    launch_decode_dense_stack, AttnExtras, AttnMixer, Beside, DenseFfnMetal, DenseLayerMetal,
     EmbdGatherMetal, LayerKv, ShortConvMixer, TokenMixer,
 };
 pub(crate) use crate::dispatch::dispatch_counted;

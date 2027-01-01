@@ -77,6 +77,7 @@ fn prefill_attn_block_matches_cpu_and_updates_kv() {
         LayerRope {
             theta: 10000.0,
             freq_factors: None,
+            attn_factor: None,
         },
         RopePositions::Run(start_pos),
         None,
@@ -165,6 +166,7 @@ fn q8_0_kv_prefill_matches_f16_path() {
         LayerRope {
             theta: 10000.0,
             freq_factors: None,
+            attn_factor: None,
         },
         RopePositions::Run(0),
         None,
@@ -184,6 +186,7 @@ fn q8_0_kv_prefill_matches_f16_path() {
         LayerRope {
             theta: 10000.0,
             freq_factors: None,
+            attn_factor: None,
         },
         RopePositions::Run(0),
         None,
@@ -241,6 +244,7 @@ fn q4_kv_prefill_matches_f16_path() {
     let layer_rope = LayerRope {
         theta: 10000.0,
         freq_factors: None,
+        attn_factor: None,
     };
     let (attn_f16, _, _) = launch_prefill_attn_block(
         &q,
@@ -336,6 +340,7 @@ fn q4_append_packs_groups_that_span_heads() {
             LayerRope {
                 theta: 10000.0,
                 freq_factors: None,
+                attn_factor: None,
             },
             RopePositions::Run(0),
             None,

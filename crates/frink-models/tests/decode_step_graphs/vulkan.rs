@@ -95,6 +95,9 @@ const MIN_SERVED: usize = 49;
 ///   convolution beside attention, so it declines both layers, and each
 ///   Q8_0 matrix is a submission of its own. Within rounding on lavapipe
 ///   (2027-01-01): worst 1.4e-3 against a bound of 1.9e-2.
+/// - `quark_wide_q8`: declined as `quark_q8` is, 995 submissions. Within
+///   rounding on lavapipe (2027-01-01): worst 5.0e-3 against a bound of
+///   3.0e-2.
 pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "gemma_kv_q8",
     "grovemoe_q8",
@@ -107,6 +110,7 @@ pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "llama_q6k",
     "plamo2_q8_out",
     "quark_q8",
+    "quark_wide_q8",
     "qwen3_kv_q8",
     "qwen3vlmoe_q8",
 ];

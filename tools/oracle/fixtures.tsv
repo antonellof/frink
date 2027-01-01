@@ -291,6 +291,8 @@ quark_no_sinks_tiny                      both-fail                    make_quark
 quark_plain_tiny                         match                        make_quark_fixture.py OUT --plain
 quark_q8_tiny                            match                        make_quark_fixture.py OUT --q8
 quark_tiny                               match                        make_quark_fixture.py OUT
+quark_wide_q8_tiny                       match                        make_quark_fixture.py OUT --wide-q8
+quark_wide_tiny                          match                        make_quark_fixture.py OUT --wide
 raon1_open_tiny                          match                        make_raon1_fixture.py OUT --open
 raon1_q8_tiny                            match                        make_raon1_fixture.py OUT --q8
 raon1_tiny                               match                        make_raon1_fixture.py OUT

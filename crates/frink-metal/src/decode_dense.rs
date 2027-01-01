@@ -14,9 +14,10 @@ use crate::attn::{
     encode_gqa_with_kv, encode_kv_store_append, encode_rope, resident_attn_extras, LayerRope,
     MetalKvBuffers, MetalRope, RopeTarget, ScratchCaps,
 };
-use crate::elem::{encode_gelu_mul, encode_scale, encode_vec_add};
+use crate::beside_attention::encode_channel_lerp;
+use crate::elem::encode_vec_add;
 use crate::embd::{encode_get_rows, EmbdKind, RowIds};
-use crate::glu::encode_silu_mul;
+use crate::glu::{encode_glu_act, GluMetal};
 use crate::gpu::{
     compute_encoder_concurrent, encode_matvec, resident_f32_shared, resident_weight_buffer,
     shared_metal, MatvecLaunch, MetalError,
@@ -25,7 +26,11 @@ use crate::kernel_timing::SpanClock;
 use crate::mem_ranges::MemRanges;
 use crate::norm::{encode_add_rms_norm, encode_rms_norm};
 use crate::ple::{PerLayerGateMetal, PleInputMetal};
-use crate::timing::{commit_wait_note, SubmitClock};
+use crate::residual::ResidualScales;
+use crate::scratch_pool::Scratch;
+use crate::shortconv::{encode_shortconv_mixer, ConvMixerBufs};
+use crate::timing::{commit_wait_note, CommittedEarly, SubmitClock};
+use crate::value_anchor::{anchors_fit, encode_value_anchor, AnchorBufs, ValueAnchorMetal};
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
 use std::sync::Arc;
@@ -211,10 +216,8 @@ pub struct DenseLayerMetal<'a> {
     /// What the layer does with Gemma 3n's four streams; on every layer of a
     /// stack that has its `streams`, and on none of another.
     pub streams: Option<LayerAltupMetal<'a, MatvecLaunch<'a>>>,
-    /// Granite's `residual_scale`: both branch outputs (the mixer's and
-    /// the FFN's) are multiplied by it before their residual add
-    /// (`granite-hybrid.cpp:236-238`, and again after the FFN).
-    pub residual_scale: Option<f32>,
+    /// The factors of its two residual adds.
+    pub residual: ResidualScales,
 }
 
 /// A layer's gated FFN and the norm in front of it.
@@ -241,9 +244,19 @@ pub enum TokenMixer<'a> {
     Mamba1(crate::ssm_decode::Mamba1Mixer<'a>),
     /// A Mamba-2 block (`crate::ssm_decode`).
     Mamba2(crate::ssm_decode::Mamba2Mixer<'a>),
-    /// Attention AND a Mamba-2 block over the same normed input, their
-    /// outputs summed before the residual (`falcon-h1.cpp:137-161`).
-    Parallel(AttnMixer<'a>, crate::ssm_decode::Mamba2Mixer<'a>),
+    /// Attention and another block over the same normed input.
+    Parallel(AttnMixer<'a>, Beside<'a>),
+}
+
+/// What runs beside attention, and how its output joins attention's before
+/// the residual.
+#[allow(clippy::large_enum_variant)]
+pub enum Beside<'a> {
+    /// A Mamba-2 block, summed (`falcon-h1.cpp:137-161`).
+    Mamba2(crate::ssm_decode::Mamba2Mixer<'a>),
+    /// A short convolution, toward which attention's output moves by one
+    /// weight a channel (`quark.cpp:196-213`, `crate::beside_attention`).
+    ShortConv(ShortConvMixer<'a>, &'a Arc<[f32]>),
 }
 
 impl<'a> TokenMixer<'a> {
@@ -252,6 +265,14 @@ impl<'a> TokenMixer<'a> {
         match self {
             Self::Attention(a) | Self::Parallel(a, _) => Some(a),
             Self::ShortConv(_) | Self::Mamba1(_) | Self::Mamba2(_) => None,
+        }
+    }
+
+    /// The short convolution, alone or beside attention.
+    fn conv(&self) -> Option<&ShortConvMixer<'a>> {
+        match self {
+            Self::ShortConv(c) | Self::Parallel(_, Beside::ShortConv(c, _)) => Some(c),
+            _ => None,
         }
     }
 }
@@ -286,6 +307,8 @@ pub struct AttnMixer<'a> {
     pub rope: Option<LayerRope<'a>>,
     /// Sliding-window size for this layer (`None` = full causal).
     pub window: Option<usize>,
+    /// Its part in the value residual; on every layer of a stack or on none.
+    pub value_anchor: Option<ValueAnchorMetal<'a>>,
 }
 
 impl DenseLayerMetal<'_> {
@@ -339,7 +362,7 @@ pub fn launch_decode_dense_stack(
     output: Option<&MatvecLaunch<'_>>,
     argmax_only: bool,
     embd: Option<&EmbdGatherMetal<'_>>,
-    gelu_ffn: bool,
+    act: GluMetal,
     ple: Option<&PleInputMetal<'_, MatvecLaunch<'_>>>,
     streams: Option<&AltupMetal<MatvecLaunch<'_>>>,
 ) -> Result<Vec<f32>, MetalError> {
@@ -372,8 +395,14 @@ pub fn launch_decode_dense_stack(
     for layer in layers.iter() {
         match &layer.mixer {
             TokenMixer::Attention(a) | TokenMixer::Parallel(a, _) => {
-                if let TokenMixer::Parallel(_, m) = &layer.mixer {
-                    assert_eq!(m.out_rows(), hidden_dim);
+                match &layer.mixer {
+                    TokenMixer::Parallel(_, Beside::Mamba2(m)) => {
+                        assert_eq!(m.out_rows(), hidden_dim)
+                    }
+                    TokenMixer::Parallel(_, Beside::ShortConv(c, mix)) => {
+                        assert!(c.fits(hidden_dim) && mix.len() == hidden_dim)
+                    }
+                    _ => {}
                 }
                 let kv = &kvs[a.kv.slot()];
                 assert_eq!(a.q.rows, n_heads * kv.head_dim);
@@ -383,13 +412,7 @@ pub fn launch_decode_dense_stack(
                     kv.head_dim,
                 );
             }
-            TokenMixer::ShortConv(c) => {
-                let (n, l) = (c.windows.n(), c.windows.l_cache());
-                assert_eq!(n, hidden_dim, "lfm2.cpp: the conv is n_embd wide");
-                assert_eq!(c.in_proj.rows, 3 * n);
-                assert_eq!(c.out_proj.rows, n);
-                assert_eq!(c.taps.len(), n * l);
-            }
+            TokenMixer::ShortConv(c) => assert!(c.fits(hidden_dim), "the conv is n_embd wide"),
             TokenMixer::Mamba1(m) => assert_eq!(m.out_rows(), hidden_dim),
             TokenMixer::Mamba2(m) => assert_eq!(m.out_rows(), hidden_dim),
         }
@@ -411,6 +434,17 @@ pub fn launch_decode_dense_stack(
             crate::altup::check_layer(l, hidden_dim, layer.ffn.as_ref().map_or(0, |f| f.gate.rows));
         }
     }
+    let anchors = || {
+        let of = |a: &'_ AttnMixer<'_>| kvs[a.kv.slot()].n_kv_heads;
+        layers.iter().map(move |l| {
+            l.mixer
+                .attn()
+                .map_or((None, 0), |a| (a.value_anchor.as_ref(), of(a)))
+        })
+    };
+    if !anchors_fit(anchors(), hidden_dim) {
+        return Err(MetalError::Unsupported("a value residual cut in two"));
+    }
     if let Some(ends) = streams {
         crate::altup::check_ends(ends, hidden_dim);
     }
@@ -422,10 +456,7 @@ pub fn launch_decode_dense_stack(
     // output through the attention buffer, so both are sized for it.
     let conv_width = layers
         .iter()
-        .filter_map(|l| match &l.mixer {
-            TokenMixer::ShortConv(c) => Some(c.windows.n()),
-            _ => None,
-        })
+        .filter_map(|l| l.mixer.conv().map(|c| c.windows.n()))
         .max()
         .unwrap_or(0);
     // What the Mamba blocks keep in the Q, K/V, attention and gate
@@ -434,7 +465,7 @@ pub fn launch_decode_dense_stack(
         .iter()
         .filter_map(|l| match &l.mixer {
             TokenMixer::Mamba1(m) => Some(m.widths()),
-            TokenMixer::Mamba2(m) | TokenMixer::Parallel(_, m) => Some(m.widths()),
+            TokenMixer::Mamba2(m) | TokenMixer::Parallel(_, Beside::Mamba2(m)) => Some(m.widths()),
             _ => None,
         })
         .fold(crate::ssm_decode::ScratchNeed::default(), |acc, w| {
@@ -463,6 +494,7 @@ pub fn launch_decode_dense_stack(
                 .max(l.per_layer.as_ref().map_or(0, |p| p.gate.rows))
                 .max(l.streams.as_ref().map_or(0, crate::altup::wide))
         })
+        .chain(anchors().map(|(a, _)| a.map_or(0, ValueAnchorMetal::logits)))
         .max()
         .unwrap()
         .max(ssm.gate)
@@ -533,6 +565,15 @@ pub fn launch_decode_dense_stack(
         })
         .collect::<Result<Vec<_>, MetalError>>()?;
 
+    // Layer 0's values, for the layers that mix them in. Held to the end.
+    let v0 = match layers[0].mixer.attn() {
+        Some(a) if a.value_anchor.is_some() => {
+            let kv = &kvs[a.kv.slot()];
+            let n = kv.n_kv_heads * kv.head_dim;
+            Some(Scratch::take(device, &[n]).ok_or(MetalError::BufferAllocFailed)?)
+        }
+        _ => None,
+    };
     // Held to the end of the call: the plane is read by every layer.
     let ple_guard = match ple {
         Some(p) => Some(crate::ple::borrow_ple_scratch(device, p.plane_elems(1))?),
@@ -556,6 +597,8 @@ pub fn launch_decode_dense_stack(
     let clock = SubmitClock::start();
     let mut cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;
     let early = crate::timing::early_commit_layer(layers.len());
+    // Waited for before any buffer above goes back, whichever way this ends.
+    let mut first = CommittedEarly::default();
     // Gemma-style post-norms ("sandwich"), and Gemma-4's per-layer gate
     // and output scale: these layers take the EAGER residual path below,
     // which is what makes concurrent encode safe here.
@@ -640,7 +683,9 @@ pub fn launch_decode_dense_stack(
             // buffer against the previous one, so the tracker restarts.
             encoder.endEncoding();
             cmd_buf.commit();
-            cmd_buf = queue.commandBuffer().ok_or(MetalError::CommandFailed)?;
+            let next = queue.commandBuffer().ok_or(MetalError::CommandFailed);
+            first.hold(cmd_buf);
+            cmd_buf = next?;
             encoder = compute_encoder_concurrent(&cmd_buf)?;
             mrs = MemRanges::new();
         }
@@ -728,37 +773,16 @@ pub fn launch_decode_dense_stack(
                 )?;
             }
             TokenMixer::ShortConv(c) => {
-                // `lfm-base.cpp:26-110`: `bcx = in_proj(x)` into the Q
-                // buffer (sized for it above), the conv and its gate into
-                // the attention buffer, `out_proj` into `o`, which is
-                // where the attention arm leaves its branch too.
-                let in_w = resident_weight_buffer(device, c.in_proj.weights)?;
-                let out_w = resident_weight_buffer(device, c.out_proj.weights)?;
-                let taps = resident_f32_shared(device, c.taps)?;
-                let win = c.windows.buffer();
-                spans.span(&cmd_buf, &mut encoder, "conv_in_proj")?;
-                mrs.begin_op(&encoder, &[x_buf], &[q_buf]);
-                encode_matvec(&encoder, device, &c.in_proj, &in_w, x_buf, q_buf)?;
-                mrs.end_op(&[x_buf], &[q_buf]);
+                // Its branch ends in `o`, as the attention arm's does, and
+                // goes through the shared tail below.
                 spans.span(&cmd_buf, &mut encoder, "shortconv")?;
-                mrs.begin_op(&encoder, &[q_buf, win], &[attn_buf, win]);
-                crate::shortconv::encode_shortconv_step(
-                    &encoder,
-                    device,
-                    c.windows,
-                    c.window,
-                    &taps.buffer,
-                    q_buf,
-                    attn_buf,
-                )?;
-                mrs.end_op(&[q_buf, win], &[attn_buf, win]);
-                spans.span(&cmd_buf, &mut encoder, "conv_out_proj")?;
-                mrs.begin_op(&encoder, &[attn_buf], &[o_buf]);
-                encode_matvec(&encoder, device, &c.out_proj, &out_w, attn_buf, o_buf)?;
-                mrs.end_op(&[attn_buf], &[o_buf]);
-                // Into the shared tail below with the layer's own norms
-                // and FFN, which is the whole of the conv layer's
-                // difference from an attention layer.
+                let b = ConvMixerBufs {
+                    x: x_buf,
+                    bcx: q_buf,
+                    y: attn_buf,
+                    out: o_buf,
+                };
+                encode_shortconv_mixer(&encoder, &mut mrs, device, c, &b)?;
             }
             TokenMixer::Attention(attn) | TokenMixer::Parallel(attn, _) => {
                 assert_eq!(attn.o.rows, hidden_dim);
@@ -792,6 +816,19 @@ pub fn launch_decode_dense_stack(
                     mrs.begin_op(&encoder, &[x_buf], &[q_buf]);
                     encode_matvec(&encoder, device, &attn.q, &q_w, x_buf, q_buf)?;
                     mrs.end_op(&[x_buf], &[q_buf]);
+                }
+
+                if let (Some(anchor), Some(v0)) = (&attn.value_anchor, &v0) {
+                    spans.span(&cmd_buf, &mut encoder, "value_anchor")?;
+                    let b = AnchorBufs {
+                        x: x_buf,
+                        z: gate_buf,
+                        v: v_buf,
+                        v0: v0.buf(0),
+                    };
+                    encode_value_anchor(
+                        &encoder, &mut mrs, device, anchor, &b, n_kv_heads, head_dim, 1,
+                    )?;
                 }
 
                 // Skipped entirely when the layer has no biases and no QK-norm:
@@ -840,7 +877,7 @@ pub fn launch_decode_dense_stack(
                     encode_rope(
                         &encoder,
                         device,
-                        rope_layout,
+                        rope_layout.on(&layer_rope),
                         RopeTarget {
                             vecs: q_buf,
                             n_heads: n_heads as u32,
@@ -911,11 +948,32 @@ pub fn launch_decode_dense_stack(
                 tail.encode_o_bias(&encoder, &mut mrs, device, o_buf, hidden_dim, 1)?;
             }
         }
-        // `falcon-h1.cpp:156-160`: the Mamba-2 block over the same normed
-        // input, into `down` (free here: the previous layer's FFN output
-        // was folded into this layer's `attn_norm` above), then summed
-        // into the attention branch.
-        if let TokenMixer::Parallel(_, m) = &layer.mixer {
+        // The block beside attention over the same normed input, into `down`
+        // (free here: the previous layer's FFN output was folded into this
+        // layer's `attn_norm` above), then joined to the attention branch.
+        if let TokenMixer::Parallel(_, Beside::ShortConv(c, mix)) = &layer.mixer {
+            spans.span(&cmd_buf, &mut encoder, "shortconv")?;
+            let b = ConvMixerBufs {
+                x: x_buf,
+                bcx: q_buf,
+                y: attn_buf,
+                out: down_buf,
+            };
+            encode_shortconv_mixer(&encoder, &mut mrs, device, c, &b)?;
+            let mix = resident_f32_shared(device, mix)?;
+            mrs.begin_op(&encoder, &[o_buf, down_buf], &[o_buf]);
+            encode_channel_lerp(
+                &encoder,
+                device,
+                o_buf,
+                down_buf,
+                &mix.buffer,
+                hidden_dim,
+                1,
+            )?;
+            mrs.end_op(&[o_buf, down_buf], &[o_buf]);
+        }
+        if let TokenMixer::Parallel(_, Beside::Mamba2(m)) = &layer.mixer {
             spans.span(&cmd_buf, &mut encoder, "mamba2")?;
             crate::ssm_decode::encode_mamba2(
                 &encoder,
@@ -955,12 +1013,9 @@ pub fn launch_decode_dense_stack(
             )?;
             mrs.end_op(&[o_buf], &[o_buf]);
         }
-        if let Some(s) = layer.residual_scale {
-            spans.span(&cmd_buf, &mut encoder, "residual_scale")?;
-            mrs.begin_op(&encoder, &[o_buf], &[o_buf]);
-            encode_scale(&encoder, device, o_buf, s, hidden_dim as u32)?;
-            mrs.end_op(&[o_buf], &[o_buf]);
-        }
+        spans.span(&cmd_buf, &mut encoder, "residual_scale")?;
+        let scales = layer.residual.attn;
+        scales.encode(&encoder, &mut mrs, device, h_buf, o_buf, hidden_dim)?;
         // Attn residual + ffn_norm in one dispatch, for every model.
         //
         // Sandwich layers used to split this into `vec_add` then `rms_norm`,
@@ -1025,25 +1080,10 @@ pub fn launch_decode_dense_stack(
 
         spans.span(&cmd_buf, &mut encoder, "glu")?;
         mrs.begin_op(&encoder, &[gate_buf, up_buf], &[act_buf]);
-        if gelu_ffn {
-            encode_gelu_mul(
-                &encoder,
-                device,
-                gate_buf,
-                up_buf,
-                act_buf,
-                ffn.gate.rows as u32,
-            )?;
-        } else {
-            encode_silu_mul(
-                &encoder,
-                device,
-                gate_buf,
-                up_buf,
-                act_buf,
-                ffn.gate.rows as u32,
-            )?;
-        }
+        let n_ff = ffn.gate.rows as u32;
+        encode_glu_act(
+            &encoder, device, gate_buf, up_buf, act_buf, n_ff, act, false,
+        )?;
         mrs.end_op(&[gate_buf, up_buf], &[act_buf]);
 
         spans.span(&cmd_buf, &mut encoder, "down")?;
@@ -1067,12 +1107,10 @@ pub fn launch_decode_dense_stack(
             )?;
             mrs.end_op(&[down_buf], &[down_buf]);
         }
-        if let Some(s) = layer.residual_scale {
-            spans.span(&cmd_buf, &mut encoder, "residual_scale")?;
-            mrs.begin_op(&encoder, &[down_buf], &[down_buf]);
-            encode_scale(&encoder, device, down_buf, s, hidden_dim as u32)?;
-            mrs.end_op(&[down_buf], &[down_buf]);
-        }
+        // `h` is read by nothing between here and the add, deferred or not.
+        spans.span(&cmd_buf, &mut encoder, "residual_scale")?;
+        let scales = layer.residual.ffn;
+        scales.encode(&encoder, &mut mrs, device, h_buf, down_buf, hidden_dim)?;
         if sandwich {
             spans.span(&cmd_buf, &mut encoder, "residual_add")?;
             // Eager FFN residual — next layer attn_norm is plain RMSNorm.
@@ -1193,11 +1231,16 @@ pub fn launch_decode_dense_stack(
     encoder.endEncoding();
     commit_wait_note(&cmd_buf, "dense-decode/tok", 32, clock);
     spans.finish(&cmd_buf, "dense-decode/tok", 32);
+    // A token that failed has written past `seq_len` only, and its conv
+    // windows are the caller's to take over once this returns `Ok`.
+    if !(first.completed() && crate::timing::completed(&cmd_buf)) {
+        return Err(MetalError::CommandFailed);
+    }
 
     for kv in kvs.iter_mut() {
         kv.seq_len = row + 1;
     }
-    drop((ple_guard, streams_guard));
+    drop((ple_guard, streams_guard, v0));
 
     let norm_resident = download == Download::NormedHidden;
     let src: &ProtocolObject<dyn MTLBuffer> = match download {

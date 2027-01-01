@@ -14,6 +14,7 @@
 //! what let that issue mistake a second command buffer's GPU time for
 //! host time.
 
+use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLCommandBuffer;
 use std::sync::atomic::{AtomicU64, Ordering as AtomOrd};
@@ -397,6 +398,50 @@ pub(crate) fn commit_wait_note(
     let committed = Instant::now();
     cmd_buf.commit();
     wait_note(cmd_buf, tag, every, clock, committed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Has the next [`completed`] on this thread answer as it does for a
+    /// buffer the device gave up on, which a test cannot bring about.
+    pub(crate) static FAIL_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a command buffer that was waited for did all its work.
+pub(crate) fn completed(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) -> bool {
+    #[cfg(test)]
+    if FAIL_NEXT.take() {
+        return false;
+    }
+    cmd_buf.status() == objc2_metal::MTLCommandBufferStatus::Completed
+}
+
+/// A launch's first command buffer, committed while the rest is encoded
+/// ([`early_commit_layer`]). Dropping it waits: an error while encoding must
+/// not hand back a buffer the device still writes.
+#[derive(Default)]
+pub(crate) struct CommittedEarly(Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>);
+
+impl CommittedEarly {
+    pub(crate) fn hold(&mut self, committed: Retained<ProtocolObject<dyn MTLCommandBuffer>>) {
+        self.0 = Some(committed);
+    }
+
+    /// Whether it did all its work, or there is none.
+    pub(crate) fn completed(&self) -> bool {
+        self.0.as_ref().is_none_or(|c| {
+            crate::dispatch::wait_if_running(c);
+            completed(c)
+        })
+    }
+}
+
+impl Drop for CommittedEarly {
+    fn drop(&mut self) {
+        if let Some(c) = &self.0 {
+            crate::dispatch::wait_if_running(c);
+        }
+    }
 }
 
 /// The waiting half of [`commit_wait_note`], for a buffer committed at

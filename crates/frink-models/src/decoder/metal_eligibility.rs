@@ -122,41 +122,36 @@ impl Decoder {
         lora_attached: bool,
         supports_chunked_windows: bool,
     ) -> bool {
-        Self::fused_can_serve_scaled_layers(config, lora_attached)
+        Self::fused_refusal(config, lora_attached, false).is_none()
             && config.residual_scale.is_none()
             && !config.parallel_ssm
             && (supports_chunked_windows || !config.swa_chunked)
     }
 
-    /// The Metal hybrid and prefill stacks apply Granite's residual
-    /// scale and can run a Mamba-2 mixer beside attention.
+    /// The Metal hybrid and prefill stacks apply the factors of a residual
+    /// add, have `relu(gate)^2 * up` and can run a mixer beside attention.
     #[cfg(feature = "metal")]
     pub(super) fn metal_can_serve_scaled_layers(config: &ModelConfig, lora_attached: bool) -> bool {
-        Self::fused_can_serve_scaled_layers(config, lora_attached) && !config.swa_chunked
-    }
-
-    #[cfg(any(
-        feature = "metal",
-        feature = "cuda",
-        feature = "rocm",
-        feature = "vulkan"
-    ))]
-    fn fused_can_serve_scaled_layers(config: &ModelConfig, lora_attached: bool) -> bool {
-        Self::fused_refusal(config, lora_attached).is_none()
+        Self::fused_refusal(config, lora_attached, true).is_none() && !config.swa_chunked
     }
 
     /// The first fact that keeps the whole model off every fused stack,
     /// in the words a user reads ([`Self::decode_attention_on_host`]).
     ///
     /// The check and the message are one list, so a fact cannot be
-    /// fenced without a reason to print.
+    /// fenced without a reason to print. `scaled` is for the two launches of
+    /// [`Self::metal_can_serve_scaled_layers`].
     #[cfg(any(
         feature = "metal",
         feature = "cuda",
         feature = "rocm",
         feature = "vulkan"
     ))]
-    fn fused_refusal(config: &ModelConfig, lora_attached: bool) -> Option<&'static str> {
+    fn fused_refusal(
+        config: &ModelConfig,
+        lora_attached: bool,
+        scaled: bool,
+    ) -> Option<&'static str> {
         let facts = [
             (lora_attached, "a LoRA adapter is attached"),
             // `minimax-01.cpp:249,428`: the residual a fused kernel
@@ -168,11 +163,11 @@ impl Decoder {
                 "the residual is the pre-norm's output",
             ),
             // `beam.cpp:109-113` scales the stream as well as the branch;
-            // every fused launch adds its branch to an unscaled stream,
-            // and the hybrid and prefill runs' `residual_scale` uniform
-            // is a branch scale only (`crate::residual_form`).
+            // every fused launch adds its branch to an unscaled stream
+            // but the hybrid and prefill runs, which take both factors and
+            // were checked with Quark's (`crate::residual_form`).
             (
-                config.residual_form.device_refusal().is_some(),
+                config.residual_form.device_refusal(scaled).is_some(),
                 "the residual stream is scaled as well as the branch",
             ),
             // `muse-spark.cpp:129-133,145,191-192`: a norm over the
@@ -305,12 +300,11 @@ impl Decoder {
             // `model_ffn_act` is `None` for an activation that varies
             // by layer (xIELU's parameters), which no fused kernel
             // takes; `fused_kernel_gelu_flag` is `None` for one no
-            // kernel spells.
+            // kernel spells. `whole_run::run_act` knows one more.
             (
-                config
-                    .model_ffn_act()
-                    .and_then(GluAct::fused_kernel_gelu_flag)
-                    .is_none(),
+                config.model_ffn_act().is_none_or(|act| {
+                    act.fused_kernel_gelu_flag().is_none() && !(scaled && act == GluAct::RegluSqr)
+                }),
                 "the FFN activation has no GPU kernel",
             ),
             // Each fused launch takes ONE rotary width (`MetalRope::
@@ -341,7 +335,7 @@ impl Decoder {
             return None;
         }
         let config = &self.config;
-        if let Some(why) = Self::fused_refusal(config, self.lora_attached()) {
+        if let Some(why) = Self::fused_refusal(config, self.lora_attached(), self.runs_whole()) {
             return Some(why);
         }
         let mixers = || (0..self.layers.len()).map(|l| config.layer_shape(l).attention);
@@ -476,10 +470,6 @@ impl Decoder {
             attn_factor,
         } = self.config.layer_spec(layer_idx).rope?;
         assert_eq!(
-            attn_factor, self.config.rope_attn_factor,
-            "layer {layer_idx} rotates at a magnitude of its own"
-        );
-        assert_eq!(
             rot_dim,
             self.config.rope_dim.filter(|w| *w < self.config.head_dim),
             "layer {layer_idx} rotates a different width from the model's; \
@@ -488,6 +478,7 @@ impl Decoder {
         Some(frink_metal::attn::LayerRope {
             theta,
             freq_factors,
+            attn_factor: (attn_factor != self.config.rope_attn_factor).then_some(attn_factor),
         })
     }
 

@@ -664,7 +664,10 @@ impl Decoder {
                                         n_heads,
                                         batch_size,
                                         self.metal_rope().attn_factor_applied_by_caller(),
-                                        layer_rope,
+                                        frink_metal::attn::LayerRope {
+                                            attn_factor: None,
+                                            ..layer_rope
+                                        },
                                         rows.metal_positions(),
                                         self.metal_score(),
                                         window,

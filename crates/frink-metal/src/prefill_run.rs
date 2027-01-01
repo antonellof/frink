@@ -3,21 +3,23 @@
 //! once. Every recurrent kind rides in it (the gated delta-net,
 //! `crate::gdn_prefill`; Mamba-1, Mamba-2 and LFM2's short convolution,
 //! `crate::ssm_prefill`) and so does the attention between them
-//! (`crate::gdn_prefill_attn`), Falcon-H1's with its Mamba-2 block
-//! beside it.
+//! (`crate::gdn_prefill_attn`), Falcon-H1's with its Mamba-2 block and
+//! Quark's with its convolution beside it.
 
 use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
 
 use crate::attn::MetalKvBuffers;
 use crate::gdn_prefill::{
     encode_layer, encode_wo_tail, slot, stream_lens, Enc, PrefillAttnTail, PrefillFfn,
-    PrefillGdnLayer, PrefillGdnState, RunOptions,
+    PrefillGdnLayer, PrefillGdnState, RunOptions, RunResidual,
 };
 use crate::gdn_prefill_attn::PrefillAttnLayer;
-use crate::gpu::{shared_metal, MatvecLaunch, MetalError};
+use crate::gpu::{shared_metal, MatvecLaunch, MetalError, MulMmSgLaunch};
 use crate::ssm_prefill::{
-    PrefillConvLayer, PrefillConvState, PrefillMamba1, PrefillMamba2, PrefillMambaLayer, SsmNeed,
+    PrefillBeside, PrefillConvBlock, PrefillConvLayer, PrefillConvState, PrefillMamba1,
+    PrefillMamba2, PrefillMambaLayer, SsmNeed,
 };
+use crate::value_anchor::{anchors_fit, ValueAnchorMetal};
 
 /// One layer of a run: a recurrent layer with its state, or an
 /// attention layer whole with the sequence's device KV mirror, which the
@@ -31,11 +33,10 @@ pub enum PrefillRunLayer<'a, 'k> {
     /// state (`crate::ssm_decode::Mamba1Mixer::new`).
     Mamba1(PrefillMambaLayer<'a, PrefillMamba1<'a>>),
     Mamba2(PrefillMambaLayer<'a, PrefillMamba2<'a>>),
-    /// Attention AND a Mamba-2 block over the same normed rows, summed
-    /// before the residual (`falcon-h1.cpp:137-161`).
+    /// Attention and another block over the same normed rows.
     Parallel(
         PrefillAttnLayer<'a>,
-        Box<PrefillMamba2<'a>>,
+        PrefillBeside<'a, 'k>,
         &'k mut MetalKvBuffers,
     ),
 }
@@ -56,7 +57,33 @@ impl<'a> PrefillRunLayer<'a, '_> {
     }
 }
 
-impl PrefillRunLayer<'_, '_> {
+impl<'a, 'k> PrefillRunLayer<'a, 'k> {
+    /// The layer's convolution with its history, alone or beside attention.
+    fn conv(&self) -> Option<(&PrefillConvBlock<'a>, &PrefillConvState<'k>)> {
+        match self {
+            Self::Conv(c, s) => Some((&c.block, s)),
+            Self::Parallel(_, PrefillBeside::ShortConv(c, _, s), _) => Some((c, s)),
+            _ => None,
+        }
+    }
+
+    fn conv_sink(&mut self) -> Option<&mut PrefillConvState<'k>> {
+        match self {
+            Self::Conv(_, s) | Self::Parallel(_, PrefillBeside::ShortConv(_, _, s), _) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The layer's part in the value residual, and its K/V heads.
+    fn anchor(&self) -> (Option<&ValueAnchorMetal<'a, MulMmSgLaunch<'a>>>, usize) {
+        match self {
+            Self::Attn(a, kv) | Self::Parallel(a, _, kv) => {
+                (a.block.value_anchor.as_ref(), kv.n_kv_heads)
+            }
+            _ => (None, 0),
+        }
+    }
+
     fn hidden(&self) -> usize {
         match self {
             Self::Gdn(l, _) => l.attn_norm.len(),
@@ -74,10 +101,7 @@ impl PrefillRunLayer<'_, '_> {
             Self::Parallel(l, m, kv) => {
                 let n = l.attn_norm.len();
                 // The block reads the normed rows before any rotation.
-                l.block.fold_x.is_none()
-                    && m.in_cols() == n
-                    && m.out_rows() == n
-                    && l.is_supported(kv, rows, start_pos)
+                l.block.fold_x.is_none() && m.is_supported(n) && l.is_supported(kv, rows, start_pos)
             }
             Self::Conv(l, s) => l.is_supported(s),
             Self::Mamba1(l) => l.is_supported(),
@@ -97,10 +121,11 @@ impl PrefillRunLayer<'_, '_> {
 
     fn ssm_need(&self) -> SsmNeed {
         match self {
-            Self::Conv(c, _) => SsmNeed::of_conv(c),
+            Self::Conv(c, _) => SsmNeed::of_conv(&c.block),
             Self::Mamba1(m) => SsmNeed::of_mamba1(&m.block),
             Self::Mamba2(m) => SsmNeed::of_mamba2(&m.block),
-            Self::Parallel(_, m, _) => SsmNeed::of_mamba2(m),
+            Self::Parallel(_, PrefillBeside::Mamba2(m), _) => SsmNeed::of_mamba2(m),
+            Self::Parallel(_, PrefillBeside::ShortConv(c, ..), _) => SsmNeed::of_conv(c),
             Self::Gdn(..) | Self::Attn(..) => SsmNeed::default(),
         }
     }
@@ -140,7 +165,7 @@ pub unsafe fn launch_prefill_run(
     start_pos: usize,
     head: Option<&PrefillAttnTail<'_>>,
     layers: &mut [PrefillRunLayer<'_, '_>],
-    opts: RunOptions,
+    opts: RunOptions<'_>,
 ) -> Result<Vec<f32>, MetalError> {
     // SAFETY: the caller's contract, forwarded.
     unsafe { launch_prefill_run_with_head(hidden_batch, rows, start_pos, head, layers, opts, None) }
@@ -169,7 +194,7 @@ pub unsafe fn launch_prefill_run_with_head(
     start_pos: usize,
     head: Option<&PrefillAttnTail<'_>>,
     layers: &mut [PrefillRunLayer<'_, '_>],
-    opts: RunOptions,
+    opts: RunOptions<'_>,
     output: Option<&PrefillOutputHead<'_>>,
 ) -> Result<(Vec<f32>, Option<Vec<f32>>), MetalError> {
     let hidden = match (head, layers.first()) {
@@ -184,6 +209,8 @@ pub unsafe fn launch_prefill_run_with_head(
         || layers
             .iter()
             .any(|l| !l.is_supported(rows, start_pos) || l.hidden() != hidden)
+        || !anchors_fit(layers.iter().map(PrefillRunLayer::anchor), hidden)
+        || !opts.residual.covers(layers.len(), head.is_some())
     {
         return Err(MetalError::CommandFailed);
     }
@@ -221,18 +248,14 @@ pub unsafe fn launch_prefill_run_with_head(
         .iter()
         .scan(0usize, |at, l| {
             let here = *at;
-            if let PrefillRunLayer::Conv(c, _) = l {
-                *at += c.hist_len(rows);
-            }
+            *at += l.conv().map_or(0, |(c, _)| c.hist_len(rows));
             Some(here)
         })
         .collect();
     lens[slot::CONV_HIST] = layers
         .iter()
-        .map(|l| match l {
-            PrefillRunLayer::Conv(c, _) => c.hist_len(rows),
-            _ => 0,
-        })
+        .filter_map(PrefillRunLayer::conv)
+        .map(|(c, _)| c.hist_len(rows))
         .sum::<usize>()
         .max(1);
     lens[slot::HEAD_X] = output.map_or(1, |_| hidden);
@@ -247,7 +270,7 @@ pub unsafe fn launch_prefill_run_with_head(
     // Each conv layer's window ahead of the rows the run appends.
     let hist_ptr = sc.buf(slot::CONV_HIST).contents().as_ptr() as *mut f32;
     for (l, &at) in layers.iter().zip(&hist_at) {
-        if let PrefillRunLayer::Conv(_, s) = l {
+        if let Some((_, s)) = l.conv() {
             // SAFETY: shared storage of `lens[CONV_HIST]` floats, which
             // holds this layer's `hist_len(rows)` floats from `at`, and
             // no command buffer that uses it has been committed yet.
@@ -266,7 +289,11 @@ pub unsafe fn launch_prefill_run_with_head(
             .ok_or(MetalError::CommandFailed)?,
         spans: crate::kernel_timing::SpanClock::begin(device, 26 * (layers.len() + 1)),
         cmd: cmd_buf.clone(),
-        residual_scale: opts.residual_scale,
+        // The tail's, if there is one; each layer sets its own.
+        residual: match opts.residual {
+            RunResidual::Every(s) => s,
+            RunResidual::Each(_) => Default::default(),
+        },
     };
     let encoded = (|| {
         if let Some(t) = head {
@@ -285,7 +312,8 @@ pub unsafe fn launch_prefill_run_with_head(
                 rows,
             )?;
         }
-        for (layer, &at) in layers.iter().zip(&hist_at) {
+        for (i, (layer, &at)) in layers.iter().zip(&hist_at).enumerate() {
+            enc.residual = opts.residual.of(i);
             match layer {
                 PrefillRunLayer::Gdn(l, state) => {
                     // SAFETY: the caller's contract, forwarded per layer.
@@ -298,7 +326,7 @@ pub unsafe fn launch_prefill_run_with_head(
                     &mut enc,
                     device,
                     l,
-                    Some(m.as_ref()),
+                    Some((m, at)),
                     kv,
                     &sc,
                     rows,
@@ -327,23 +355,21 @@ pub unsafe fn launch_prefill_run_with_head(
     let clock = crate::timing::SubmitClock::start();
     crate::timing::commit_wait_note(&cmd_buf, "gdn-prefill", 16, clock);
     enc.spans.finish(&cmd_buf, "gdn-prefill", 4);
-    if cmd_buf.status() != objc2_metal::MTLCommandBufferStatus::Completed {
+    if !crate::timing::completed(&cmd_buf) {
         return Err(MetalError::CommandFailed);
     }
     for (layer, &at) in layers.iter_mut().zip(&hist_at) {
-        match layer {
-            PrefillRunLayer::Attn(_, kv) | PrefillRunLayer::Parallel(_, _, kv) => {
-                kv.seq_len += rows
-            }
-            PrefillRunLayer::Conv(c, s) => {
-                let n = c.attn_norm.len();
-                let from = at + (c.l_cache - 1) * n;
-                // SAFETY: this layer's region of the shared history slot,
-                // written by the command buffer waited for above.
-                let bx = unsafe { std::slice::from_raw_parts(hist_ptr.add(from), rows * n) };
-                (s.bx_out)(bx);
-            }
-            _ => {}
+        if let PrefillRunLayer::Attn(_, kv) | PrefillRunLayer::Parallel(_, _, kv) = layer {
+            kv.seq_len += rows;
+        }
+        if let Some(s) = layer.conv_sink() {
+            // SAFETY: this layer's region of the shared history slot, the
+            // window and then `rows` rows as wide, written by the command
+            // buffer waited for above.
+            let bx = unsafe {
+                std::slice::from_raw_parts(hist_ptr.add(at + s.window.len()), rows * hidden)
+            };
+            (s.bx_out)(bx);
         }
     }
     // SAFETY: shared storage of `rows * hidden` floats (and of the

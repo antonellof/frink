@@ -174,7 +174,7 @@ fn encode_moe_layer_fused(
         encode_rope(
             encoder,
             device,
-            rope_layout,
+            rope_layout.on(&layer_rope),
             RopeTarget {
                 vecs: &scratch.q,
                 n_heads: n_heads as u32,

@@ -25,6 +25,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 
 use crate::attn::{AttnExtras, LayerRope, MetalKvBuffers, MetalKvDtype, MetalRope};
+use crate::beside_attention::encode_channel_lerp;
 use crate::gdn_prefill::{
     cols_of, encode_ffn_tail, encode_fold, encode_gemm, encode_wo, fold_ok, raise, slot, Enc,
     PrefillFfn,
@@ -32,6 +33,8 @@ use crate::gdn_prefill::{
 use crate::gpu::{ensure_pipeline, resident_f32_shared, MetalError, MulMmSgLaunch};
 use crate::hadamard::FoldPlan;
 use crate::rope::EncodedPositions;
+use crate::ssm_prefill::PrefillBeside;
+use crate::value_anchor::{encode_value_anchor, AnchorBufs, ValueAnchorMetal};
 
 /// `qwen35.cpp:191-199`: each head of the double-width `wq` output is
 /// `[q (head_dim) | gate (head_dim)]`. One thread per element of Q;
@@ -83,8 +86,12 @@ pub struct PrefillAttnBlock<'a> {
     /// `wq` is double width, a gate interleaved per head, applied as
     /// `attn *= sigmoid(gate)` before `wo`.
     pub q_gate: bool,
+    /// Its part in the value residual; on every layer of a run or on none.
+    pub value_anchor: Option<ValueAnchorMetal<'a, MulMmSgLaunch<'a>>>,
+    /// Keys a query sees, itself included (`None` = all before it).
+    pub window: Option<usize>,
     /// The QKV biases and the per-head QK norms, applied before RoPE,
-    /// and the attention softcap. No sinks, no `wo` bias, no V norm:
+    /// the attention softcap and the sinks. No `wo` bias, no V norm:
     /// [`Self::is_supported`] refuses them.
     pub extras: AttnExtras<'a>,
     pub rope: MetalRope,
@@ -146,7 +153,8 @@ impl PrefillAttnBlock<'_> {
             && bias_ok(e.q_bias, q_width)
             && bias_ok(e.k_bias, kv_width)
             && bias_ok(e.v_bias, kv_width)
-            && e.sinks.is_none()
+            && bias_ok(e.sinks, self.n_heads)
+            && self.window != Some(0)
             && e.o_bias.is_none()
             && rot > 0
             && rot.is_multiple_of(2)
@@ -166,6 +174,11 @@ impl PrefillAttnBlock<'_> {
         }
         for s in [slot::AK, slot::AV] {
             raise(lens, s, rows * kv.elems_per_token());
+        }
+        match &self.value_anchor {
+            Some(ValueAnchorMetal::Source) => raise(lens, slot::V0, rows * self.v.rows),
+            Some(mix) => raise(lens, slot::VZ, rows * mix.logits()),
+            None => {}
         }
     }
 }
@@ -210,14 +223,14 @@ pub(crate) fn encode_q_gate_split(
 /// stream in `slot::H` and appending `rows` rows to `kv` (whose
 /// `seq_len` the run advances once it has waited).
 ///
-/// `beside` is Falcon-H1's Mamba-2 block over the same normed rows
-/// (`falcon-h1.cpp:156-160`), summed into the branch after `wo`.
+/// `beside` runs over the same normed rows and joins the branch after `wo`;
+/// a convolution's history starts `hist_at` floats into its slot.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_attn_layer(
     enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     w: &PrefillAttnLayer<'_>,
-    beside: Option<&crate::ssm_prefill::PrefillMamba2<'_>>,
+    beside: Option<(&PrefillBeside<'_, '_>, usize)>,
     kv: &MetalKvBuffers,
     sc: &crate::scratch_pool::Scratch,
     rows: usize,
@@ -239,10 +252,15 @@ pub(crate) fn encode_attn_layer(
         rows as u32,
         eps,
     )?;
-    if let Some(m) = beside {
-        crate::ssm_prefill::encode_mamba2_block(enc, device, m, sc, b(slot::SSM_OUT), rows)?;
+    match beside {
+        Some((PrefillBeside::Mamba2(m), _)) => {
+            crate::ssm_prefill::encode_mamba2_block(enc, device, m, sc, b(slot::SSM_OUT), rows)?
+        }
+        Some((PrefillBeside::ShortConv(c, ..), at)) => {
+            crate::ssm_prefill::encode_conv_block(enc, device, c, at, sc, slot::SSM_OUT, rows)?
+        }
+        None => {}
     }
-    let mask = crate::attn::AttnMask::default();
     encode_attn_block(
         enc,
         device,
@@ -251,26 +269,30 @@ pub(crate) fn encode_attn_layer(
         sc,
         rows,
         EncodedPositions::Run(start_pos as u32),
-        mask,
+        crate::attn::AttnMask::default(),
     )?;
-    if beside.is_some() {
+    let (out, other) = (b(slot::OUT), b(slot::SSM_OUT));
+    match beside {
         // `falcon-h1.cpp:160`: `attn_out + ssm_out`, before the one
         // residual add.
-        let encoder = enc.span("pf_parallel_add")?;
-        crate::elem::encode_vec_add(
-            encoder,
-            device,
-            b(slot::OUT),
-            b(slot::SSM_OUT),
-            (rows * hidden) as u32,
-        )?;
+        Some((PrefillBeside::Mamba2(_), _)) => {
+            let encoder = enc.span("pf_parallel_add")?;
+            crate::elem::encode_vec_add(encoder, device, out, other, (rows * hidden) as u32)?;
+        }
+        Some((PrefillBeside::ShortConv(_, mix, _), _)) => {
+            let mix = resident_f32_shared(device, mix)?;
+            let encoder = enc.span("pf_parallel_lerp")?;
+            encode_channel_lerp(encoder, device, out, other, &mix.buffer, hidden, rows)?;
+        }
+        None => {}
     }
     encode_ffn_tail(enc, device, &w.ffn, eps, sc, rows, hidden)
 }
 
 /// The block over `rows` rows of `slot::XN` into `slot::OUT`, appending
 /// them to `kv` as [`encode_attn_layer`] does. `at` is where they are for
-/// the rotation, and `mask` what each query may read of the cache.
+/// the rotation, and `mask` what each query may read of the cache beside the
+/// block's own window and sinks.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_attn_block(
     enc: &mut Enc,
@@ -312,8 +334,19 @@ pub(crate) fn encode_attn_block(
             rows * q_width,
         )?;
     }
+    if let Some(anchor) = &w.value_anchor {
+        let bufs = AnchorBufs {
+            x: b(slot::XN),
+            z: b(slot::VZ),
+            v: b(slot::AV),
+            v0: b(slot::V0),
+        };
+        let encoder = enc.span("pf_value_anchor")?;
+        let mrs = &mut crate::mem_ranges::MemRanges::new();
+        encode_value_anchor(encoder, mrs, device, anchor, &bufs, n_kv, hd, rows)?;
+    }
+    let resident = crate::attn::resident_attn_extras(device, &w.extras)?;
     if w.extras.encodes_anything() {
-        let resident = crate::attn::resident_attn_extras(device, &w.extras)?;
         let encoder = enc.span("pf_attn_extras")?;
         crate::attn::encode_attn_extras_batch(
             encoder,
@@ -344,7 +377,7 @@ pub(crate) fn encode_attn_block(
             crate::rope::encode_rope_batch(
                 encoder,
                 device,
-                w.rope,
+                w.rope.on(&r),
                 b(buf),
                 heads as u32,
                 hd as u32,
@@ -377,7 +410,11 @@ pub(crate) fn encode_attn_block(
         n_kv as u32,
         hd as u32,
         w.extras.score,
-        mask,
+        crate::attn::AttnMask {
+            sinks: resident.sinks(),
+            window: w.window.unwrap_or(0) as u32,
+            ..mask
+        },
     )?;
     if w.q_gate {
         let encoder = enc.span("pf_attn_gate")?;

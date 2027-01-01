@@ -185,7 +185,14 @@ impl Decoder {
     pub(crate) fn device_attention_shape_ok(&self, l: usize, layer: &LayerWeights) -> bool {
         self.config.layer_spec(l).sliding_window.is_none()
             && layer.attn.sinks.is_none()
-            && self.alibi_slopes.is_none()
+            && self.attention_widths_ok(layer)
+    }
+
+    /// [`Self::device_attention_shape_ok`] for a launch that takes the window
+    /// and the sinks (`decoder::whole_run`).
+    #[cfg(feature = "metal")]
+    pub(super) fn attention_widths_ok(&self, layer: &LayerWeights) -> bool {
+        self.alibi_slopes.is_none()
             && self.config.v_head_dim() == self.config.head_dim
             && !self.config.head_dims_vary_by_layer()
             && layer.attn.output_gate.is_none()

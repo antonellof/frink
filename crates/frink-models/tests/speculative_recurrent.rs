@@ -8,6 +8,8 @@
 mod common;
 
 use common::{graph_caches, load_graph_fixture, GRAPH_PROMPT};
+#[cfg(feature = "metal")]
+use frink_core::kv_store::{KvDtype, KvTypes};
 use frink_models::sampling::usable_row::UnusableRow;
 use frink_models::sampling::SamplingParams;
 use frink_models::speculative::{speculative_decode_with, Drafter, SpeculativeOptions};
@@ -66,7 +68,10 @@ fn assert_speculation_is_greedy(name: &str) {
 
 /// With blocks of each of `rights` right tokens and a wrong one.
 fn assert_blocks_are_greedy(name: &str, rights: &[usize]) {
-    let target = load_graph_fixture(name);
+    assert_target_is_greedy(name, load_graph_fixture(name), rights);
+}
+
+fn assert_target_is_greedy(name: &str, target: Decoder, rights: &[usize]) {
     assert!(
         target.config.has_recurrent_layers(),
         "{name} is meant to be a recurrent target"
@@ -161,6 +166,13 @@ fn metal_speculation_on_recurrent_targets_is_greedy_decoding() {
         common::pin_backend(common::Backend::Metal);
         for name in ["qwen35", "mamba2", "jamba"] {
             assert_speculation_is_greedy(name);
+        }
+        // Over an f16 cache, with which the verified blocks are on the
+        // device too, and the convolution's history with them.
+        for name in ["quark", "quark_global_first", "quark_wide"] {
+            let mut target = load_graph_fixture(name);
+            target.config.kv_types = KvTypes::same(KvDtype::F16);
+            assert_target_is_greedy(name, target, &[0, 1]);
         }
     }
 }
