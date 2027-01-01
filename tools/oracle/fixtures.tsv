@@ -63,6 +63,8 @@ clover_moe_tiny                          match                        make_clove
 codeshell_nooutput_tiny                  both-fail                    make_proj_bias_fixture.py codeshell OUT --no-output  # refusal evidence: codeshell.cpp:25 creates output.weight REQUIRED; frink tied the head to the embedding (#667)
 codeshell_notokenembd_tiny               match                        make_proj_bias_fixture.py codeshell OUT --no-token-embd
 codeshell_tiny                           match                        make_proj_bias_fixture.py codeshell OUT
+cogvlm_gpu_q8_tiny                       match                        make_ocr_text_fixture.py OUT cogvlm --gpu-q8
+cogvlm_gpu_tiny                          match                        make_ocr_text_fixture.py OUT cogvlm --gpu
 cogvlm_kv_tiny                           refused                      make_ocr_text_fixture.py OUT cogvlm --kv  # libllama reads the front of each third of attn_qkv (cogvlm.cpp:123-128), a layout no converter writes
 cogvlm_no_visexp_tiny                    both-fail                    make_ocr_text_fixture.py OUT cogvlm --no-visexp  # refusal evidence: cogvlm.cpp:33 creates blk.N.vis_attn_qkv.weight REQUIRED
 cogvlm_plain_tiny                        match                        make_ocr_text_fixture.py OUT cogvlm --plain
@@ -90,6 +92,8 @@ deepseek2_groups_tiny                    match                        make_deeps
 deepseek2_legacy_tiny                    match                        make_deepseek2_fixture.py OUT --legacy-kv-b
 deepseek2_noused_tiny                    both-fail                    make_deepseek2_fixture.py OUT --no-used-count  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0 with experts; the MLA engine defaulted it to 6 (#655)
 deepseek2_ocr_base_tiny                  both-fail                    make_ocr_text_fixture.py OUT deepseek2-ocr --base  # refusal evidence: deepseek2.cpp:479 asserts a base of 10000
+deepseek2_ocr_gpu_q8_tiny                match                        make_ocr_text_fixture.py OUT deepseek2-ocr --gpu-q8
+deepseek2_ocr_gpu_tiny                   match                        make_ocr_text_fixture.py OUT deepseek2-ocr --gpu
 deepseek2_ocr_kv_tiny                    both-fail                    make_ocr_text_fixture.py OUT deepseek2-ocr --kv  # refusal evidence: K is viewed with Q's head count over a smaller cache, ggml.c:4161 aborts
 deepseek2_ocr_no_shared_count_tiny       both-fail                    make_ocr_text_fixture.py OUT deepseek2-ocr --no-shared-count  # refusal evidence: deepseek2ocr.cpp:8 reads expert_shared_count REQUIRED
 deepseek2_ocr_plain_tiny                 match                        make_ocr_text_fixture.py OUT deepseek2-ocr --plain
@@ -307,6 +311,8 @@ metis16_tiny                             match                        make_metis
 metis16_uneven_tiny                      both-fail                    make_metis16_fixture.py OUT --uneven  # refusal evidence: metis16.cpp:32-34 throws on 7 layers in 3 passes
 metis16_unlike_tiny                      both-fail                    make_metis16_fixture.py OUT --unlike  # refusal evidence: metis16.cpp:39-41 throws on a pass with another layout
 metis16_wide_tiny                        match                        make_metis16_fixture.py OUT --wide
+paddleocr_gpu_q8_tiny                    match                        make_ocr_text_fixture.py OUT paddleocr --gpu-q8
+paddleocr_gpu_tiny                       match                        make_ocr_text_fixture.py OUT paddleocr --gpu
 paddleocr_no_sections_tiny               both-fail                    make_ocr_text_fixture.py OUT paddleocr --no-sections  # refusal evidence: ggml_rope_multi asserts a section (ggml-cpu/ops.cpp:6572)
 paddleocr_plain_tiny                     match                        make_ocr_text_fixture.py OUT paddleocr --plain
 paddleocr_tiny                           match                        make_ocr_text_fixture.py OUT paddleocr

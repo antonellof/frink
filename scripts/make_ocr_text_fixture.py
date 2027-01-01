@@ -48,6 +48,12 @@ batches of 5), 20, 40 (also in two of 20) and 600 tokens, and which writes the
 same tokens in those batches as in one. `deepseek2-ocr`'s choices of experts
 must pass `tools/oracle/choice_margin.py` for 12, 20 and 40 tokens as well.
 
+The Q8_0 files are read on the CPU's integer kernels too, over a run's f16
+cache. libllama's CPU takes the first prompt there on which the copies do not
+part by more than a KL of 1e-4, in this order: GRAPH_PROMPT, then the first 12
+tokens of `aperiodic_prompt` with seeds 1 to 4, then the first 20. On @APERIODIC,
+which was tried before this order was written, they part by up to 1.2e-2.
+
 The order of the wide files was begun once before, with Q and K of scale 0.5 as
 in the small ones: libllama took 0x9301 with prompt 2 for `paddleocr`'s F16 file
 and none of five pairs for its Q8_0 one. With scores that large a layer attends
@@ -84,7 +90,7 @@ FIRST = {
     ("cogvlm", "--gpu"): 0x9B00,
     ("cogvlm", "--gpu-q8"): 0x9C00,
 }
-TAKEN = {}
+TAKEN = {("deepseek2-ocr", "--gpu"): 0x9702}
 
 REFUSED = {
     "paddleocr": ["--no-sections"],
