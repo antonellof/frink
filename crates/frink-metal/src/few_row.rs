@@ -52,6 +52,10 @@ const K_CHUNK: usize = 64;
 /// (`ggml_metal_op_mul_mat_use_mm`: `ne11 > 8`).
 const GEMM_ROWS_MIN: usize = 9;
 
+/// The narrowest weights the GEMM takes, at any number of rows
+/// (`ggml_metal_op_mul_mat_use_mm`: `ne00 >= 32`).
+pub(crate) const GEMM_COLS_MIN: usize = 32;
+
 /// Whether `rows` activation rows go to the device as one batch. One row
 /// is a decode step, with its own launches.
 pub fn takes_batch(rows: usize) -> bool {
@@ -206,7 +210,7 @@ pub(crate) fn path_for(name: &str, cols: usize, rows: usize, aligned: bool) -> M
     });
     if few {
         MatPath::FewRow { rt }
-    } else if rows >= GEMM_ROWS_MIN && cols >= 32 && has_tile(name) {
+    } else if rows >= GEMM_ROWS_MIN && cols >= GEMM_COLS_MIN && has_tile(name) {
         MatPath::Gemm
     } else {
         MatPath::PerRow

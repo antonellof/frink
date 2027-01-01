@@ -57,6 +57,27 @@ reads the first N/2) moves the logits.
 ones their 1, as an array in `attention.head_count_kv`: what the
 converter writes for a checkpoint with `num_global_key_value_heads`.
 
+`--wide` is 64 wide with heads of 64 and 32, a feed-forward of 128 and 32
+values a layer in the per-layer embedding (#1192). ggml-metal has flash
+attention for listed head sizes only, 32 the least, and multiplies a matrix
+under 32 columns a row at a time. On the other files libllama turns flash
+attention off and multiplies the attention out, on the GPU; on this one it
+runs its flash kernel. `--q8` is that file with
+what a quantized release quantizes in Q8_0; the per-layer embedding's own
+matrices stay F32, as Gemma 4 E2B's are. Both take contexts of 1024, so that a
+prompt can pass one ubatch. `--seed N` replaces the weights' seed.
+
+How the seeds of those two are chosen, written before libllama ran on any of
+them but the first: file seeds 0x6E4A4, 1, 2 .. 8, and for each the prompts of
+`aperiodic_prompt` in `tools/oracle/goldens.py` from seeds 1 .. 8. The first
+pair is taken on which libllama's own Metal keeps all 32 tokens for 64 copies
+with the last bit of every F32 weight moved, with tensor units and without, at
+12, 20, 40, 40 in batches of 20, and 600 tokens. One file seed serves both
+files; the prompt is chosen for each. The Q8_0 file's copies are made from its
+twin with the same values stored as F32, since an F32's last bit is what can
+be moved, and the twin's own answer is compared with the file's. Frink had run
+on the files of seed 0x6E4A4, with 64 positions, before this was written.
+
 `--no-rope-freqs` leaves `rope_freqs.weight` out. `:73,101-104` create
 it with flag `0` on the first full-attention layer (layer 2 here), so
 libllama refuses the file (`check_tensor_dims`); frink loaded it and
@@ -67,7 +88,7 @@ Weights are pseudo-random from a fixed seed so the file is byte-stable.
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_gemma4_fixture.py OUT.gguf [--no-full-attn-v] [--rope-dim N] \\
-        [--no-rope-freqs] [--kv-heads-full N]
+        [--no-rope-freqs] [--kv-heads-full N] [--wide | --q8] [--seed N]
 """
 
 import sys
@@ -87,6 +108,8 @@ N_FF = 48
 N_VOCAB = 48
 N_EMBD_PER_LAYER = 4
 CTX = 64
+CTX_WIDE = 1024
+SEED = 0x6E4A4
 SWA_WINDOW = 4
 ROPE_BASE = 1_000_000.0
 ROPE_BASE_SWA = 10_000.0
@@ -104,10 +127,18 @@ def main(
     rope_dim: int | None = None,
     rope_freqs: bool = True,
     kv_heads_full: int | None = None,
+    widths: str | None = None,
+    seed: int = SEED,
 ) -> None:
+    q8 = widths == "--q8"
+    n_embd, head_full, head_swa, n_ff, n_pl = (
+        (64, 64, 32, 128, 32)
+        if widths
+        else (N_EMBD, HEAD_DIM_FULL, HEAD_DIM_SWA, N_FF, N_EMBD_PER_LAYER)
+    )
     n_layer = len(IS_SWA)
     n_kv_from_start = n_layer - SHARED_KV_LAYERS
-    rng = np.random.default_rng(0x6E4A4)
+    rng = np.random.default_rng(seed)
     kv_heads = [N_HEAD_KV if s else kv_heads_full or N_HEAD_KV for s in IS_SWA]
 
     def rnd(*shape: int, scale: float = 0.25) -> np.ndarray:
@@ -119,18 +150,18 @@ def main(
     w = gguf.GGUFWriter(out_path, ARCH)
     w.add_name("frink-gemma4-fixture")
     w.add_block_count(n_layer)
-    w.add_context_length(CTX)
-    w.add_embedding_length(N_EMBD)
-    w.add_feed_forward_length(N_FF)
+    w.add_context_length(CTX_WIDE if widths else CTX)
+    w.add_embedding_length(n_embd)
+    w.add_feed_forward_length(n_ff)
     w.add_head_count(N_HEAD)
     w.add_head_count_kv(kv_heads if kv_heads_full else N_HEAD_KV)
-    w.add_key_length(HEAD_DIM_FULL)
-    w.add_value_length(HEAD_DIM_FULL)
-    w.add_key_length_swa(HEAD_DIM_SWA)
-    w.add_value_length_swa(HEAD_DIM_SWA)
+    w.add_key_length(head_full)
+    w.add_value_length(head_full)
+    w.add_key_length_swa(head_swa)
+    w.add_value_length_swa(head_swa)
     if rope_dim is None:
-        w.add_rope_dimension_count(HEAD_DIM_FULL)
-        w.add_uint32(f"{ARCH}.rope.dimension_count_swa", HEAD_DIM_SWA)
+        w.add_rope_dimension_count(head_full)
+        w.add_uint32(f"{ARCH}.rope.dimension_count_swa", head_swa)
     else:
         w.add_rope_dimension_count(rope_dim)
     w.add_layer_norm_rms_eps(RMS_EPS)
@@ -139,9 +170,16 @@ def main(
     w.add_sliding_window(SWA_WINDOW)
     w.add_sliding_window_pattern(IS_SWA)
     w.add_shared_kv_layers(SHARED_KV_LAYERS)
-    w.add_embedding_length_per_layer_input(N_EMBD_PER_LAYER)
+    w.add_embedding_length_per_layer_input(n_pl)
     w.add_final_logit_softcapping(SOFTCAP)
-    w.add_file_type(gguf.LlamaFileType.ALL_F32)
+    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
+
+    def matrix(name: str, arr: np.ndarray) -> None:
+        if q8:
+            kind = gguf.GGMLQuantizationType.Q8_0
+            w.add_tensor(name, gguf.quants.quantize(arr, kind), raw_dtype=kind)
+        else:
+            w.add_tensor(name, arr)
 
     tokens = ["<unk>", "<s>", "</s>"] + [f"tok{i}" for i in range(3, N_VOCAB)]
     w.add_tokenizer_model("llama")
@@ -155,11 +193,11 @@ def main(
     w.add_add_bos_token(False)
     w.add_add_eos_token(False)
 
-    w.add_tensor("token_embd.weight", rnd(N_VOCAB, N_EMBD))
-    ple = N_EMBD_PER_LAYER * n_layer
+    matrix("token_embd.weight", rnd(N_VOCAB, n_embd))
+    ple = n_pl * n_layer
     w.add_tensor("per_layer_token_embd.weight", rnd(N_VOCAB, ple))
-    w.add_tensor("per_layer_model_proj.weight", rnd(ple, N_EMBD))
-    w.add_tensor("per_layer_proj_norm.weight", norm(N_EMBD_PER_LAYER))
+    w.add_tensor("per_layer_model_proj.weight", rnd(ple, n_embd))
+    w.add_tensor("per_layer_proj_norm.weight", norm(n_pl))
     # Half the bands rotate at their own rate and half three times
     # slower: a body that drops the factors, or hands them to a sliding
     # layer, rotates differently.
@@ -167,38 +205,38 @@ def main(
         w.add_tensor(
             "rope_freqs.weight",
             np.array(
-                [1.0 if i % 2 == 0 else 3.0 for i in range(HEAD_DIM_FULL // 2)], dtype=np.float32
+                [1.0 if i % 2 == 0 else 3.0 for i in range(head_full // 2)], dtype=np.float32
             ),
         )
 
     for il in range(n_layer):
         p = f"blk.{il}."
-        hd = HEAD_DIM_SWA if IS_SWA[il] else HEAD_DIM_FULL
-        w.add_tensor(p + "attn_norm.weight", norm(N_EMBD))
-        w.add_tensor(p + "attn_q.weight", rnd(N_HEAD * hd, N_EMBD))
+        hd = head_swa if IS_SWA[il] else head_full
+        w.add_tensor(p + "attn_norm.weight", norm(n_embd))
+        matrix(p + "attn_q.weight", rnd(N_HEAD * hd, n_embd))
         # Small Q norm: with `attention_scale = 1` a unit-RMS Q.K scores
         # ~sqrt(head_dim), and a softmax that peaked on one key would
         # hide which keys the window let in.
         w.add_tensor(p + "attn_q_norm.weight", norm(hd, 0.3))
         if il < n_kv_from_start:
-            w.add_tensor(p + "attn_k.weight", rnd(kv_heads[il] * hd, N_EMBD))
+            matrix(p + "attn_k.weight", rnd(kv_heads[il] * hd, n_embd))
             if not (no_full_attn_v and not IS_SWA[il]):
-                w.add_tensor(p + "attn_v.weight", rnd(kv_heads[il] * hd, N_EMBD))
+                matrix(p + "attn_v.weight", rnd(kv_heads[il] * hd, n_embd))
             w.add_tensor(p + "attn_k_norm.weight", norm(hd, 0.6))
-        w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, N_HEAD * hd))
-        w.add_tensor(p + "post_attention_norm.weight", norm(N_EMBD))
-        w.add_tensor(p + "ffn_norm.weight", norm(N_EMBD))
-        w.add_tensor(p + "ffn_gate.weight", rnd(N_FF, N_EMBD))
-        w.add_tensor(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
-        w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
-        w.add_tensor(p + "post_ffw_norm.weight", norm(N_EMBD))
-        w.add_tensor(p + "inp_gate.weight", rnd(N_EMBD_PER_LAYER, N_EMBD))
-        w.add_tensor(p + "proj.weight", rnd(N_EMBD, N_EMBD_PER_LAYER))
-        w.add_tensor(p + "post_norm.weight", norm(N_EMBD))
+        matrix(p + "attn_output.weight", rnd(n_embd, N_HEAD * hd))
+        w.add_tensor(p + "post_attention_norm.weight", norm(n_embd))
+        w.add_tensor(p + "ffn_norm.weight", norm(n_embd))
+        matrix(p + "ffn_gate.weight", rnd(n_ff, n_embd))
+        matrix(p + "ffn_up.weight", rnd(n_ff, n_embd))
+        matrix(p + "ffn_down.weight", rnd(n_embd, n_ff))
+        w.add_tensor(p + "post_ffw_norm.weight", norm(n_embd))
+        w.add_tensor(p + "inp_gate.weight", rnd(n_pl, n_embd))
+        w.add_tensor(p + "proj.weight", rnd(n_embd, n_pl))
+        w.add_tensor(p + "post_norm.weight", norm(n_embd))
         w.add_tensor(p + "layer_output_scale.weight", np.array([0.6 + 0.05 * il], dtype=np.float32))
 
-    w.add_tensor("output_norm.weight", norm(N_EMBD))
-    w.add_tensor("output.weight", rnd(N_VOCAB, N_EMBD))
+    w.add_tensor("output_norm.weight", norm(n_embd))
+    matrix("output.weight", rnd(N_VOCAB, n_embd))
 
     w.write_header_to_file()
     w.write_kv_data_to_file()
@@ -207,11 +245,13 @@ def main(
     print(f"wrote {out_path}")
 
 
-def parse(argv: list[str]) -> tuple[bool, int | None, bool, int | None]:
+def parse(argv: list[str]) -> tuple[bool, int | None, bool, int | None, str | None, int]:
     no_full_attn_v = False
     rope_dim = None
     rope_freqs = True
     kv_heads_full = None
+    widths = None
+    seed = SEED
     i = 0
     while i < len(argv):
         if argv[i] == "--no-full-attn-v":
@@ -226,9 +266,15 @@ def parse(argv: list[str]) -> tuple[bool, int | None, bool, int | None]:
         elif argv[i] == "--no-rope-freqs":
             rope_freqs = False
             i += 1
+        elif argv[i] in ("--wide", "--q8"):
+            widths = argv[i]
+            i += 1
+        elif argv[i] == "--seed" and i + 1 < len(argv):
+            seed = int(argv[i + 1], 0)
+            i += 2
         else:
             raise ValueError(argv[i])
-    return no_full_attn_v, rope_dim, rope_freqs, kv_heads_full
+    return no_full_attn_v, rope_dim, rope_freqs, kv_heads_full, widths, seed
 
 
 if __name__ == "__main__":
