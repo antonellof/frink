@@ -12,7 +12,7 @@ use super::hc::{collapse, redistribute, reduce, HcParams, HcSite, HC_MULT};
 use super::select::Selections;
 use super::{Deepseek4Engine, Deepseek4State};
 use crate::decoder::StepFailed;
-use crate::models::deepseek41::engram::Engram;
+use crate::engram::Engram;
 use crate::models::inkling2::graph::f32_mul_mat;
 
 /// llama.cpp's default `n_batch`: what one `llama_decode` is given.

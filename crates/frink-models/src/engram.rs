@@ -4,6 +4,8 @@
 //!
 //! The table stays on disk ([`RowTable`]).
 
+pub(crate) mod load;
+
 use frink_core::ggml_f32::vec_sum;
 use frink_core::matmul::rms_scale;
 use frink_core::weight_matrix::WeightMatrix;

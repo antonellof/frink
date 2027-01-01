@@ -41,7 +41,7 @@ use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
 use crate::decoder::{ExpertBacking, StepFailed};
 use crate::engine::{Engine, ExpertMap, Placement};
-use crate::models::deepseek41::engram::Engram;
+use crate::engram::Engram;
 pub use crate::models::deepseek41::DEEPSEEK41_ARCH;
 use frink_moe::WeightNorm;
 

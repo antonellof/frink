@@ -1,7 +1,10 @@
 use super::*;
+use crate::engram::load::engram_header;
 use crate::loader::required::testing::Edited;
 use crate::models::deepseek4::load::read_hparams;
 use crate::models::deepseek4::Deepseek4Hparams;
+use crate::row_table::RowTable;
+use frink_gguf::ShardedGguf;
 use GgufValue::{Array, F32, I32, U32, U64};
 
 fn fixture() -> ShardedGguf {
@@ -194,7 +197,9 @@ fn absent_parts_are_absent() {
     let file = fixture();
     let edits = vec![(key("ple.layers"), None)];
     let edited = Edited { file: &file, edits };
-    assert!(engram_header(&edited, 10).unwrap().is_none());
+    assert!(engram_header(&edited, DEEPSEEK41_ARCH, 10)
+        .unwrap()
+        .is_none());
     let none = [("attention.indexer.candidate_source_layer", Some(I32(-1)))];
     assert_eq!(read(&file, &none).unwrap().candidates, None);
 }

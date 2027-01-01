@@ -307,7 +307,7 @@ those of `llama-completion` and of frink.
 
 **The Engram table is never loaded.** The converter writes it in BF16: two
 Engram layers of about 384 million rows of 256 values, about 393 GB for both.
-`engram::Table` opens the file and reads each row a batch's hashes name with
+`row_table::RowTable` opens the file and reads each row a batch's hashes name with
 one positional read through `frink_core::expert_store::RangeFile`, the
 expert store's reader. The loader notes the tensor as streamed, so neither
 the mapping nor Metal's resident buffers touch it, and `expert_fit::Weights`
