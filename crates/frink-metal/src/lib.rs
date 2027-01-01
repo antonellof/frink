@@ -470,6 +470,9 @@ pub mod latent_attn;
 /// Metis 1.6 whole in one command buffer a batch.
 #[cfg(feature = "metal")]
 pub mod metis16;
+/// RWKV-7 whole in one command buffer a batch.
+#[cfg(feature = "metal")]
+pub mod rwkv7;
 /// ZAYA1 whole in one command buffer a batch.
 #[cfg(feature = "metal")]
 pub mod zaya1;

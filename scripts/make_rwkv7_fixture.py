@@ -51,10 +51,34 @@ Those are the first seed of four files, 0x7A17 and 0x7D01: of 23 Q8_0 files
 before the one, two repeated themselves and in 21 a last bit turned a rounding
 of an activation, as it did in the one before the other.
 
+`--gpu`, `--gpu-q8`, `--arwkv7-gpu` and `--arwkv7-gpu-q8` are for Metal
+(`rwkv7_metal.rs`): 3 layers of 3 heads, with ranks as wide as the converter's
+own, 64, 96, 32 and 128, where ggml-metal has its kernels for a row of 32 or
+more. Types are those of a converted file: in `--gpu` the matrices are F16 and
+with them every low-rank term but the decay's, which the converter leaves in
+F32; `llama-quantize` then makes the matrices Q8_0 and leaves the low-rank terms
+as they are. `--arwkv7-gpu` has neither the gate nor the group norm,
+`--arwkv7-gpu-q8` has both.
+
+libllama's Metal alone chooses their seeds, in the order 0x7E00, 0x7E01, ...
+for the first, from 0x7F00 for `--gpu-q8`, 0x8000 for `--arwkv7-gpu` and 0x8100
+for `--arwkv7-gpu-q8`, and for each seed a prompt (`aperiodic_prompt`, seeds 1
+to 4), before frink reads one: the first pair where
+
+  1. no 64 copies, every F32 tensor moved by one last bit, move it to another
+     token or by a KL above 1e-4, with tensor units and without, for the first
+     12 (also in batches of 5), 20, 40 (also in two batches of 20) and 600
+     tokens, 32 greedy steps each, and the batches write the tokens that one
+     writes;
+  2. the 32 tokens after the first 12 are at least 8 different ones.
+
+Those are the first seed of each, with prompt 1.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_rwkv7_fixture.py OUT.gguf \\
-        [--wide|--q8|--arwkv7|--arwkv7-wide|--arwkv7-q8]
+        [--wide|--q8|--gpu|--gpu-q8|--arwkv7|--arwkv7-wide|--arwkv7-q8|
+         --arwkv7-gpu|--arwkv7-gpu-q8]
 """
 
 import sys
@@ -70,6 +94,10 @@ SEED = {
     "--arwkv7": 0x7B00,
     "--arwkv7-wide": 0x7C00,
     "--arwkv7-q8": 0x7D01,
+    "--gpu": 0x7E00,
+    "--gpu-q8": 0x7F00,
+    "--arwkv7-gpu": 0x8000,
+    "--arwkv7-gpu-q8": 0x8100,
 }
 
 HEAD_SIZE = 64
@@ -128,12 +156,15 @@ def main(out_path: str, flag: str) -> None:
     rng = np.random.default_rng(SEED[flag])
     hybrid = flag.startswith("--arwkv7")
     wide, q8 = flag.endswith("wide"), flag.endswith("q8")
-    gate = not hybrid or wide
+    gpu = "gpu" in flag
+    gate = not hybrid or wide or (gpu and q8)
     group_norm = not hybrid or wide or q8
-    n_layer, n_head = (2, 3) if wide else (2, 2) if q8 else (3, 2)
+    n_layer, n_head = (3, 3) if gpu else (2, 3) if wide else (2, 2) if q8 else (3, 2)
     n_embd = n_head * HEAD_SIZE
     n_ff = 96 if hybrid else 160
     decay, iclr, mix, gating = (20, 16, 8, 24) if wide else (12, 10, 6, 14)
+    if gpu:
+        decay, iclr, mix, gating = 64, 96, 32, 128
 
     def rnd(*shape: int, scale: float = 0.25) -> np.ndarray:
         return rng.standard_normal(shape) * scale
@@ -162,17 +193,23 @@ def main(out_path: str, flag: str) -> None:
     w.add_gate_lora_rank(gating if gate else 0)
     w.add_feed_forward_length(n_ff)
     w.add_head_count(0)
-    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
+    kind = gguf.LlamaFileType
+    w.add_file_type(kind.MOSTLY_Q8_0 if q8 else kind.MOSTLY_F16 if gpu else kind.ALL_F32)
     w.add_quantization_version(gguf.GGML_QUANT_VERSION)
     n_vocab = rwkv_vocab(w) if flag == "" else spm_vocab(w)
 
     def f32(name: str, data: np.ndarray) -> None:
         w.add_tensor(name, data.astype(np.float32))
 
+    def f16(name: str, data: np.ndarray) -> None:
+        w.add_tensor(name, data.astype(np.float32).astype(np.float16))
+
     def matrix(name: str, data: np.ndarray) -> None:
         if q8:
             kind = gguf.GGMLQuantizationType.Q8_0
             w.add_tensor(name, gguf.quants.quantize(data.astype(np.float32), kind), raw_dtype=kind)
+        elif gpu:
+            f16(name, data)
         else:
             f32(name, data)
 
@@ -184,8 +221,9 @@ def main(out_path: str, flag: str) -> None:
     def low_rank(p: str, letter: str, rank: int, bias: float = 0.0) -> None:
         if bias:
             f32(p + f"time_mix_{letter}0.weight", rnd(n_embd, scale=bias))
-        f32(p + f"time_mix_{letter}1.weight", dense(rank, n_embd, 1.0))
-        f32(p + f"time_mix_{letter}2.weight", dense(n_embd, rank, 1.0))
+        term = f16 if gpu and letter != "w" else f32
+        term(p + f"time_mix_{letter}1.weight", dense(rank, n_embd, 1.0))
+        term(p + f"time_mix_{letter}2.weight", dense(n_embd, rank, 1.0))
 
     matrix("token_embd.weight", rnd(n_vocab, n_embd, scale=1.0))
     if not hybrid:

@@ -562,6 +562,8 @@ fn an_offload_a_metal_only_engine_cannot_do_is_refused() {
         frink_models::GLM5_NEXT_ARCH,
         frink_models::ZAYA1_ARCH,
         frink_models::METIS16_ARCH,
+        "rwkv7",
+        "arwkv7",
         frink_models::DEEPSEEK4_ARCH,
     ] {
         for metal_build in [false, true] {
@@ -607,12 +609,7 @@ fn an_offload_a_metal_only_engine_cannot_do_is_refused() {
 /// on every build, and no ask (or `-ngl 0`) runs on the host.
 #[test]
 fn any_offload_of_a_host_only_engine_is_refused() {
-    for arch in [
-        frink_models::DEEPSEEK41_ARCH,
-        frink_models::NEMOCHONK_ARCH,
-        "rwkv7",
-        "arwkv7",
-    ] {
+    for arch in [frink_models::DEEPSEEK41_ARCH, frink_models::NEMOCHONK_ARCH] {
         assert!(frink_models::is_host_only_arch(arch));
         refuses_every_offload(arch);
     }
