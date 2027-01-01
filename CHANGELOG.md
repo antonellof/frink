@@ -48,6 +48,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- On Metal the state-space scan, a Mamba block's convolution, skip and group norm, and a product
+  with an f32 or f16 matrix narrower than 32 round and sum as ggml-metal's kernels do. Metis 1.6
+  answers closer to llama.cpp for it; small files of Mamba, Falcon-H1 and Granite 4 hybrid are
+  as close as they were (#1212).
 - `frink parity --tokens` with an id outside the model's vocabulary names the id and the
   vocabulary's size, as `frink` does. It panicked (#1231).
 - **With `FRINK_PAGED_KV_BLOCKS`, a second request that shared a prefix with an earlier one took
