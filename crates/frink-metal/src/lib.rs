@@ -270,6 +270,8 @@ mod fa_tensor;
 
 #[cfg(all(test, feature = "metal"))]
 mod attn_mask_tests;
+#[cfg(all(test, feature = "metal"))]
+mod failed_launch_tests;
 
 #[cfg(feature = "metal")]
 mod mem_ranges;

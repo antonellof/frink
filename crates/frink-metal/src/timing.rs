@@ -400,8 +400,19 @@ pub(crate) fn commit_wait_note(
     wait_note(cmd_buf, tag, every, clock, committed)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Has the next [`completed`] on this thread answer as it does for a
+    /// buffer the device gave up on, which a test cannot bring about.
+    pub(crate) static FAIL_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Whether a command buffer that was waited for did all its work.
 pub(crate) fn completed(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) -> bool {
+    #[cfg(test)]
+    if FAIL_NEXT.take() {
+        return false;
+    }
     cmd_buf.status() == objc2_metal::MTLCommandBufferStatus::Completed
 }
 

@@ -355,7 +355,7 @@ pub unsafe fn launch_prefill_run_with_head(
     let clock = crate::timing::SubmitClock::start();
     crate::timing::commit_wait_note(&cmd_buf, "gdn-prefill", 16, clock);
     enc.spans.finish(&cmd_buf, "gdn-prefill", 4);
-    if cmd_buf.status() != objc2_metal::MTLCommandBufferStatus::Completed {
+    if !crate::timing::completed(&cmd_buf) {
         return Err(MetalError::CommandFailed);
     }
     for (layer, &at) in layers.iter_mut().zip(&hist_at) {
