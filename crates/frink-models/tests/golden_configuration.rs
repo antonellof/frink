@@ -84,6 +84,7 @@ const LOADERS: &[&str] = &[
     "load_deepseek4_engine_from_path(",
     "load_nemochonk_engine_from_path(",
     "load_zaya1_engine_from_path(",
+    "load_metis16_engine_from_path(",
     "load_qwen4exp_engine_from_path(",
     "load_glm5_next_engine_from_path(",
     "DFlashDraft::load(",

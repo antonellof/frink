@@ -21,6 +21,7 @@ pub(crate) enum Model {
     Deepseek4(EngineModel<Deepseek4Engine>),
     Nemochonk(EngineModel<NemochonkEngine>),
     Zaya1(EngineModel<Zaya1Engine>),
+    Metis16(EngineModel<Metis16Engine>),
     Qwen4exp(Qwen4expModel),
     Glm5Next(EngineModel<Glm5NextEngine>),
 }
@@ -126,6 +127,7 @@ impl Model {
             Model::Deepseek4(m) => ModelView::Engine(m.view()),
             Model::Nemochonk(m) => ModelView::Engine(m.view()),
             Model::Zaya1(m) => ModelView::Engine(m.view()),
+            Model::Metis16(m) => ModelView::Engine(m.view()),
             Model::Qwen4exp(m) => ModelView::Engine(m.loaded.view()),
             Model::Glm5Next(m) => ModelView::Engine(m.view()),
         }

@@ -173,7 +173,12 @@ impl StoredTensorSpecs {
 /// (`RoutedExperts::load_fused_layer`). The names are the ones the loaders
 /// hand [`stored_expert_specs`], which decides by the same dtypes.
 pub(crate) fn is_streamable_expert(arch: &str, t: &frink_gguf::TensorInfo) -> bool {
-    let fused = (arch == crate::models::zaya1::ZAYA1_ARCH).then_some("gate_up");
+    let fused = [
+        crate::models::zaya1::ZAYA1_ARCH,
+        crate::models::metis16::METIS16_ARCH,
+    ]
+    .contains(&arch)
+    .then_some("gate_up");
     ["gate", "up", "down"]
         .into_iter()
         .chain(fused)

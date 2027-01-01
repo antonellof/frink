@@ -764,25 +764,28 @@ mod tests {
         }
     }
 
-    /// ZAYA1 carries convolution rows beside its K and V, which no slot file
-    /// holds: nothing is written and nothing read back.
+    /// ZAYA1 carries convolution rows beside its K and V and Metis 1.6 two states
+    /// for every Mamba-2 layer of every pass, which no slot file holds: nothing is written and nothing read back.
     ///
     /// Sabotage: answer another reason in `serving_identity`; red.
     #[tokio::test]
-    async fn a_zaya1_has_no_slots_and_is_told_why() {
-        let (_, _, dir) = served("zaya1");
-        let model = crate::engine_serve_tests::zaya1();
-        let cache = crate::response_cache::ResponseCache::new(4, std::time::Duration::from_secs(9));
-        let mut state = crate::tests::test_state(model, cache);
-        state.prefix_cache = Some(Arc::new(Mutex::new(PrefixCache::new(4))));
-        let state = Arc::new(state);
-        for action in ["save", "restore"] {
-            let (status, why) = slot(&state, &dir, action).await.unwrap_err();
-            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{action}: {why}");
-            assert!(why.contains("dedicated engine"), "{action}: {why}");
+    async fn an_engine_with_a_carried_state_has_no_slots_and_is_told_why() {
+        use crate::engine_serve_tests::{metis16, zaya1};
+        for (name, model) in [("zaya1", zaya1()), ("metis16", metis16())] {
+            let (_, _, dir) = served(name);
+            let cache =
+                crate::response_cache::ResponseCache::new(4, std::time::Duration::from_secs(9));
+            let mut state = crate::tests::test_state(model, cache);
+            state.prefix_cache = Some(Arc::new(Mutex::new(PrefixCache::new(4))));
+            let state = Arc::new(state);
+            for action in ["save", "restore"] {
+                let (status, why) = slot(&state, &dir, action).await.unwrap_err();
+                assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{action}: {why}");
+                assert!(why.contains("dedicated engine"), "{action}: {why}");
+            }
+            assert!(!dir.join("a.fslot").exists());
+            let _ = std::fs::remove_dir_all(dir);
         }
-        assert!(!dir.join("a.fslot").exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Rows computed under one set of scales are refused under another,

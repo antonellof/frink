@@ -6,7 +6,7 @@
 //! actually runs: `docs/MODELS.md`. Presets `glm_5_2` / `deepseek_v4_pro`
 //! / `kimi_k3` are sketches for synthetic tests — not real-checkpoint
 //! support. Dedicated engines live in `mla_dsa`, `kimi_*` and
-//! `models::{deepseek4, glm5_next, inkling2, nemochonk, qwen4exp, zaya1}`.
+//! `models::{deepseek4, glm5_next, inkling2, metis16, nemochonk, qwen4exp, zaya1}`.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
@@ -79,6 +79,7 @@ pub mod grammar;
 pub mod grammar_sampler;
 pub mod hadamard_fold;
 pub mod hf_pull;
+mod host_attention;
 pub mod hrm;
 #[cfg(feature = "hub")]
 pub mod hub;
@@ -96,6 +97,7 @@ pub mod layer_loops;
 pub mod layer_shapes;
 pub mod layer_spec;
 /// MiniMax-01's lightning attention block.
+pub mod learned_streams;
 pub mod lightning;
 pub mod loader;
 pub mod logit_cap;
@@ -220,10 +222,10 @@ pub use engine::{
 pub use engine_factory::{
     ensure_generic_decoder, is_host_only_arch, load_deepseek4_engine_from_path,
     load_gemma4_engine_from_path, load_glm5_next_engine_from_path, load_inkling2_engine_from_path,
-    load_mla_dsa_engine_from_path, load_mla_engine_from_path, load_nemochonk_engine_from_path,
-    load_qwen4exp_engine_from_path, load_t5_engine_from_path, load_zaya1_engine_from_path,
-    metal_only_engine_issue, select_engine_kind, EngineSelectError, SelectedEngineKind,
-    ServedEngine,
+    load_metis16_engine_from_path, load_mla_dsa_engine_from_path, load_mla_engine_from_path,
+    load_nemochonk_engine_from_path, load_qwen4exp_engine_from_path, load_t5_engine_from_path,
+    load_zaya1_engine_from_path, metal_only_engine_issue, select_engine_kind, EngineSelectError,
+    SelectedEngineKind, ServedEngine,
 };
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use gemma4_sequence::Gemma4Sequence;
@@ -245,6 +247,7 @@ pub use models::gemma4_assistant::{
 pub use models::glm5_next::{Glm5NextEngine, Glm5NextHparams, GLM5_NEXT_ARCH};
 pub use models::glm_dsa::GLM_DSA_ARCH;
 pub use models::inkling2::{Inkling2Engine, Inkling2Hparams, INKLING2_ARCHES};
+pub use models::metis16::{Metis16Engine, Metis16Hparams, METIS16_ARCH};
 pub use models::nemochonk::{NemochonkEngine, NemochonkHparams, NEMOCHONK_ARCH};
 pub use models::qwen4exp::{
     Qwen4expDrafter, Qwen4expEngine, Qwen4expHead, Qwen4expHparams, Qwen4expSequence, QWEN4EXP_ARCH,

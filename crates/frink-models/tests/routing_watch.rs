@@ -146,6 +146,24 @@ fn a_token_that_skips_its_expert_is_not_counted() {
     drop(watching);
 }
 
+/// A metis16 token counts in a stored layer once for every pass.
+#[test]
+fn every_pass_counts_in_the_layer_it_runs_again() {
+    pin_backend(Backend::Cpu);
+    let engine = common::metis16::load("metis16", true);
+    let map = engine.expert_map();
+    assert_eq!(map.layers.len(), engine.hp.layers.len());
+    let watching = Watching::start(map.layers.iter().map(|l| l.counts.clone()).collect());
+    engine.prefill(&GRAPH_PROMPT, 0, &mut engine.new_state());
+    let mut known = Vec::new();
+    for l in &map.layers {
+        l.counts.known_into(&mut known);
+        let want = engine.hp.n_pass * l.used * GRAPH_PROMPT.len();
+        assert_eq!(known.iter().sum::<u64>(), want as u64, "layer {}", l.block);
+    }
+    drop(watching);
+}
+
 /// Each engine that streams leads to its store by the same method.
 #[test]
 fn every_engine_that_streams_answers_for_its_store() {
@@ -172,5 +190,6 @@ fn every_engine_that_streams_answers_for_its_store() {
         &common::glm5_next::load("glm5_next_q8", budget),
     );
     held("zaya1", &common::zaya1::streamed("zaya1_q8", budget));
+    held("metis16", &common::metis16::streamed("metis16_q8", budget));
     held("qwen4exp", &common::qwen4exp::load("qwen4exp_q8", budget));
 }

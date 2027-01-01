@@ -168,6 +168,15 @@ async fn a_nemochonk_gguf_is_served_with_the_engines_own_tokens() {
 async fn a_zaya1_gguf_is_served_with_the_engines_own_tokens() {
     streams_and_serves_its_own_tokens("zaya1_q8", model::load_zaya1_checkpoint, Model::Zaya1).await;
 }
+/// A `metis16` GGUF likewise.
+///
+/// Sabotage: drop the `SelectedEngineKind::Metis16` branch in
+/// `model::load_gguf_file`.
+#[tokio::test]
+async fn a_metis16_gguf_is_served_with_the_engines_own_tokens() {
+    streams_and_serves_its_own_tokens("metis16_q8", model::load_metis16_checkpoint, Model::Metis16)
+        .await;
+}
 
 pub(crate) fn zaya1() -> Model {
     let path = fixture("zaya1");
@@ -175,11 +184,17 @@ pub(crate) fn zaya1() -> Model {
     Model::Zaya1(model::load_zaya1_checkpoint(&path, &file, None).unwrap())
 }
 
+pub(crate) fn metis16() -> Model {
+    let path = fixture("metis16");
+    let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+    Model::Metis16(model::load_metis16_checkpoint(&path, &file, None).unwrap())
+}
+
 /// ZAYA1 keeps the last two tokens' raw queries and keys and the last one's
 /// second value beside its K and V rows. Nothing that hands a sequence's rows
 /// to another, or takes some back, knows of them, so each refuses by name:
 /// forks for `n` > 1, the prefix cache, the KV pool, the batcher's seats and
-/// drafts. (Slots: `slots::tests::a_zaya1_has_no_slots_and_is_told_why`.
+/// drafts. (Slots: `slots::tests::an_engine_with_a_carried_state_has_no_slots_and_is_told_why`.
 /// `FRINK_PAGED_KV_BLOCKS` stops the start for any engine but the generic
 /// decoder, and a context shift is refused for every model.)
 ///
@@ -187,13 +202,39 @@ pub(crate) fn zaya1() -> Model {
 /// `dedicated_engine_name`; `DraftTarget::Decoder` for it in `of`.
 #[tokio::test]
 async fn zaya1s_carried_state_is_shared_by_nothing() {
-    let loaded = model::load_gguf_file(&fixture("zaya1")).unwrap().model;
+    let Model::Zaya1(alone) = zaya1() else {
+        unreachable!("loaded as one")
+    };
+    nothing_shares_the_state_of("zaya1", "ZAYA1", zaya1(), alone).await;
+}
+
+/// Metis 1.6 has K and V rows or Mamba-2's two states for every layer of every
+/// pass: the same ways are closed to it, by name.
+///
+/// Sabotage: as above, for `LoadedModel::Metis16`.
+#[tokio::test]
+async fn metis16s_carried_state_is_shared_by_nothing() {
+    let Model::Metis16(alone) = metis16() else {
+        unreachable!("loaded as one")
+    };
+    nothing_shares_the_state_of("metis16", "Metis 1.6", metis16(), alone).await;
+}
+
+/// `served` and `alone` are the fixture loaded twice, and `name` what the
+/// refusals call its engine.
+async fn nothing_shares_the_state_of<E: Engine>(
+    of: &str,
+    name: &str,
+    served: Model,
+    alone: model::EngineLoaded<E>,
+) {
+    let loaded = model::load_gguf_file(&fixture(of)).unwrap().model;
     for (pool, prefix, setting) in [
         (true, false, "FRINK_KV_POOL_BLOCKS"),
         (false, true, "FRINK_PREFIX_CACHE_ENTRIES"),
     ] {
         let why = crate::dedicated_engine_kv_refusal(&loaded, pool, prefix).expect(setting);
-        assert!(why.contains(setting) && why.contains("ZAYA1"), "{why}");
+        assert!(why.contains(setting) && why.contains(name), "{why}");
     }
     let decoder = matches!(loaded, model::LoadedModel::Gguf(_));
     let why = crate::continuous_batching_refusal(true, decoder, false, false, false);
@@ -209,7 +250,7 @@ async fn zaya1s_carried_state_is_shared_by_nothing() {
         assert!(why.contains("dedicated engine"), "{types}: {why}");
     }
 
-    let state = test_state(zaya1(), ResponseCache::new(4, Duration::from_secs(60)));
+    let state = test_state(served, ResponseCache::new(4, Duration::from_secs(60)));
     let app = test_app_with_state(Arc::new(state));
     let ask = |prompt: &str, more: serde_json::Value| {
         let mut ask = serde_json::json!({
@@ -235,9 +276,6 @@ async fn zaya1s_carried_state_is_shared_by_nothing() {
     // One request after another, the later prompts going on from the
     // earlier, each starts from nothing. A `seed` keeps the response cache
     // out of it.
-    let Model::Zaya1(alone) = zaya1() else {
-        unreachable!("loaded as one")
-    };
     for (seed, prompt) in ["hi", "hi there", "hi", "hi there"].into_iter().enumerate() {
         let want = alone.tokenizer.decode(&engine_greedy(&alone, prompt, 6));
         let more = serde_json::json!({ "seed": seed });
