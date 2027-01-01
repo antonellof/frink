@@ -285,6 +285,8 @@ kimi_k31_tiny                            match                        make_kimi_
 bailingmoe3_open_tiny                    match                        make_bailingmoe3_fixture.py OUT --open
 bailingmoe3_q8_tiny                      match                        make_bailingmoe3_fixture.py OUT --q8
 bailingmoe3_tiny                         match                        make_bailingmoe3_fixture.py OUT
+metis16_gpu_q8_tiny                      match                        make_metis16_fixture.py OUT --gpu-q8
+metis16_gpu_tiny                         match                        make_metis16_fixture.py OUT --gpu
 metis16_no_attention_tiny                both-fail                    make_metis16_fixture.py OUT --no-attention  # refusal evidence: metis16.cpp:45-47 throws without an attention layer
 metis16_q8_tiny                          match                        make_metis16_fixture.py OUT --q8
 metis16_tiny                             match                        make_metis16_fixture.py OUT
