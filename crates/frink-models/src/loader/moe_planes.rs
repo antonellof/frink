@@ -17,8 +17,12 @@ pub(crate) struct ExpertPlane {
     pub(crate) kind: QuantKind,
     /// Rows of one expert.
     pub(crate) rows: usize,
-    /// Bytes from one expert to the next (one expert's length).
+    /// Bytes from one expert to the next: one expert's length, and more
+    /// only from [`spaced_plane`].
     pub(crate) stride: usize,
+    /// Bytes of one row.
+    #[cfg_attr(not(feature = "metal"), allow(dead_code))]
+    pub(crate) row_bytes: usize,
 }
 
 /// `experts` as one plane: each a quantized matrix mapped from the same
@@ -28,8 +32,16 @@ pub(crate) struct ExpertPlane {
 /// device run).
 #[cfg_attr(not(feature = "metal"), allow(dead_code))]
 pub(crate) fn contiguous_plane<'a>(
-    mut experts: impl Iterator<Item = &'a WeightMatrix>,
+    experts: impl Iterator<Item = &'a WeightMatrix>,
 ) -> Option<ExpertPlane> {
+    spaced_plane(experts).filter(|p| p.stride == p.rows * p.row_bytes)
+}
+
+/// [`contiguous_plane`], or the same number of bytes between each expert and
+/// the next: the gates, or the ups, of a file that keeps an expert's two in
+/// one tensor (`ffn_gate_up_exps`).
+#[cfg_attr(not(feature = "metal"), allow(dead_code))]
+fn spaced_plane<'a>(mut experts: impl Iterator<Item = &'a WeightMatrix>) -> Option<ExpertPlane> {
     type Mapped<'m> = (
         &'m Arc<frink_gguf::MmapHandle>,
         &'m std::ops::Range<usize>,
@@ -48,17 +60,21 @@ pub(crate) fn contiguous_plane<'a>(
         }
     }
     let (mmap0, range0, rows, kind) = mapped(experts.next()?)?;
-    let stride = range0.len();
-    if stride == 0 {
+    let len = range0.len();
+    if len == 0 || rows == 0 {
         return None;
     }
-    let mut n = 1;
+    let (mut n, mut stride) = (1, len);
     for m in experts {
         let (mmap, range, r, k) = mapped(m)?;
-        if !Arc::ptr_eq(mmap, mmap0)
+        if n == 1 {
+            stride = range.start.checked_sub(range0.start)?;
+        }
+        if stride < len
+            || !Arc::ptr_eq(mmap, mmap0)
             || r != rows
             || k != kind
-            || range.len() != stride
+            || range.len() != len
             || range.start != range0.start + n * stride
         {
             return None;
@@ -68,11 +84,12 @@ pub(crate) fn contiguous_plane<'a>(
     Some(ExpertPlane {
         bytes: WeightBytes::Mapped {
             mmap: Arc::clone(mmap0),
-            range: range0.start..range0.start + n * stride,
+            range: range0.start..range0.start + (n - 1) * stride + len,
         },
         kind,
         rows,
         stride,
+        row_bytes: len / rows,
     })
 }
 
@@ -99,14 +116,21 @@ pub(crate) fn metal_packed_kind(kind: QuantKind) -> Option<&'static str> {
 pub(crate) fn try_build_moe_packed_q4_planes(
     experts: &[ExpertWeights],
 ) -> Option<MoePackedQ4Planes> {
+    mapped_planes(experts).filter(MoePackedQ4Planes::is_back_to_back)
+}
+
+/// [`try_build_moe_packed_q4_planes`] of [`spaced_plane`]s.
+#[cfg(feature = "metal")]
+fn mapped_planes(experts: &[ExpertWeights]) -> Option<MoePackedQ4Planes> {
     let sg_kind = metal_packed_kind;
-    let gate = contiguous_plane(experts.iter().map(|e| e.gate.scale_parts().0))?;
-    let up = contiguous_plane(experts.iter().map(|e| e.up.scale_parts().0))?;
-    let down = contiguous_plane(experts.iter().map(|e| e.down.scale_parts().0))?;
+    let gate = spaced_plane(experts.iter().map(|e| e.gate.scale_parts().0))?;
+    let up = spaced_plane(experts.iter().map(|e| e.up.scale_parts().0))?;
+    let down = spaced_plane(experts.iter().map(|e| e.down.scale_parts().0))?;
     let scales = expert_scales(experts)?;
     if up.rows != gate.rows {
         return None;
     }
+    let row_bytes = [gate.row_bytes, up.row_bytes, down.row_bytes];
     let planes = MoePackedQ4Planes::new(
         gate.bytes,
         up.bytes,
@@ -121,7 +145,7 @@ pub(crate) fn try_build_moe_packed_q4_planes(
         sg_kind(up.kind)?,
         sg_kind(down.kind)?,
     );
-    Some(planes.with_scales(scales))
+    Some(planes.with_row_bytes(row_bytes).with_scales(scales))
 }
 
 /// What the product of each matrix of a plane is multiplied by, `None`
@@ -205,12 +229,12 @@ pub(crate) fn pack_heads(heads: &[WeightMatrix]) -> Option<HeadPlane> {
 }
 
 /// The planes a dedicated engine's Metal run indexes: the file's own when
-/// it maps them ([`try_build_moe_packed_q4_planes`]), and for a file kept
+/// it maps them ([`mapped_planes`]), and for a file kept
 /// in f32 or BF16, whose tensors are loaded one by one, a copy of them side by
 /// side.
 #[cfg(feature = "metal")]
 pub(crate) fn pack_experts(experts: &[ExpertWeights]) -> Option<MoePackedQ4Planes> {
-    if let Some(mapped) = try_build_moe_packed_q4_planes(experts) {
+    if let Some(mapped) = mapped_planes(experts) {
         return Some(mapped);
     }
     let (gate, ffn, gate_stride, gate_kind) = f32_plane(experts.iter().map(|e| &e.gate))?;
@@ -263,5 +287,59 @@ mod tests {
         assert!(contiguous_plane(experts.iter().rev()).is_none(), "reversed");
         let gap = [&experts[0], &experts[2]];
         assert!(contiguous_plane(gap.into_iter()).is_none(), "a gap");
+        // Every other expert is a plane with a gap of one in each step;
+        // steps that differ, or that go back, are none.
+        let even = spaced_plane(gap.into_iter()).expect("evenly spaced");
+        assert_eq!((even.stride, even.row_bytes), (2 * p.stride, p.row_bytes));
+        assert_eq!(even.bytes.as_slice(), &p.bytes.as_slice()[..3 * p.stride]);
+        let uneven = [&experts[0], &experts[2], &experts[3]];
+        assert!(spaced_plane(uneven.into_iter()).is_none(), "uneven");
+        assert!(spaced_plane(experts.iter().rev()).is_none(), "backwards");
+        let twice = [&experts[0], &experts[0]];
+        assert!(spaced_plane(twice.into_iter()).is_none(), "one twice");
+    }
+
+    /// The gates and the ups of a file that fuses them are planes of the
+    /// file for a dedicated engine, and the general decoder packs none.
+    ///
+    /// Sabotage: drop `is_back_to_back`, or `with_row_bytes`.
+    #[cfg(feature = "metal")]
+    #[test]
+    fn fused_gates_and_ups_are_planes_with_a_step_of_both() {
+        let path = format!(
+            "{}/tests/fixtures/zaya1_gpu_q8_tiny.gguf",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let loaded =
+            crate::engine_factory::load_zaya1_engine_from_path(std::path::Path::new(&path), None);
+        let Ok(ServedEngine::Zaya1(engine)) = loaded else {
+            panic!("the Q8_0 ZAYA1 fixture loads");
+        };
+        let crate::decoder::ExpertBacking::Resident(experts) =
+            &engine.weights.layers[0].moe.routed.experts
+        else {
+            panic!("resident experts");
+        };
+        assert!(try_build_moe_packed_q4_planes(experts).is_none());
+        let planes = pack_experts(experts).expect("planes of the file");
+        let v = planes.view();
+        let steps = [
+            (v.gate_stride, v.gate_row_bytes),
+            (v.up_stride, v.up_row_bytes),
+            (v.down_stride, v.down_row_bytes),
+        ];
+        let roles: [fn(&ExpertWeights) -> &WeightMatrix; 3] = [|e| &e.gate, |e| &e.up, |e| &e.down];
+        for ((role, step), parts) in roles.into_iter().zip(steps).zip([2, 2, 1]) {
+            let p = spaced_plane(experts.iter().map(role)).expect("a plane");
+            assert_eq!((p.stride, p.row_bytes), step);
+            assert_eq!(p.stride, parts * p.rows * p.row_bytes);
+            for (e, x) in experts.iter().enumerate() {
+                let WeightMatrix::Quantized { data, .. } = role(x) else {
+                    panic!("quantized");
+                };
+                let one = data.as_slice();
+                assert_eq!(&p.bytes.as_slice()[e * p.stride..][..one.len()], one);
+            }
+        }
     }
 }

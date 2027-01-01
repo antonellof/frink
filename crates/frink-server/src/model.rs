@@ -11,7 +11,7 @@
 //! [`frink_models::load_nemochonk_engine_from_path`] for Mistral 5
 //! (`nemochonk`, on the CPU),
 //! [`frink_models::load_zaya1_engine_from_path`] for ZAYA1
-//! (`zaya1`, on the CPU),
+//! (`zaya1`, on the CPU or whole on Metal),
 //! [`frink_models::load_qwen4exp_engine_from_path`] for Qwen4
 //! (`qwen4exp`, on the CPU or Metal),
 //! [`frink_models::load_glm5_next_engine_from_path`] for GLM-5.3-Flash
@@ -149,7 +149,7 @@ pub enum LoadedModel {
     Deepseek4(EngineLoaded<Deepseek4Engine>),
     /// Mistral 5 (`nemochonk`), on the host.
     Nemochonk(EngineLoaded<NemochonkEngine>),
-    /// ZAYA1 (`zaya1`), on the host.
+    /// ZAYA1 (`zaya1`), on the host or whole on Metal.
     Zaya1(EngineLoaded<Zaya1Engine>),
     /// Qwen4 (`qwen4exp`), on the host or on Metal.
     Qwen4exp(EngineLoaded<Qwen4expEngine>),
@@ -569,8 +569,8 @@ pub(crate) fn load_nemochonk_checkpoint(
     Ok(loaded)
 }
 
-/// ZAYA1, on the host, its experts streamed through a store of
-/// `budget` bytes when given.
+/// ZAYA1, on the host or on Metal, its experts streamed through a store of
+/// `budget` bytes when given, which the host alone reads.
 pub(crate) fn load_zaya1_checkpoint(
     path: &str,
     file: &ShardedGguf,
@@ -590,6 +590,9 @@ pub(crate) fn load_zaya1_checkpoint(
         frink_models::engine_kv_dtype("ZAYA1", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
     loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
+    if crate::cli::offload_ask().is_explicit() {
+        loaded.engine.require_device().map_err(anyhow::Error::msg)?;
+    }
     Ok(loaded)
 }
 

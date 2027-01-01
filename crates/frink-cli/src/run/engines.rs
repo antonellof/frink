@@ -98,8 +98,9 @@ pub(super) fn run_nemochonk_infer(
     })
 }
 
-/// ZAYA1 (`zaya1`) via [`frink_models::Zaya1Engine`], on the
-/// host, its experts streamed when the budget says so.
+/// ZAYA1 (`zaya1`) via [`frink_models::Zaya1Engine`], on the host or whole
+/// on Metal, its experts streamed when the budget says so, which the host
+/// alone does.
 pub(super) fn run_zaya1_infer(
     args: InferArgs,
     path: &Path,
@@ -116,6 +117,9 @@ pub(super) fn run_zaya1_infer(
         engine.kv_dtype = frink_models::engine_kv_dtype("ZAYA1", super::host_kv_types_for(args)?)
             .map_err(anyhow::Error::msg)?;
         engine.flash_attn = super::flash_attn_for(args)?;
+        if frink_models::offload::asks_for_a_device(Some(args.n_gpu_layers), args.device) {
+            engine.require_device().map_err(anyhow::Error::msg)?;
+        }
         Ok(engine)
     })
 }

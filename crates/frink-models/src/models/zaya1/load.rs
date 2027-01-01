@@ -154,11 +154,13 @@ fn load_attention(r: &Reader<'_>, hp: &Zaya1Hparams) -> Result<Cca, LoadError> {
         wk,
         wv,
         wo: r.mat("attn_output", &[q, d])?,
-        depthwise: r.f32s("ssm_conv1d", &[2, n_qk])?,
-        depthwise_b: r.named("ssm_conv1d.bias", &[n_qk])?,
-        grouped: r.f32s("cca_conv_grp", &[hd, hd, hp.n_head + N_KV, 2])?,
-        grouped_b: r.named("cca_conv_grp.bias", &[n_qk])?,
-        temperature: r.vec("cca_temp", &[N_KV])?,
+        depthwise: r.f32s("ssm_conv1d", &[2, n_qk])?.into(),
+        depthwise_b: r.named("ssm_conv1d.bias", &[n_qk])?.into(),
+        grouped: r
+            .f32s("cca_conv_grp", &[hd, hd, hp.n_head + N_KV, 2])?
+            .into(),
+        grouped_b: r.named("cca_conv_grp.bias", &[n_qk])?.into(),
+        temperature: r.vec("cca_temp", &[N_KV])?.into(),
     })
 }
 
@@ -173,7 +175,7 @@ fn load_moe(
     let affine = |name: &str, cols: usize| -> Result<Affine, LoadError> {
         Ok(Affine {
             w: r.mat(name, &[cols, h])?,
-            b: r.named(&format!("{name}.bias"), &[h])?,
+            b: r.named(&format!("{name}.bias"), &[h])?.into(),
         })
     };
     let gate_up = format!("blk.{il}.ffn_gate_up_exps.weight");
@@ -183,12 +185,12 @@ fn load_moe(
     // Layer 0 may store the weight of a state it is not handed (`:73`).
     let eda = match (il, r.has("ffn_router_eda")) {
         (0, false) => None,
-        _ => Some(r.vec("ffn_router_eda", &[h])?),
+        _ => Some(r.vec("ffn_router_eda", &[h])?.into()),
     };
     Ok(RoutedMoe {
         down: affine("ffn_gate_inp", d)?,
         eda: eda.filter(|_| il > 0),
-        norm: r.vec("ffn_router_norm", &[h])?,
+        norm: r.vec("ffn_router_norm", &[h])?.into(),
         fc1: affine("ffn_router_fc1", h)?,
         fc2: affine("ffn_router_fc2", h)?,
         routed: MoeWeights {
@@ -224,9 +226,9 @@ pub fn load_zaya1_engine(
     if arch != ZAYA1_ARCH {
         return Err(LoadError::UnsupportedArchitecture(arch.to_string()));
     }
-    // The engine runs on the host in every build; held here too, so that
-    // the expert store's slots are host memory.
-    let _host = HostScope::new();
+    // Held here too, so that the expert store's slots are host memory: a
+    // sequence on the device streams no expert.
+    let host = HostScope::new();
     let hp = read_hparams(file)?;
     let d = hp.n_embd;
     let mut routed = RoutedExperts::new(expert_cache_bytes);
@@ -235,9 +237,9 @@ pub fn load_zaya1_engine(
         let r = Reader::block(file, il);
         let residual = |site: &str| -> Result<ResidualScale, LoadError> {
             Ok(ResidualScale {
-                hs: r.vec(&format!("{site}_res_scale_hs"), &[d])?,
-                res: r.vec(&format!("{site}_resid_scale"), &[d])?,
-                bias: r.named(&format!("{site}_resid_scale.bias"), &[d])?,
+                hs: r.vec(&format!("{site}_res_scale_hs"), &[d])?.into(),
+                res: r.vec(&format!("{site}_resid_scale"), &[d])?.into(),
+                bias: r.named(&format!("{site}_resid_scale.bias"), &[d])?.into(),
             })
         };
         layers.push(Zaya1Layer {
@@ -271,8 +273,14 @@ pub fn load_zaya1_engine(
         weights,
         kv_dtype: KvDtype::F16,
         flash_attn: Default::default(),
+        #[cfg(feature = "metal")]
+        device_plan: Default::default(),
+        fail_batch: Default::default(),
     };
     engine.probe_kernels();
+    drop(host);
+    #[cfg(feature = "metal")]
+    engine.probe_device_run();
     frink_core::kernel_registry::seal_or_error()
         .map_err(|e| LoadError::StrictKernels(e.to_string()))?;
     Ok(engine)

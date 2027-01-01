@@ -1,5 +1,5 @@
 //! `zaya1` (ZAYA1-8B): `src/models/zaya1.cpp` at the pin (`447c7e64`), on its
-//! own engine, on the host CPU.
+//! own engine, on the host CPU or whole on Metal ([`metal`]).
 //!
 //! Plain residual blocks with learned scales, and in each:
 //!
@@ -13,15 +13,19 @@
 //! Beside its K and V rows a layer carries the last two tokens' raw queries
 //! and keys and the last token's second value. They are the sequence's own
 //! and nothing but [`graph::forward`] writes them, one token after the
-//! other, so a sequence is never cut back to an earlier position.
+//! other, so a sequence is never cut back to an earlier position. Where it
+//! runs, on the host or on the device, is settled when it starts.
 
 mod cca;
 mod graph;
 mod load;
+#[cfg(feature = "metal")]
+mod metal;
 mod router;
 #[cfg(test)]
 mod tests;
 
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 
 use frink_core::attention::{AttnGraph, FlashAttn};
@@ -29,7 +33,7 @@ use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
-use crate::decoder::ExpertBacking;
+use crate::decoder::{ExpertBacking, StepFailed};
 use crate::engine::{Engine, ExpertMap, Placement};
 use crate::models::deepseek4::graph::N_UBATCH;
 
@@ -68,9 +72,9 @@ impl Zaya1Hparams {
 
 /// `zaya1_residual_scale` (`:117-120`): `hs * s_hs + (res * s_res + bias)`.
 pub struct ResidualScale {
-    pub hs: Vec<f32>,
-    pub res: Vec<f32>,
-    pub bias: Vec<f32>,
+    pub hs: Arc<[f32]>,
+    pub res: Arc<[f32]>,
+    pub bias: Arc<[f32]>,
 }
 
 impl ResidualScale {
@@ -115,12 +119,36 @@ pub struct Zaya1Engine {
     pub kv_dtype: KvDtype,
     /// `-fa`, `auto` by default (`frink_core::attention::FlashAttn`).
     pub flash_attn: FlashAttn,
+    /// What the device run reads beside the weights, or why it cannot
+    /// take this file; built on first use.
+    #[cfg(feature = "metal")]
+    pub(crate) device_plan: std::sync::OnceLock<Result<metal::DevicePlan, &'static str>>,
+    /// For tests: the batch, counted from 1 over every sequence, that is
+    /// reported as failed by the device. 0 is none.
+    #[doc(hidden)]
+    pub fail_batch: AtomicUsize,
 }
 
-/// One sequence's history.
+/// One sequence's history. With `device` set the layers' is there, and
+/// `layers` is empty.
 pub struct Zaya1State {
     n_past: usize,
     layers: Vec<cca::LayerCache>,
+    #[cfg(feature = "metal")]
+    device: Option<frink_metal::zaya1::Zaya1Device>,
+    /// Set by the batch the device did not finish, and by a device with no
+    /// room for the sequence. No batch runs after it, here or on the host.
+    failed: Option<StepFailed>,
+}
+
+impl Zaya1State {
+    /// Whether the sequence runs on the device.
+    pub fn on_device(&self) -> bool {
+        #[cfg(feature = "metal")]
+        return self.device.is_some();
+        #[cfg(not(feature = "metal"))]
+        false
+    }
 }
 
 impl Zaya1Engine {
@@ -157,7 +185,26 @@ impl Zaya1Engine {
             })
     }
 
-    /// Resolves every kernel the engine takes, before the registry is
+    /// Why a sequence would not run on the device this build has.
+    fn refused(&self) -> Option<&'static str> {
+        #[cfg(feature = "metal")]
+        return self.device_refusal();
+        #[cfg(not(feature = "metal"))]
+        None
+    }
+
+    /// Refuses, by what is missing, an offload that was asked for and
+    /// that a sequence would not get. Ask after `kv_dtype` is set.
+    pub fn require_device(&self) -> Result<(), String> {
+        crate::offload::whole_on_metal("ZAYA1", || self.refused())
+    }
+
+    /// Counts a batch towards `fail_batch`, and whether this is the one.
+    fn batch_fails(&self) -> bool {
+        self.fail_batch.load(Relaxed) > 0 && self.fail_batch.fetch_sub(1, Relaxed) == 1
+    }
+
+    /// Resolves every kernel the engine takes on the host, before the registry is
     /// sealed. Call under a [`HostScope`].
     fn probe_kernels(&self) {
         if !reg::enabled() {
@@ -181,10 +228,25 @@ impl Engine for Zaya1Engine {
     type State = Zaya1State;
 
     fn new_state(&self) -> Zaya1State {
-        let layers = (0..self.hp.n_layer)
-            .map(|_| cca::LayerCache::new(&self.hp, self.kv_dtype))
-            .collect();
-        Zaya1State { n_past: 0, layers }
+        #[cfg(feature = "metal")]
+        let (device, failed) = match metal::new_device(self) {
+            Ok(device) => (device, None),
+            Err(why) => (None, Some(StepFailed::Device(why))),
+        };
+        #[cfg(not(feature = "metal"))]
+        let failed = None;
+        let mut state = Zaya1State {
+            n_past: 0,
+            layers: Vec::new(),
+            #[cfg(feature = "metal")]
+            device,
+            failed,
+        };
+        if !state.on_device() {
+            let fresh = |_| cca::LayerCache::new(&self.hp, self.kv_dtype);
+            state.layers = (0..self.hp.n_layer).map(fresh).collect();
+        }
+        state
     }
 
     fn vocab_size(&self) -> usize {
@@ -193,7 +255,11 @@ impl Engine for Zaya1Engine {
 
     fn expert_map(&self) -> ExpertMap {
         let blocks = self.weights.layers.iter().map(|l| Some(&l.moe.routed));
-        ExpertMap::of(blocks, Placement::host_only())
+        ExpertMap::of(blocks, Placement::whole_or_host(|| self.refused()))
+    }
+
+    fn failure<'s>(&self, state: &'s Zaya1State) -> Option<&'s StepFailed> {
+        state.failed.as_ref()
     }
 
     fn widest_layer_macs(&self) -> Option<usize> {
@@ -224,6 +290,9 @@ impl Engine for Zaya1Engine {
             last = frink_core::par::decode_step(self.widest_layer_macs(), || {
                 graph::forward(self, chunk, pos, state, i + 1 == n_chunks)
             });
+            if state.failed.is_some() {
+                return Vec::new();
+            }
         }
         last
     }

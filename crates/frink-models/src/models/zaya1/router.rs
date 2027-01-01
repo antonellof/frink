@@ -10,6 +10,8 @@
 //! out    = expert(x) * p[expert],  0 where s[E] is above s[expert]
 //! ```
 
+use std::sync::Arc;
+
 use frink_core::erf::gelu_erf;
 use frink_core::ggml_f32::soft_max;
 use frink_core::weight_matrix::WeightMatrix;
@@ -24,14 +26,14 @@ use crate::routed_batch;
 /// A matrix and the bias that follows it.
 pub struct Affine {
     pub w: WeightMatrix,
-    pub b: Vec<f32>,
+    pub b: Arc<[f32]>,
 }
 
 impl Affine {
     fn rows(&self, x: &[f32]) -> Vec<f32> {
         let mut y = mul_mat(&self.w, x, x.len() / self.w.cols());
         for row in y.chunks_exact_mut(self.b.len()) {
-            row.iter_mut().zip(&self.b).for_each(|(y, b)| *y += b);
+            row.iter_mut().zip(&*self.b).for_each(|(y, b)| *y += b);
         }
         y
     }
@@ -43,8 +45,8 @@ pub struct RoutedMoe {
     pub down: Affine,
     /// `ffn_router_eda`, `None` on the first layer, which has no layer
     /// before it.
-    pub eda: Option<Vec<f32>>,
-    pub norm: Vec<f32>,
+    pub eda: Option<Arc<[f32]>>,
+    pub norm: Arc<[f32]>,
     pub fc1: Affine,
     pub fc2: Affine,
     /// The experts, with `ffn_router_out` for their router and the E + 1
@@ -88,7 +90,7 @@ impl RoutedMoe {
                 .chunks_exact_mut(eda.len())
                 .zip(before.chunks_exact(eda.len()))
             {
-                for ((r, s), e) in r.iter_mut().zip(s).zip(eda) {
+                for ((r, s), e) in r.iter_mut().zip(s).zip(&**eda) {
                     *r += s * e;
                 }
             }

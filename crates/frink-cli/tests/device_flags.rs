@@ -99,11 +99,7 @@ fn refuses(fixture: &str, flags: &[&str], why: &str) {
 /// engine's `HostScope` sends its matvecs to the device.
 #[test]
 fn a_host_only_engine_refuses_an_offload_and_answers_the_same_without_one() {
-    for fixture in [
-        "deepseek41_mxfp4_tiny",
-        "nemochonk_mxfp4_tiny",
-        "zaya1_q8_tiny",
-    ] {
+    for fixture in ["deepseek41_mxfp4_tiny", "nemochonk_mxfp4_tiny"] {
         for flags in [&["-ngl", "1"][..], &["-ngl", "99"], &["-ngl", "all"]] {
             refuses(fixture, flags, "Pass -ngl 0");
         }
@@ -129,6 +125,14 @@ fn an_offload_of_qwen4_is_done_or_refused() {
 #[test]
 fn an_offload_of_glm5_next_is_done_or_refused() {
     an_offload_is_done_or_refused("glm5_next_tiny");
+}
+
+/// And ZAYA1 (#1212).
+///
+/// Sabotage: the same line of `run_zaya1_infer`.
+#[test]
+fn an_offload_of_zaya1_is_done_or_refused() {
+    an_offload_is_done_or_refused("zaya1_tiny");
 }
 
 /// And DeepSeek-V4 (#1110).

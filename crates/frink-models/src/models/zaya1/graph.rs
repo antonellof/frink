@@ -1,9 +1,11 @@
 //! `graph::graph` (`zaya1.cpp:285-345`): one body for a decode step (a batch
-//! of one) and a prompt's ubatch.
+//! of one) and a prompt's ubatch. On the device the walk is
+//! `frink_metal::zaya1::run_batch`'s.
 
 use frink_core::matmul::rms_norm;
 
 use super::{Zaya1Engine, Zaya1State};
+use crate::decoder::StepFailed;
 use crate::models::deepseek4::graph::mul_mat;
 
 /// `build_norm(x, w, NULL, LLM_NORM_RMS)` of every row.
@@ -14,7 +16,8 @@ pub(super) fn norm_rows(x: &[f32], weight: &[f32], eps: f32) -> Vec<f32> {
 }
 
 /// Runs `tokens` as one ubatch after what `state` holds, and returns the
-/// last one's logits when `want_logits`.
+/// last one's logits when `want_logits`. Nothing after a batch that the
+/// device failed ([`Zaya1State::failed`]).
 pub(super) fn forward(
     engine: &Zaya1Engine,
     tokens: &[usize],
@@ -22,6 +25,12 @@ pub(super) fn forward(
     state: &mut Zaya1State,
     want_logits: bool,
 ) -> Vec<f32> {
+    if state.failed.is_none() && engine.batch_fails() {
+        state.failed = Some(StepFailed::Device("a test said so".to_string()));
+    }
+    if state.failed.is_some() {
+        return Vec::new();
+    }
     let (hp, w) = (&engine.hp, &engine.weights);
     assert_eq!(
         start_pos, state.n_past,
@@ -38,6 +47,15 @@ pub(super) fn forward(
         let row = w.tok_embd.dequant_row(t);
         let scaled = row.iter().zip(&w.in_bias).zip(&w.in_scale);
         stream.extend(scaled.map(|((x, b), s)| (x + b) * s));
+    }
+    state.n_past += n;
+    #[cfg(feature = "metal")]
+    if let Some(device) = &mut state.device {
+        let logits = super::metal::forward(engine, device, &stream, want_logits);
+        return logits.unwrap_or_else(|why| {
+            state.failed = Some(StepFailed::Device(why));
+            Vec::new()
+        });
     }
     let mut router_state = None;
     for (il, (layer, cache)) in w.layers.iter().zip(&mut state.layers).enumerate() {
@@ -62,7 +80,6 @@ pub(super) fn forward(
         let out = layer.moe.forward(&cur, &mut router_state, hp.rms_eps);
         layer.ffn_residual.join(&out, &mut stream);
     }
-    state.n_past += n;
     if !want_logits {
         return Vec::new();
     }
