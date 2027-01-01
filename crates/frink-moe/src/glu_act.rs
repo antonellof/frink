@@ -20,6 +20,8 @@ use frink_core::ggml_gelu::{vec_gelu, GeluTable};
 use frink_core::mamba2::softplus;
 use frink_core::matmul::{geglu, swiglu};
 
+use crate::{SWIGLU_OAI_ALPHA, SWIGLU_OAI_LIMIT};
+
 /// Which gated activation an expert's `down(act(gate(x)) * up(x))` FFN
 /// uses.
 ///
@@ -128,6 +130,10 @@ pub enum GluAct {
         /// Where the gate's clamp goes relative to the SiLU.
         form: ClampForm,
     },
+    /// gpt-oss's `LLM_FFN_SWIGLU_OAI_MOE` ([`crate::swiglu_oai`]) at its
+    /// constants: the limit does not bound the gate from below, and `up`
+    /// has 1 added.
+    SwigluOai,
     /// `beta*tanh(gate/beta)*sigmoid(gate) * lb*tanh(up/lb)`, `up` as it is
     /// where `lb` is 0 or less: llama.cpp's `LLM_FFN_SITU`
     /// ([`frink_core::matmul::situ`]).
@@ -236,6 +242,7 @@ impl GluAct {
     pub fn apply(self, gate: &[f32], up: &[f32]) -> Vec<f32> {
         match self {
             GluAct::Swiglu => swiglu(gate, up),
+            GluAct::SwigluOai => crate::swiglu_oai(gate, up, SWIGLU_OAI_ALPHA, SWIGLU_OAI_LIMIT),
             GluAct::Geglu => geglu(gate, up),
             GluAct::Reglu => frink_core::matmul::reglu(gate, up),
             GluAct::Situ { beta, linear_beta } => {
@@ -277,6 +284,9 @@ impl GluAct {
                     ClampForm::BeforeSilu => frink_core::matmul::silu(gate.min(limit)),
                 };
                 g * up.clamp(-limit, limit)
+            }
+            GluAct::SwigluOai => {
+                crate::swiglu_oai_one(gate, up, SWIGLU_OAI_ALPHA, SWIGLU_OAI_LIMIT)
             }
             GluAct::Geglu => GeluTable::host().at(gate) * up,
             GluAct::Situ { beta, linear_beta } => {
@@ -320,6 +330,7 @@ impl GluAct {
             | GluAct::GeluUngated
             | GluAct::GeluErfUngated
             | GluAct::SwigluClamped { .. }
+            | GluAct::SwigluOai
             | GluAct::Xielu(_) => None,
         }
     }
@@ -341,6 +352,7 @@ impl GluAct {
         match self {
             GluAct::Swiglu
             | GluAct::SwigluClamped { .. }
+            | GluAct::SwigluOai
             | GluAct::Situ { .. }
             | GluAct::Geglu
             | GluAct::GegluErf

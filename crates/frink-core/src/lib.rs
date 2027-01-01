@@ -28,7 +28,6 @@ pub mod alibi;
 pub mod argv;
 pub mod attention;
 pub mod bench_profile;
-pub mod block_sparse;
 pub mod cache;
 // The two halves of issue #27's CPU scheduling change: `cpu_pool` is
 // the persistent worker pool, `par` is the one seam every CPU parallel

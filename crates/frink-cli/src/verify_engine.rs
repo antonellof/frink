@@ -351,7 +351,7 @@ fn forced_logits(
         let mut engine = *engine;
         // Like for like with the dumper, as for the generic decoder below.
         engine.kv_dtype = frink_models::host_kv_types_from_env(frink_models::BudgetBackend::Cpu)
-            .and_then(|types| frink_models::engine_kv_dtype("Gemma-4", types))
+            .and_then(|types| frink_models::engine_kv_dtype(engine.hp.family(), types))
             .map_err(anyhow::Error::msg)?;
         engine.flash_attn = flash_attn;
         return engine_rows(&engine, prompt, forced);
@@ -677,6 +677,7 @@ mod tests {
             ("xing4_0", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("hy_v4", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("hy_v4_flash", f32s, true, Attention::MulMat, FlashAttn::Off),
+            ("minimax-m3", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("deepseek32", f32s, true, Attention::MulMat, FlashAttn::Off),
             ("dots3note", f32s, true, Attention::MulMat, FlashAttn::Off),
             (

@@ -213,6 +213,10 @@ pub mod ssm_prefill;
 #[cfg(feature = "metal")]
 pub mod ple;
 
+/// Gemma 3n's residual streams, encoded into the dense stacks.
+#[cfg(feature = "metal")]
+pub mod altup;
+
 #[cfg(feature = "metal")]
 pub mod resident_act;
 #[cfg(feature = "metal")]
@@ -306,6 +310,11 @@ pub mod glm5_next;
 /// time: GLM-5.3-Flash's and GLM-5.2's.
 #[cfg(feature = "metal")]
 pub mod latent_attn;
+
+/// Grouped-query attention whose K/V heads each choose the blocks they read,
+/// one layer of a batch at a time: MiniMax-M3's.
+#[cfg(feature = "metal")]
+pub mod grouped_attn;
 
 /// A model that is latent attention with an indexer under plain residual
 /// blocks (GLM-5.2), whole on the device in one command buffer and one

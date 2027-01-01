@@ -31,6 +31,18 @@ pub(super) const ROWS: &[ArchProfile] = &[
         },
         PerHead,
     ),
+    ArchProfile::new(
+        "gemma3n",
+        TextGeneration,
+        GemmaFamily,
+        KvIswa,
+        Neox,
+        ArchPath::DedicatedOnly {
+            reason: "runs on Gemma 4's engine (frink_models::models::gemma3n), not on the generic \
+                     GQA Decoder",
+        },
+        PerHead,
+    ),
     // Phi-4 GGUFs share the phi3 fused-QKV / fused gate+up graph
     // (PhiFamily). Many community checkpoints still tag `phi3`; admit
     // `phi4` the same way so either string can load. Receipts / head-dim
@@ -58,11 +70,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
         KvGqa,
         Neox,
         ArchPath::DedicatedOnly {
-            reason: "minimax-m3 needs MiniMax Sparse Attention: a per-layer indexer \
-                     (index_q_proj/index_k_proj/index_q_norm/index_k_norm, minimax-m3.cpp:76-82) \
-                     driving its own MSA KV cache (llama-kv-cache-msa.h) with position<->cell \
-                     maps, plus SWIGLU_OAI experts and shared experts. frink has only the \
-                     block-selection rule (frink_core::block_sparse), none of the rest",
+            reason: "runs on frink_models::mla_dsa (grouped-query attention whose K/V heads \
+                     choose the blocks they read), not on the generic GQA Decoder",
         },
         // minimax-m3.cpp:53-55 -- `{n_embd_head_k}`, with llama.cpp's
         // own comment "per-head QK-norm: a single head_dim vector
@@ -585,17 +594,6 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ArchProfile::deferred("clip", EnumOnly, "quantize dummy only"),
     ArchProfile::deferred("gptj", EnumOnly, "enum-only in llama.cpp factory gap"),
     ArchProfile::deferred("(unknown)", EnumOnly, "llama.cpp unknown sentinel"),
-    ArchProfile::new(
-        "gemma3n",
-        TextGeneration,
-        GemmaFamily,
-        KvIswa,
-        Neox,
-        ArchPath::DedicatedOnly {
-            reason: "gemma3n AltUp/Laurel tensors not implemented in the generic decoder",
-        },
-        PerHead,
-    ),
     ArchProfile::new(
         "ferroxtest",
         TextGeneration,

@@ -175,6 +175,7 @@ pub unsafe fn launch_greedy_step(
         gelu_ffn: run.gelu_ffn,
         score: run.score,
         ple: None,
+        streams: None,
     };
     let positions = RopePositions::Rows(positions);
     let caps = run.check(lanes, &positions)?;
@@ -250,6 +251,7 @@ pub unsafe fn launch_greedy_step(
                 stack,
                 lanes,
                 &positions,
+                None,
                 None,
             )
         })?;

@@ -288,14 +288,32 @@ async fn a_gguf_of_latent_attention_is_served_with_the_engines_own_tokens() {
         ("hy_v4", "Hy4"),
         ("hy_v4_flash", "Hy4 Flash"),
         ("hy_v4_flash_engram", "Hy4 Flash"),
+        ("minimax_m3", "MiniMax-M3"),
     ] {
-        serves_latent_attention(name, family).await;
+        let load = |path: &str, file: &_, _| model::load_mla_dsa_checkpoint(path, file);
+        serves_the_engines_tokens(name, family, load, Model::MlaDsa).await;
+        a_failed_batch_fails_its_request(name, load, Model::MlaDsa, |m| match m {
+            Model::MlaDsa(m) => &m.engine.fail_batch,
+            _ => panic!("another engine"),
+        })
+        .await;
     }
 }
 
-async fn serves_latent_attention(name: &str, family: &str) {
+/// Sabotage: leave `gemma3n` out of `GEMMA4_ARCHES`.
+#[tokio::test]
+async fn a_gemma3n_is_served_with_the_engines_own_tokens() {
+    let load = |path: &str, file: &_, _| model::load_gemma4_checkpoint(path, file);
+    serves_the_engines_tokens("gemma3n", "Gemma 3n", load, Model::Gemma4).await;
+}
+
+async fn serves_the_engines_tokens<E: Engine>(
+    name: &str,
+    family: &str,
+    load: impl Fn(&str, &frink_gguf::ShardedGguf, Option<u64>) -> anyhow::Result<model::EngineLoaded<E>>,
+    serve: impl Fn(model::EngineLoaded<E>) -> Model,
+) {
     const N: usize = 6;
-    let load = |path: &str, file: &_, _| model::load_mla_dsa_checkpoint(path, file);
     let path = fixture(name);
     let loaded = model::load_gguf_file(&path).expect("the server loads the file");
     assert_eq!(
@@ -309,7 +327,7 @@ async fn serves_latent_attention(name: &str, family: &str) {
     let want = engine_greedy(&loaded, "hi", N);
     let (want, model_name) = (loaded.tokenizer.decode(&want), loaded.name.clone());
     let state = test_state(
-        Model::MlaDsa(loaded),
+        serve(loaded),
         ResponseCache::new(4, Duration::from_secs(60)),
     );
     let app = test_app_with_state(Arc::new(state));
@@ -325,12 +343,6 @@ async fn serves_latent_attention(name: &str, family: &str) {
         Some(want.as_str()),
         "{body}"
     );
-
-    a_failed_batch_fails_its_request(name, load, Model::MlaDsa, |m| match m {
-        Model::MlaDsa(m) => &m.engine.fail_batch,
-        _ => panic!("another engine"),
-    })
-    .await;
 }
 
 async fn a_failed_batch_fails_its_request<E: frink_models::Engine>(

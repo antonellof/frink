@@ -74,7 +74,7 @@ impl CrossAttention {
     ) -> Vec<f32> {
         let q = product(&self.proj.wq, x, n);
         let out = match graph {
-            AttnGraph::Flash => bidirectional_attention(
+            AttnGraph::Flash | AttnGraph::FlashAsStored => bidirectional_attention(
                 &q,
                 &memory.k,
                 &memory.v,

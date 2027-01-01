@@ -1,11 +1,12 @@
-//! A model that is latent attention, and on some layers delta attention,
+//! A model that is latent attention, and on some layers delta attention, or
+//! grouped-query attention over chosen blocks (`minimax-m3`),
 //! under plain pre-norm residual blocks (`glm-dsa`, `kimi-linear`), under
 //! attention over the residual (`kimi-k3`) or with several residual streams
 //! (`raon1`, `xing4_0`, `hy_v4`, `hy_v4_flash`), whole on the device: every layer of a batch, a prompt's ubatch
 //! or one decode token, in ONE command buffer with one wait. The host's body is `frink_models::mla_dsa::engine`.
 //!
 //! - [`MlaDsaMetal`] describes the model: `crate::latent_attn`'s layers,
-//!   `crate::delta_attn`'s and the crate's own feed-forward block ([`PrefillFfnBlock`]).
+//!   `crate::delta_attn`'s, `crate::grouped_attn`'s and the crate's own feed-forward block ([`PrefillFfnBlock`]).
 //! - [`MlaDsaDevice`] is one sequence's state.
 //! - [`MlaDsaRun`] is one batch. The order of its calls is the engine's
 //!   walk, the same one the host takes (ADR 0004).
@@ -26,6 +27,7 @@ use crate::engram::EngramMetal;
 use crate::gdn_prefill::routed::PrefillRouted;
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
+use crate::grouped_attn::{GroupedMetal, GroupedStore};
 use crate::latent_attn::{LatentMetal, LatentStore};
 
 pub use looped::{LoopGateMetal, LoopMetal};
@@ -37,20 +39,28 @@ pub use streams::{ApartMetal, ChartMetal, SinkhornMetal, Sites, StreamSite, Stre
 pub enum MixerMetal<'a> {
     Latent(Box<LatentMetal<'a>>),
     Delta(Box<KdaMetal<'a>>),
+    Grouped(Box<GroupedMetal<'a>>),
 }
 
 impl<'a> MixerMetal<'a> {
     fn latent(&self) -> Option<&LatentMetal<'a>> {
         match self {
             Self::Latent(a) => Some(a),
-            Self::Delta(_) => None,
+            Self::Delta(_) | Self::Grouped(_) => None,
         }
     }
 
     fn delta(&self) -> Option<&KdaMetal<'a>> {
         match self {
-            Self::Latent(_) => None,
             Self::Delta(k) => Some(k),
+            Self::Latent(_) | Self::Grouped(_) => None,
+        }
+    }
+
+    fn grouped(&self) -> Option<&GroupedMetal<'a>> {
+        match self {
+            Self::Grouped(a) => Some(a),
+            Self::Latent(_) | Self::Delta(_) => None,
         }
     }
 }
@@ -118,6 +128,10 @@ impl MlaDsaMetal<'_> {
         self.layers.iter().filter_map(|l| l.mixer.delta())
     }
 
+    fn grouped_layers(&self) -> impl Iterator<Item = &GroupedMetal<'_>> {
+        self.layers.iter().filter_map(|l| l.mixer.grouped())
+    }
+
     /// The layers of the second pass.
     fn second_pass(&self) -> Range<usize> {
         self.looped.as_ref().map_or(0..0, |l| l.layers.clone())
@@ -130,6 +144,7 @@ impl MlaDsaMetal<'_> {
         let d = self.n_embd;
         crate::latent_attn::check(self.latent_layers(), d)?;
         self.delta_layers().try_for_each(|k| k.check(d))?;
+        self.grouped_layers().try_for_each(|a| a.check(d))?;
         let ok = |ok: bool, why: &'static str| match ok {
             true => Ok(()),
             false => Err(MetalError::Unsupported(why)),
@@ -171,6 +186,7 @@ impl MlaDsaMetal<'_> {
 enum LayerDevice {
     Latent(LatentStore),
     Delta(KdaStore),
+    Grouped(GroupedStore),
 }
 
 /// One sequence's state on the device.
@@ -196,6 +212,7 @@ impl MlaDsaDevice {
             Ok(match &l.mixer {
                 MixerMetal::Latent(a) => LayerDevice::Latent(LatentStore::new(device, a)?),
                 MixerMetal::Delta(k) => LayerDevice::Delta(KdaStore::new(device, k)?),
+                MixerMetal::Grouped(a) => LayerDevice::Grouped(GroupedStore::new(device, a)?),
             })
         });
         let again = model.layers[model.second_pass()].iter();
@@ -215,6 +232,7 @@ impl MlaDsaDevice {
         let mut layers = self.layers.iter_mut();
         layers.try_for_each(|l| match l {
             LayerDevice::Latent(rows) => rows.reserve(device, total, held),
+            LayerDevice::Grouped(rows) => rows.reserve(device, total, held),
             // A state is as wide after a thousand tokens as after one.
             LayerDevice::Delta(_) => Ok(()),
         })

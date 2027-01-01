@@ -43,7 +43,7 @@ transcribed from `minimax-m2.cpp` and `conversion/minimax.py`:
     `minimax-m2.cpp` reads neither -- it hardcodes `norm_w=true` and
     leaves the scale at llama.cpp's 0.0f, which `llama-graph.cpp:2070`
     treats as "do not scale". frink's defaults land on the same
-    behaviour, and `tests/minimax_refusal.rs` pins that they do.
+    behaviour, and `tests/minimax_m2_file.rs` pins that they do.
   * **`n_ff == n_ff_exp`.** `minimax-m2.cpp` shapes its expert tensors
     with `n_ff`, not `n_ff_exp`, and the converter sets both from
     `intermediate_size`, so they are equal in every real M2 file.
@@ -54,10 +54,8 @@ Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_minimax_fixture.py OUT.gguf
 
-No golden logits are checked in: frink has no minimax graph to compare
-against, and admitting `minimax-m2` to `AUDITED_GENERIC_GQA` needs a
-logit comparison against llama.cpp, not this file. See
-`crates/frink-models/tests/minimax_refusal.rs`.
+`crates/frink-models/tests/minimax_m2_graphs.rs` holds libllama's answer to
+it, and `tests/minimax_m2_file.rs` what the file contains.
 """
 
 import sys

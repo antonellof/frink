@@ -12,6 +12,7 @@ use crate::gemma4_engine::{
 };
 use crate::loader::LoadError;
 use crate::loader::{load_f32_vec, load_weight_matrix};
+use crate::models::gemma3n::{self, LayerStreams, Streams, GEMMA3N_ARCH};
 use frink_core::weight_matrix::WeightMatrix;
 
 fn meta_u64(file: &impl TensorSource, key: &str) -> Result<u64, LoadError> {
@@ -76,7 +77,34 @@ pub fn read_gemma4_hparams(file: &impl TensorSource) -> Result<Gemma4Hparams, Lo
     // The trunk: `block_count` minus the NextN/MTP blocks llama.cpp
     // never runs, decided once for every loader in `crate::mtp_blocks`.
     let n_layer = crate::mtp_blocks::trunk_layers(file, &arch, block_count)?.n_layers;
-    read_layer_hparams(file, arch, n_layer, block_count)
+    let gemma3n = arch == GEMMA3N_ARCH;
+    let mut hp = read_layer_hparams(file, arch, n_layer, block_count)?;
+    if gemma3n {
+        gemma3n::fix_hparams(&mut hp);
+    }
+    check_shared_kv(&hp)?;
+    Ok(hp)
+}
+
+/// A layer without K and V of its own reads the last one of its kind, a
+/// sliding one or a full one, that has them: the last two that do are one of
+/// each, or `llama_kv_cache` aborts (`llama-kv-cache.cpp:298`).
+fn check_shared_kv(hp: &Gemma4Hparams) -> Result<(), LoadError> {
+    for il in hp.n_layer_kv_from_start..hp.n_layer {
+        let read = (hp.n_layer_kv_from_start >= 2).then(|| hp.kv_reuse_layer(il));
+        if read.is_none_or(|from| hp.is_swa_layer(from) != hp.is_swa_layer(il)) {
+            return Err(LoadError::UnsupportedFeature(
+                hp.arch.clone(),
+                format!(
+                    "layer {il} has no K and V of its own, and the layer it would read them from \
+                     is not of its kind: the last two of the {} layers that have them must be a \
+                     sliding one and a full one",
+                    hp.n_layer_kv_from_start
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The keys the drafter's file has too, for `n_layer` of its
@@ -149,7 +177,10 @@ pub(crate) fn read_layer_hparams(
     let final_logit_softcap = file
         .metadata_f32(&p("final_logit_softcapping"))
         .filter(|&v| v > 0.0);
-    let rms_norm_eps = meta_f32(file, &p("attention.layer_norm_rms_epsilon"), 1e-6);
+    let eps_key = p("attention.layer_norm_rms_epsilon");
+    let rms_norm_eps = file
+        .metadata_f32(&eps_key)
+        .ok_or(LoadError::MissingHparam(eps_key))?;
     let (rot_dim_full, rot_dim_swa) =
         read_rot_dims(file, &arch, &is_swa, head_dim_full, head_dim_swa)?;
     // `gemma4.cpp:306,339` rotate through `build_rope`, which applies
@@ -312,6 +343,9 @@ pub(crate) fn load_layer(
         per_layer_proj,
         per_layer_post_norm: per_layer_post_norm.map(Into::into),
         out_scale,
+        streams: (hp.arch == GEMMA3N_ARCH)
+            .then(|| LayerStreams::load(file, il))
+            .transpose()?,
     })
 }
 
@@ -509,6 +543,8 @@ pub(crate) fn load_rope_freqs(
 /// Load a Gemma-4 GGUF into [`Gemma4Engine`].
 pub fn load_gemma4_engine(file: &impl TensorSource) -> Result<Gemma4Engine, LoadError> {
     let hp = read_gemma4_hparams(file)?;
+    let gemma3n = hp.arch == GEMMA3N_ARCH;
+    let streams = gemma3n.then(|| Streams::load(file, &hp)).transpose()?;
     let token_embd = load_weight_matrix(file, "token_embd.weight")?;
     // `gemma4.cpp:50-54` tie when the file has no head;
     // `gemma4-assistant.cpp:35` never creates one, and a file carrying
@@ -528,7 +564,11 @@ pub fn load_gemma4_engine(file: &impl TensorSource) -> Result<Gemma4Engine, Load
     } else {
         (None, None, None)
     };
-    let rope_freqs = load_rope_freqs(file, &hp)?;
+    // `gemma3n.cpp` creates no `rope_freqs`.
+    let rope_freqs = match gemma3n {
+        true => None,
+        false => load_rope_freqs(file, &hp)?,
+    };
     let mut layers = Vec::with_capacity(hp.n_layer);
     for il in 0..hp.n_layer {
         layers.push(load_layer(file, &hp, il)?);
@@ -543,6 +583,7 @@ pub fn load_gemma4_engine(file: &impl TensorSource) -> Result<Gemma4Engine, Load
             output_norm: load_f32_vec(file, "output_norm.weight")?.into(),
             output_head,
             rope_freqs,
+            streams,
         },
         hp,
         // llama.cpp's default; callers set the run's `--ctk` over it.

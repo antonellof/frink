@@ -288,7 +288,7 @@ pub(crate) fn dedicated_engine_name(loaded: &model::LoadedModel) -> Option<&'sta
         model::LoadedModel::Gguf(_) | model::LoadedModel::Encoder(_) => None,
         model::LoadedModel::Kimi(_) => Some("Kimi K3"),
         model::LoadedModel::Mla(_) => Some("MLA"),
-        model::LoadedModel::Gemma4(_) => Some("Gemma-4"),
+        model::LoadedModel::Gemma4(m) => Some(m.engine.hp.family()),
         model::LoadedModel::MlaDsa(m) => Some(m.engine.hp.name),
         model::LoadedModel::Inkling2(_) => Some("Inkling 2"),
         model::LoadedModel::Deepseek4(_) => Some("DeepSeek-V4"),

@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/minimax_m3_wide_tiny.gguf
+config: REFUSED: architecture 'minimax-m3' cannot use the generic Decoder: runs on frink_models::mla_dsa (grouped-query attention whose K/V heads choose the blocks they read), not on the generic GQA Decoder

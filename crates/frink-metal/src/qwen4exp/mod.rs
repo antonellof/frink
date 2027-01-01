@@ -28,6 +28,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 
+use crate::block_index::Own;
 use std::sync::Arc;
 
 use objc2::rc::Retained;
@@ -80,7 +81,7 @@ impl IndexerMetal<'_> {
             kept: self.kept,
             heads: self.wq.rows / dim,
             dim,
-            own_read: false,
+            own: Own::Scored,
         }
     }
 }

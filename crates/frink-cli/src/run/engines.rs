@@ -352,8 +352,9 @@ pub(super) fn run_gemma4_infer(
         };
         let mut engine = *engine;
         // The host store the banner announced (`run::host_kv_types_for`).
-        engine.kv_dtype = frink_models::engine_kv_dtype("Gemma-4", super::host_kv_types_for(args)?)
-            .map_err(anyhow::Error::msg)?;
+        engine.kv_dtype =
+            frink_models::engine_kv_dtype(engine.hp.family(), super::host_kv_types_for(args)?)
+                .map_err(anyhow::Error::msg)?;
         engine.flash_attn = super::flash_attn_for(args)?;
         Ok(engine)
     };

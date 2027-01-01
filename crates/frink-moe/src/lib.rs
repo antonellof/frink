@@ -928,13 +928,17 @@ pub fn swiglu_oai(gate: &[f32], up: &[f32], alpha: f32, limit: f32) -> Vec<f32> 
     debug_assert_eq!(gate.len(), up.len());
     gate.iter()
         .zip(up.iter())
-        .map(|(&g, &u)| {
-            let x = g.min(limit);
-            let y = u.clamp(-limit, limit);
-            let out_glu = x / (1.0 + (alpha * -x).exp());
-            out_glu * (y + 1.0)
-        })
+        .map(|(&g, &u)| swiglu_oai_one(g, u, alpha, limit))
         .collect()
+}
+
+/// One element of [`swiglu_oai`].
+#[inline]
+pub(crate) fn swiglu_oai_one(gate: f32, up: f32, alpha: f32, limit: f32) -> f32 {
+    let x = gate.min(limit);
+    let y = up.clamp(-limit, limit);
+    let out_glu = x / (1.0 + (alpha * -x).exp());
+    out_glu * (y + 1.0)
 }
 
 /// gpt-oss routing: pick the top-`k` experts by their **raw** router

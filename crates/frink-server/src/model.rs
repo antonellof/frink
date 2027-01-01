@@ -449,7 +449,7 @@ fn load_mla_checkpoint(path: &str, file: &ShardedGguf) -> anyhow::Result<EngineL
     })
 }
 
-fn load_gemma4_checkpoint(
+pub(crate) fn load_gemma4_checkpoint(
     path: &str,
     file: &ShardedGguf,
 ) -> anyhow::Result<EngineLoaded<Gemma4Engine>> {
@@ -463,9 +463,11 @@ fn load_gemma4_checkpoint(
             _ => None,
         },
     )?;
-    loaded.engine.kv_dtype =
-        frink_models::engine_kv_dtype("Gemma-4", crate::budget::server_host_kv_types()?)
-            .map_err(anyhow::Error::msg)?;
+    loaded.engine.kv_dtype = frink_models::engine_kv_dtype(
+        loaded.engine.hp.family(),
+        crate::budget::server_host_kv_types()?,
+    )
+    .map_err(anyhow::Error::msg)?;
     loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
     Ok(loaded)
 }

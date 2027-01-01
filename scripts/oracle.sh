@@ -29,7 +29,10 @@
 #    and runs frink_core::kv_q8's tests against them on this host; and
 #    the same for its quantized matmuls (tools/oracle/mul_mat_vectors.sh,
 #    crates/frink-quant/src/ggml_vectors) and its GELU
-#    (tools/oracle/gelu_vectors.sh, crates/frink-core/src/ggml_gelu);
+#    (tools/oracle/gelu_vectors.sh, crates/frink-core/src/ggml_gelu), and,
+#    on Apple silicon, for the parts of Gemma 3n of its own
+#    (tools/oracle/gemma3n_vectors.sh) and for MiniMax-M3's attention over
+#    chosen blocks (tools/oracle/msa_vectors.sh);
 # 7. fails if 2, 3, 5 or 6 changed a tracked file or 4, 5 or 6 found an
 #    unexpected outcome. A golden is a cache of the oracle's answer: when this
 #    fails on a diff, the diff IS the new answer, and committing it is
@@ -216,6 +219,8 @@ cargo test --release -p frink-core --lib kv_q8 -- --nocapture || status=1
 cargo test --release -p frink-models --test qwen4exp_graphs --test glm5_next_graphs || status=1
 bash tools/oracle/mul_mat_vectors.sh "$WORK" || status=1
 bash tools/oracle/gelu_vectors.sh "$WORK" || status=1
+bash tools/oracle/gemma3n_vectors.sh "$WORK" || status=1
+bash tools/oracle/msa_vectors.sh "$WORK" || status=1
 cargo test --release -p frink-quant -p frink-core --lib -- --nocapture libggml || status=1
 
 GOLDEN_DIRS=(crates/frink-models/tests crates/frink-server/tests/llama_renders

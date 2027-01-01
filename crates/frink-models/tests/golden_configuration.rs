@@ -27,6 +27,14 @@ const ELSEWHERE: &[(&str, &str)] = &[
         "libllama's Metal build, at its default configuration",
     ),
     (
+        "gemma3n_metal",
+        "libllama's own Metal, flash attention on auto, over an f16 cache",
+    ),
+    (
+        "gemma3n_metal_f32_tiles",
+        "libllama's own Metal, flash attention on auto, over an f16 cache",
+    ),
+    (
         "gemma4_metal",
         "libllama's own Metal, flash attention on, over an f16 cache",
     ),
@@ -45,7 +53,7 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("metal_image_stack", "Metal"),
     ("metal_low_k_quant_decode", "Metal"),
     ("metal_moe_id_kinds", "Metal"),
-    ("minimax_refusal", "refusals"),
+    ("minimax_m2_file", "reads a header only"),
     ("model_config_snapshot", "the config itself"),
     ("model_swap_isolation", "a model against itself"),
     ("paged_metal_parity", "Metal"),

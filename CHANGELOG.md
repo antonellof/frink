@@ -19,8 +19,26 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- Gemma 3n (`gemma3n`) runs, text only, on the CPU and whole on Metal: Gemma 4's layers
+  between four residual streams. Held to libllama on synthetic files; no real checkpoint has
+  been run. Images and audio are refused by name, and so is a draft on Metal (#1212).
+- MiniMax-M3 (`minimax-m3`) runs, text only, on the CPU and whole on Metal: each K/V head reads
+  the blocks of the history that it chooses. Held to libllama on synthetic files; no real checkpoint has been
+  run. Without flash attention it reads everything, as in llama.cpp, and says so. Images and a
+  file that keeps fewer blocks than it has local ones are refused by name (#1212).
+
+### Removed
+
+- `frink_core::block_sparse` and `frink_models::minimax_engine`, which nothing used (#1212).
+
 ### Fixed
 
+- A `gemma4` file without `attention.layer_norm_rms_epsilon`, or whose layers without K and V
+  of their own would read a layer of the other kind, is refused by name. llama.cpp loads
+  neither; Frink took 1e-6 for the first and failed on the second while decoding, or answered
+  from the wrong layer (#1212).
 - **A Gemma 4 file with F32, F16 or BF16 matrices runs its prompt on Metal in batches of up
   to 512 tokens, as llama.cpp does, and is no longer drafted for there** (#1192). Frink ran
   such a prompt one token at a time, without the rounding of ggml-metal's batched product,

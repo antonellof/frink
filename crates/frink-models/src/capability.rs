@@ -470,9 +470,7 @@ pub(crate) fn default_swa_layout_from_table(arch: &str) -> Option<SwaPattern> {
         })
     };
     match arch {
-        // src/models/gemma3n.cpp:4 says 5, NOT 6. This was transcribed
-        // as 6 alongside gemma3 and is simply wrong. Inert only because
-        // `gemma3n` refuses for other reasons today.
+        // src/models/gemma3n.cpp:4 says 5, where gemma3.cpp says 6.
         "gemma3n" => last_dense(5),
         // src/models/gemma-embedding.cpp:5. `crate::models::gemma_embedding`
         // reads its file as `gemma3`, whose row is the same.
@@ -881,7 +879,7 @@ mod tests {
                 resolve_architecture("minimax-m3"),
                 Some(ArchPath::DedicatedOnly { .. })
             ),
-            "minimax-m3 must fail closed, not silent generic GQA"
+            "minimax-m3 runs on its own engine, never on the generic one"
         );
         // `llama4` was a `DedicatedOnly` refusal here and is an audited
         // generic row now (tests/llama4_graphs.rs).

@@ -484,6 +484,32 @@ impl Family {
         file: &impl TensorSource,
         layers: impl FnOnce(&Trunk) -> Result<Layers, LoadError>,
     ) -> Result<Header, LoadError> {
+        let (mut header, heads, n_ctx_train) = self.without_attention(file)?;
+        let (n_embd, rms_eps) = (header.hp.n_embd, header.hp.rms_eps);
+        let attn = self.attention(file, n_embd, heads[0], rms_eps)?;
+        header.index = match self.indexers(file) {
+            Some(kind) => Some(self.index_dims(file, kind, attn.shape.rope.as_ref(), rms_eps)?),
+            None => None,
+        };
+        Layers {
+            attn: header.attn,
+            own_indexer: header.own_indexer,
+            delta: header.delta,
+        } = layers(&Trunk {
+            n_layer: header.hp.n_layer,
+            n_ctx_train,
+            heads,
+            attn,
+        })?;
+        Ok(header)
+    }
+
+    /// The header with nothing of the attention in it, `attention.head_count`
+    /// layer by layer, and `context_length`.
+    pub fn without_attention(
+        &self,
+        file: &impl TensorSource,
+    ) -> Result<(Header, Vec<usize>, u64), LoadError> {
         let (arch, key) = (self.arch, |name: &str| self.key(name));
         let n_all = req_u64(file, &key("block_count"))? as usize;
         let trunk = trunk_layers(file, arch, n_all)?;
@@ -529,22 +555,7 @@ impl Family {
             ),
         };
         let heads = self.heads(file, &trunk)?;
-        let attn = self.attention(file, n_embd, heads[0], rms_eps)?;
-        let index = match self.indexers(file) {
-            Some(kind) => Some(self.index_dims(file, kind, attn.shape.rope.as_ref(), rms_eps)?),
-            None => None,
-        };
-        let Layers {
-            attn,
-            own_indexer,
-            delta,
-        } = layers(&Trunk {
-            n_layer,
-            n_ctx_train,
-            heads,
-            attn,
-        })?;
-        Ok(Header {
+        let header = Header {
             hp: MlaDsaHparams {
                 arch,
                 name: self.name,
@@ -558,11 +569,12 @@ impl Family {
                 n_expert: experts.n_expert as usize,
                 logit_cap: None,
             },
-            own_indexer,
-            delta,
+            own_indexer: Vec::new(),
+            delta: None,
+            grouped: None,
             trunk,
-            attn,
-            index,
+            attn: Vec::new(),
+            index: None,
             n_dense,
             n_ff: opt("feed_forward_length"),
             n_ff_exp,
@@ -576,6 +588,7 @@ impl Family {
             looped: None,
             post_norms: false,
             engram: None,
-        })
+        };
+        Ok((header, heads, n_ctx_train))
     }
 }

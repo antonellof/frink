@@ -2,6 +2,7 @@
 
 use super::score::ScoreArgs;
 use super::*;
+use crate::block_index::Own;
 
 /// Bind an attention kernel's sink inputs: the per-head logits at
 /// `buf_idx` and a `uint` flag at `flag_idx`. With no sinks the flag is
@@ -72,17 +73,18 @@ pub(crate) struct MoreRows<'a> {
 
 /// What a query of a block-sparse layer reads: the `kept` blocks of
 /// `block` keys at `ids[qi * kept..]`, and the keys past the last block
-/// finished at or before it. A query with no more than `kept` finished
-/// blocks reads every key up to itself, and its ids are never read.
+/// finished at or before it ([`Own`] says which those are). A query with no
+/// more than `kept` of them reads every key up to itself, and its ids are
+/// never read.
 #[derive(Clone, Copy)]
 pub(crate) struct KeptBlocks<'a> {
-    /// `[n_q][kept]` u32.
+    /// `[n_q][kept]` u32, or with `by_kv_head` `[n_q][n_kv_heads][kept]`.
     pub ids: &'a ProtocolObject<dyn MTLBuffer>,
     pub kept: u32,
     pub block: u32,
-    /// Whether the block a query finishes counts as not finished: it is
-    /// read, and is none of the `kept` (`crate::block_index::Blocks`).
-    pub own_read: bool,
+    pub own: Own,
+    /// Whether each K/V head of a query has blocks of its own.
+    pub by_kv_head: bool,
 }
 
 impl AttnMask<'_> {
@@ -97,12 +99,15 @@ impl AttnMask<'_> {
     ) {
         bind_sinks(encoder, self.sinks, dummy, 10, 11);
         bind_sinks(encoder, self.visible, dummy, 13, 14);
-        // A `uint3` takes 16 bytes.
-        let mut blocks = self
-            .blocks
-            .map_or([0u32; 4], |b| [b.kept, b.block, u32::from(b.own_read), 0]);
+        let mut blocks = self.blocks.map_or([0u32; 4], |b| {
+            let beyond = b.own.beyond(b.block as usize);
+            // The kernel adds it as a uint, where -1 wraps to one less.
+            let beyond = beyond as u32;
+            [b.kept, b.block, beyond, u32::from(b.by_kv_head)]
+        });
         let picked = self.more.and_then(|m| m.kept);
         let ids = self.blocks.map(|b| b.ids).or(picked.map(|k| k.0));
+        // A `uint3` takes 16 bytes.
         let mut more = self.more.map_or([0u32; 4], |m| {
             [m.ratio, picked.map_or(0, |k| k.1), m.start, 0]
         });

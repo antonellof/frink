@@ -435,6 +435,7 @@ impl Decoder {
                                         window,
                                         per_layer: None,
                                         out_scale: None,
+                                        streams: None,
                                     };
                                     frink_metal::attn::launch_prefill_dense_layer(
                                         &hidden_batch,

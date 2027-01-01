@@ -10,6 +10,7 @@ use super::kernels::{self, Blocks, Shape};
 use crate::attn::{AttnLane, AttnMask, KeptBlocks, MetalKvBuffers, MetalKvDtype};
 use crate::bind::testing::{buf, close, noise, read, run};
 use crate::bind::At;
+use crate::block_index::Own;
 
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
@@ -259,7 +260,7 @@ fn the_best_blocks_are_kept_in_order_and_a_tie_keeps_the_lower() {
         heads: 2,
         // A weight of 1/4, which rounds nothing.
         dim: 16,
-        own_read: false,
+        own: Own::Scored,
     };
     for (start, n) in [(29usize, 9usize), (1500, 40)] {
         let total = (start + n) / ix.block;
@@ -307,7 +308,7 @@ fn a_blocks_raw_keys_are_averaged() {
         kept: 1,
         heads: 1,
         dim: 10,
-        own_read: false,
+        own: Own::Scored,
     };
     let raw: Vec<half::f16> = noise(5 * 4 * 10, 17, 2.0)
         .into_iter()
@@ -337,13 +338,17 @@ fn a_blocks_raw_keys_are_averaged() {
 #[test]
 #[ignore = "needs Metal"]
 fn attention_reads_the_kept_blocks_and_the_unfinished_one() {
-    for own_read in [false, true] {
-        attention_reads(own_read);
+    for own in [Own::Scored, Own::Read, Own::Begun] {
+        for by_kv_head in [false, true] {
+            attention_reads(own, by_kv_head);
+        }
     }
 }
 
-/// With `own_read` the block a token finishes is unfinished to it.
-fn attention_reads(own_read: bool) {
+/// With `Own::Read` the block a token finishes is unfinished to it, and with
+/// `Own::Begun` the one it is in is one of those it may keep, of which it
+/// reads what it sees. With `by_kv_head` the two K/V heads keep others.
+fn attention_reads(own: Own, by_kv_head: bool) {
     let (n_heads, n_kv, hd) = (4usize, 2usize, 32usize);
     let (block, kept, prior, n) = (4usize, 2usize, 7usize, 8usize);
     let rows = prior + n;
@@ -355,25 +360,33 @@ fn attention_reads(own_read: bool) {
     let v = half(noise(rows * n_kv * hd, 19, 1.0));
     // The kernel rounds the query as ggml-metal does.
     let q = half(noise(n * n_heads * hd, 20, 1.0));
-    // Token `t` keeps blocks it has finished, never the first two.
-    let ids: Vec<u32> = (0..n)
-        .flat_map(|t| {
-            let last = ((prior + t + usize::from(!own_read)) / block) as u32;
-            [last.saturating_sub(3), last.saturating_sub(1)]
+    let scored = |seen: usize| (seen as i32 + own.beyond(block)) as usize / block;
+    // Token `t` keeps blocks it scores, the last of them always, and the
+    // second K/V head another one with it.
+    let lists = if by_kv_head { n_kv } else { 1 };
+    let ids: Vec<u32> = (0..n * lists)
+        .flat_map(|i| {
+            let last = scored(prior + i / lists + 1) as u32;
+            let other = if i % lists == 0 { 3 } else { 2 };
+            [last.saturating_sub(other), last.saturating_sub(1)]
         })
         .collect();
     let mut want = Vec::new();
     for (t, q) in q.chunks_exact(n_heads * hd).enumerate() {
         let seen = prior + t + 1;
-        let finished = (seen - usize::from(own_read)) / block;
-        let reads: Vec<usize> = if finished <= kept {
-            (0..seen).collect()
-        } else {
-            let of = |b: &u32| (*b as usize * block..(*b as usize + 1) * block).collect::<Vec<_>>();
-            let picked = ids[t * kept..][..kept].iter().flat_map(of);
-            picked.chain(finished * block..seen).collect()
-        };
+        let finished = scored(seen);
         for (h, q) in q.chunks_exact(hd).enumerate() {
+            let list = t * lists + h * lists / n_heads;
+            let reads: Vec<usize> = if finished <= kept {
+                (0..seen).collect()
+            } else {
+                let of = |b: &u32| {
+                    let first = *b as usize * block;
+                    first..seen.min(first + block)
+                };
+                let picked = ids[list * kept..][..kept].iter().flat_map(of);
+                picked.chain(finished * block..seen).collect()
+            };
             let row =
                 |m: &[f32], p: usize| m[(p * n_kv + h * n_kv / n_heads) * hd..][..hd].to_vec();
             let score = |p: &usize| {
@@ -420,7 +433,8 @@ fn attention_reads(own_read: bool) {
                 ids: &idb,
                 kept: kept as u32,
                 block: block as u32,
-                own_read,
+                own,
+                by_kv_head,
             }),
             ..Default::default()
         };

@@ -10,7 +10,7 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_metal::gdn_prefill::PrefillFfnBlock;
 use frink_metal::glu::GluMetal;
 use frink_metal::gpu::{f32_mul_mm_sg_launch, ExpertsAt, MetalError, MoePackedQ4, MulMmSgLaunch};
-use frink_moe::{ClampForm, ExpertWeights, GluAct};
+use frink_moe::{ClampForm, ExpertWeights, GluAct, SWIGLU_OAI_ALPHA, SWIGLU_OAI_LIMIT};
 
 use crate::decoder::{ExpertBacking, MoePackedQ4Planes, MoeWeights};
 use crate::loader::pack_experts;
@@ -44,6 +44,10 @@ pub(crate) fn glu_act(act: GluAct) -> Result<GluMetal, Refused> {
             form: ClampForm::AfterSilu,
         } => Ok(GluMetal::ClampedAfterSilu(limit)),
         GluAct::Situ { beta, linear_beta } => Ok(GluMetal::Situ { beta, linear_beta }),
+        GluAct::SwigluOai => Ok(GluMetal::SwigluOai {
+            alpha: SWIGLU_OAI_ALPHA,
+            limit: SWIGLU_OAI_LIMIT,
+        }),
         _ => Err("the feed-forward's activation has no Metal kernel"),
     }
 }

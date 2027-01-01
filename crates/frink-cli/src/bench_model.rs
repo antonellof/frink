@@ -319,8 +319,8 @@ pub fn run(args: BenchArgs) -> anyhow::Result<()> {
             };
             let mut engine = *engine;
             // The store the generic arm above keeps, for the same reason.
-            engine.kv_dtype =
-                frink_models::engine_kv_dtype("Gemma-4", kv_types).map_err(anyhow::Error::msg)?;
+            engine.kv_dtype = frink_models::engine_kv_dtype(engine.hp.family(), kv_types)
+                .map_err(anyhow::Error::msg)?;
             engine.flash_attn = flash_attn;
             let load_s = load_t.elapsed().as_secs_f64();
             let params_b = estimate_gemma4_params(&engine);

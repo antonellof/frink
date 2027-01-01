@@ -1,6 +1,6 @@
 //! The engine of a model that is latent attention, with an indexer or
-//! without, and on some layers delta attention instead: pre-norm residual
-//! blocks, dense feed-forwards
+//! without, on some layers delta attention instead, or grouped-query
+//! attention throughout: pre-norm residual blocks, dense feed-forwards
 //! first and routed ones after. An architecture's own file reads its header
 //! into a [`Header`]; [`load`] and everything after are shared.
 
@@ -16,7 +16,7 @@ use frink_gguf::ShardedGguf;
 use frink_moe::GluAct;
 
 use super::attn::{Batch, Choice, LayerCache, Reads};
-use super::load::{load_attn, AttnDims, IndexDims};
+use super::load::{load_attn, load_grouped, AttnDims, GroupedDims, IndexDims};
 use super::looped::{visit, Began, LoopRange, Looped, Visit};
 use super::mixer::{DeltaLayers, Held, Mixer};
 use super::residual::{mix, Residual};
@@ -55,14 +55,17 @@ pub struct MlaDsaHparams {
 pub struct Header {
     pub hp: MlaDsaHparams,
     pub trunk: TrunkLayers,
-    /// Layer by layer.
+    /// Layer by layer. Empty where `grouped` is set.
     pub attn: Vec<AttnDims>,
     /// `None` where no layer has an indexer.
     pub index: Option<IndexDims>,
     /// Whether a layer has an indexer of its own, layer by layer.
     pub own_indexer: Vec<bool>,
-    /// `None` where every layer is latent attention.
+    /// `None` where no layer is delta attention.
     pub delta: Option<DeltaLayers>,
+    /// Where every layer is grouped-query attention, with an indexer as
+    /// `own_indexer` says.
+    pub grouped: Option<GroupedDims>,
     /// `leading_dense_block_count`.
     pub n_dense: usize,
     /// The dense layers' width.
@@ -223,6 +226,15 @@ impl MlaDsaEngine {
         #[cfg(feature = "metal")]
         if frink_core::weight_matrix::metal_dense_enabled() && self.device_refusal().is_some() {
             notes.push(format!("{name} runs on {}", self.placement()));
+        }
+        let chooses =
+            |l: &MlaDsaLayer| matches!(&l.mixer, Mixer::Grouped(a) if a.indexer.is_some());
+        if self.flash_attn == FlashAttn::Off && self.weights.layers.iter().any(chooses) {
+            notes.push(format!(
+                "flash attention is off, and {name} chooses the blocks it reads only with it, as \
+                 in llama.cpp: every layer reads the whole history, which may make the answers \
+                 worse"
+            ));
         }
         if std::env::var_os("FRINK_EXPERT_CACHE_BYTES").is_some() {
             notes.push(format!(
@@ -425,6 +437,11 @@ impl BatchExec for Host<'_> {
                 let out = kda.forward(state, &x, n);
                 return self.add(&out, post);
             }
+            (Mixer::Grouped(attn), Held::Grouped(cache)) => {
+                let graph = engine.attn_graph(n);
+                let out = attn.forward(cache, &x, n, self.start, graph);
+                return self.add(&out, post);
+            }
             _ => unreachable!("a layer with another kind's history"),
         };
         let batch = Batch {
@@ -563,13 +580,19 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
     let mut layers = Vec::with_capacity(hp.n_layer);
     for il in 0..hp.n_layer {
         let r = Reader::block(file, il);
-        let attn = &header.attn[il];
-        let mixer = match header.delta.as_ref().filter(|delta| delta.at[il]) {
-            Some(DeltaLayers { hp, a_dims, .. }) => {
-                let kda = Kda::load(&r, (d, attn.shape.n_head), a_dims, *hp)?;
+        let delta = header.delta.as_ref().filter(|delta| delta.at[il]);
+        let mixer = match (&header.grouped, delta) {
+            (Some(dims), _) => {
+                let attn = load_grouped(&r, d, dims, header.own_indexer[il])?;
+                Mixer::Grouped(Box::new(attn))
+            }
+            (None, Some(DeltaLayers { hp, a_dims, .. })) => {
+                let heads = header.attn[il].shape.n_head;
+                let kda = Kda::load(&r, (d, heads), a_dims, *hp)?;
                 Mixer::Delta(Box::new(kda))
             }
-            None => {
+            (None, None) => {
+                let attn = &header.attn[il];
                 // An indexer rotates where its layer does.
                 let turns = attn.shape.rope.is_some();
                 let index = header.index.as_ref().filter(|_| header.own_indexer[il]);

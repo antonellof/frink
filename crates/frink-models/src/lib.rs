@@ -111,7 +111,6 @@ pub(crate) mod metal_launch;
 /// own.
 #[cfg(feature = "metal")]
 pub(crate) mod device_plan;
-pub mod minimax_engine;
 pub mod mla;
 pub mod mla_arch;
 pub mod mla_dsa;

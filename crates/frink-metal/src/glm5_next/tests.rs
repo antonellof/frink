@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::HeadsMetal;
 use crate::bind::testing::{buf, close, noise, read, run, Buf};
 use crate::bind::{At, Dev};
-use crate::block_index::{encode_select_weighted, BlockKeys, Blocks, HeadWeights};
+use crate::block_index::{encode_select_weighted, BlockKeys, Blocks, HeadWeights, Own};
 use crate::block_pool::{encode_pool, Pool};
 use crate::streams::{encode_gates, encode_reduce, encode_write, GateParams, HcForm, MIX, STREAMS};
 
@@ -187,7 +187,7 @@ fn choices_are_the_hosts(own_read: bool) {
         kept: 5,
         heads: 3,
         dim: 8,
-        own_read,
+        own: if own_read { Own::Read } else { Own::Scored },
     };
     let whole = |v: Vec<f32>| v.into_iter().map(f32::round).collect::<Vec<_>>();
     for (start, n) in [(30usize, 6usize), (1400, 11)] {

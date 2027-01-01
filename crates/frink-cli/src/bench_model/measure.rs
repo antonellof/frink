@@ -37,8 +37,9 @@ pub(super) fn measure_decoder(decoder: &Decoder, args: &BenchArgs) -> anyhow::Re
 pub(super) fn measure_gemma4(engine: &Gemma4Engine, args: &BenchArgs) -> anyhow::Result<Vec<Row>> {
     if args.pg.is_some() {
         anyhow::bail!(
-            "-pg: no combined prompt+generation row for the Gemma-4 engine yet; \
-             run -p and -n instead"
+            "-pg: no combined prompt+generation row for the {} engine yet; \
+             run -p and -n instead",
+            engine.hp.family()
         );
     }
     let mut rows: Vec<Row> = Vec::new();
