@@ -154,6 +154,45 @@ fn a_bad_token_in_inklings_batch_reaches_the_check() {
     }
 }
 
+/// Hy4 Flash's whole run on the device, with Engram. The device finishes the
+/// step, so the engine has no failure to tell, and the row reaches the
+/// check, from a prompt and from a token. The bad token is the last one: an
+/// earlier one may be left out by the choice of positions (#1209).
+///
+/// Sabotage: drop the check from `Sampler::sample_inner`; red.
+#[test]
+#[ignore = "needs Metal"]
+fn a_bad_token_with_engram_reaches_the_check() {
+    pin_backend(Backend::Metal);
+    let prompt = &PROMPT[..20];
+    let (last, before) = prompt.split_last().unwrap();
+    assert!(!before.contains(last));
+    for name in ["hy_v4_flash_engram", "hy_v4_flash_engram_q8"] {
+        let path = graph_fixture_path(name);
+        let copy = poison::poisoned(&path, Some(*last));
+        for (path, good) in [(path.as_str(), true), (copy.path(), false)] {
+            let engine = common::mla_dsa::load_file(path).expect("loads");
+            let whole = engine.try_prefill(prompt, 0, &mut engine.new_state());
+            let mut state = engine.new_state();
+            assert!(state.on_device(), "{path}");
+            let row = engine.try_prefill(before, 0, &mut state).unwrap();
+            assert!(greedy(&row, before).is_ok(), "{path}");
+            let token = engine.try_forward_token(*last, before.len(), &mut state);
+            for row in [whole, token] {
+                let chosen = greedy(&row.expect("the step ran"), prompt);
+                match chosen {
+                    Ok(_) => assert!(good, "{path}"),
+                    Err(why) => {
+                        assert!(!good, "{path}: {why}");
+                        assert_eq!(why.position, before.len());
+                        assert!(matches!(why.fault, RowFault::Nan { .. }), "{why}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 const PROMPT: [usize; 40] = [
     11, 46, 36, 13, 4, 5, 18, 42, 15, 39, 7, 35, 42, 3, 8, 41, 27, 36, 30, 9, 14, 31, 23, 9, 30,
     42, 24, 8, 40, 44, 17, 23, 47, 10, 14, 35, 22, 46, 39, 9,
