@@ -198,11 +198,12 @@ fn a_sequence_holds_what_was_planned_for_it() {
 
 /// Across every growth of its stores, to the bit.
 ///
-/// Two cuts of one prompt are not held to each other. Over 24 cuts of 600
-/// tokens from one stream libllama's own Metal at the pin moves a logit by up
-/// to 0.2 between batches of 8 and of 5 and by up to 12 between 8 and 40, and
-/// Frink by up to 1.3 and 12: the indexer's choice of blocks parts. Where
-/// Frink's 1.3 begins, libllama's two scores are 8.7e-5 apart; with every f32
+/// Two cuts of one prompt are not held to each other. Over 24 prompts of 600
+/// tokens, overlapping windows of one stream, libllama's own Metal at the pin
+/// moves a logit by up to 0.2 between batches of 8 and of 5, and Frink by up to
+/// 1.3. Between 8 and 40 both move one by up to 3.3, as long as the two runs have
+/// chosen the same tokens. The indexer's choice of blocks parts: where
+/// Frink's 1.3 begins, libllama's two scores are 8.7e-5 apart. With every f32
 /// element moved one last bit, that distance is from -7.3e-4 to 8.5e-4 over 64
 /// copies, and libllama's logits move by up to 1.3.
 ///
