@@ -299,6 +299,32 @@ fn f32_matvec_matches_cpu_reference() {
     }
 }
 
+/// Below 32 columns a row is summed in order, its products fused, as
+/// kernel_mul_mv_f32_f32_short does: to the bit, which a sum over the lanes of
+/// a simdgroup is not.
+#[test]
+#[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
+fn a_narrow_row_is_summed_in_order() {
+    for (rows, cols) in [(33usize, 3usize), (20, 31)] {
+        let x = crate::bind::testing::noise(cols, 1, 2.0);
+        let w = crate::bind::testing::noise(rows * cols, 2, 2.0);
+        let bytes: Vec<u8> = w.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let (kernel, name) = (F32_MATVEC_KERNEL_SRC, "f32_matvec");
+        let got = launch_matvec(kernel, name, 4, 1, &bytes, &x, rows, cols * 4).expect("a launch");
+        let by = |fused: bool| -> Vec<f32> {
+            let row = |w: &[f32]| {
+                w.iter().zip(&x).fold(0.0f32, |sum, (w, x)| match fused {
+                    true => w.mul_add(*x, sum),
+                    false => sum + w * x,
+                })
+            };
+            w.chunks_exact(cols).map(row).collect()
+        };
+        assert_ne!(by(true), by(false), "{cols} columns tell nothing");
+        assert_eq!(got, by(true), "{rows} rows of {cols}");
+    }
+}
+
 #[test]
 #[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
 fn launch_q4_0_matvec_matches_cpu_reference() {
