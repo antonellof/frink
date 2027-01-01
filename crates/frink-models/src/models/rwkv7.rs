@@ -2,8 +2,8 @@
 //! bias, one of them on the embedding, and a channel mix that sees the token
 //! before, as the time mix does. Run by [`super::rwkv`].
 
-use super::rwkv::{Ffn, Layer, RwkvHparams};
-use super::rwkv7_base::TimeMix;
+use super::rwkv::{Ffn, Layer, RwkvHparams, Time};
+use super::rwkv7_base::{Ranks, TimeMix};
 use crate::loader::LoadError;
 use crate::models::deepseek4::load::Reader;
 use crate::norm::NormOp;
@@ -19,16 +19,22 @@ pub(super) fn norm(r: &Reader<'_>, name: &str, d: usize) -> Result<NormOp, LoadE
 }
 
 /// Layer `il` (`:66-125`).
-pub(super) fn load_layer(r: &Reader<'_>, il: usize, hp: &RwkvHparams) -> Result<Layer, LoadError> {
+pub(super) fn load_layer(
+    r: &Reader<'_>,
+    il: usize,
+    hp: &RwkvHparams,
+    ranks: &Ranks,
+) -> Result<Layer, LoadError> {
     let (d, ff) = (hp.n_embd, hp.n_ff);
     Ok(Layer {
         time_norm: norm(r, "attn_norm", d)?,
-        time: TimeMix::load(r, il, hp, true)?,
+        time: Time::Rwkv7(TimeMix::load(r, il, hp, ranks, true)?),
         ffn_norm: norm(r, "attn_norm_2", d)?,
         ffn: Ffn::ChannelMix {
             lerp: r.vec("channel_mix_lerp_k", &[d])?.into(),
             key: r.mat("channel_mix_key", &[d, ff])?,
             value: r.mat("channel_mix_value", &[ff, d])?,
+            receptance: None,
         },
     })
 }

@@ -13,6 +13,7 @@ use crate::gemma4_gguf_loader;
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::MlaDsaEngine;
 use crate::mla_gguf_loader;
+use crate::models::arwkv7::ARWKV7_ARCH;
 use crate::models::deepseek4::{
     is_deepseek4_arch, Deepseek4Engine, DEEPSEEK41_ARCH, DEEPSEEK4_ARCH,
 };
@@ -22,6 +23,9 @@ use crate::models::metis16::{Metis16Engine, METIS16_ARCH};
 use crate::models::nemochonk::{NemochonkEngine, NEMOCHONK_ARCH};
 use crate::models::qwen4exp::{Qwen4expEngine, QWEN4EXP_ARCH};
 use crate::models::rwkv::{RwkvEngine, RWKV_ARCHES};
+use crate::models::rwkv6::RWKV6_ARCH;
+use crate::models::rwkv6qwen2::RWKV6QWEN2_ARCH;
+use crate::models::rwkv7::RWKV7_ARCH;
 use crate::models::t5::{self, T5Engine};
 use crate::models::zaya1::{Zaya1Engine, ZAYA1_ARCH};
 use thiserror::Error;
@@ -309,7 +313,7 @@ fn is_inkling2_arch(arch: &str) -> bool {
 /// offload asked for by name is refused, and without one the engine pins
 /// itself there ([`frink_core::weight_matrix::HostScope`]).
 pub fn is_host_only_arch(arch: &str) -> bool {
-    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH].contains(&arch)
+    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH, RWKV6_ARCH, RWKV6QWEN2_ARCH].contains(&arch)
 }
 
 /// The issue of an architecture whose engine runs on the CPU and on Metal
@@ -321,7 +325,7 @@ pub fn metal_only_engine_issue(arch: &str) -> Option<&'static str> {
         GLM5_NEXT_ARCH => Some("#1100"),
         ZAYA1_ARCH | METIS16_ARCH => Some("#1212"),
         DEEPSEEK4_ARCH => Some("#1110"),
-        _ if RWKV_ARCHES.contains(&arch) => Some("#1242"),
+        RWKV7_ARCH | ARWKV7_ARCH => Some("#1242"),
         _ => is_inkling2_arch(arch).then_some("#693"),
     }
 }
@@ -602,10 +606,10 @@ mod tests {
     }
 
     /// `mamba2` reaches the generic decoder since 2026-09-14
-    /// (`layer_shapes::pure_recurrent_block`). RWKV-7 has an engine of its
-    /// own, and RWKV-6 is refused by what it lacks.
+    /// (`layer_shapes::pure_recurrent_block`). RWKV has an engine of its
+    /// own.
     #[test]
-    fn mamba_is_generic_and_only_rwkv_7_has_an_engine() {
+    fn mamba_is_generic_and_rwkv_has_an_engine() {
         assert!(matches!(
             select_engine_kind("mamba2").unwrap(),
             SelectedEngineKind::GenericDecoder
@@ -614,10 +618,6 @@ mod tests {
         for arch in RWKV_ARCHES {
             assert_eq!(select_engine_kind(arch).unwrap(), SelectedEngineKind::Rwkv);
             assert!(ensure_generic_decoder(arch).is_err());
-        }
-        for arch in ["rwkv6", "rwkv6qwen2"] {
-            let why = select_engine_kind(arch).unwrap_err().to_string();
-            assert!(why.contains("RWKV-6") && why.contains("#1242"), "{why}");
         }
     }
 

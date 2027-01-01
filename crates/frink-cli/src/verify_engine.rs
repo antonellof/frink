@@ -681,7 +681,7 @@ mod tests {
 
     #[test]
     fn an_engine_without_a_device_path_ran_on_the_cpu() {
-        for arch in ["nemochonk", "deepseek41"] {
+        for arch in ["nemochonk", "deepseek41", "rwkv6", "rwkv6qwen2"] {
             assert_eq!(backend_for(arch, Backend::Metal), Backend::Cpu, "{arch}");
         }
         for arch in ["deepseek4", "zaya1", "metis16", "rwkv7", "arwkv7"] {

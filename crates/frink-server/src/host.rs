@@ -100,6 +100,8 @@ mod tests {
             "nemochonk",
             "zaya1",
             "metis16",
+            "rwkv6",
+            "rwkv6qwen2",
             "rwkv7",
             "arwkv7",
             "qwen4exp",
@@ -107,7 +109,7 @@ mod tests {
         ] {
             assert!(has(served), "{served}");
         }
-        for refused in ["mistral", "clip", "bert", "gemma4-assistant", "rwkv6"] {
+        for refused in ["mistral", "clip", "bert", "gemma4-assistant"] {
             assert!(!has(refused), "{refused}");
         }
     }
