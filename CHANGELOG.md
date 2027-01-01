@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.97.0] - 2027-01-01
+
 ### Added
 
 - Xing 4.0 (`xing4_0`) runs, on the CPU and whole on Metal: DeepSeek-V3's layers over four
