@@ -614,6 +614,8 @@ xverse_tiny                              match                        make_xvers
 xing4_0_q8_tiny                          match                        make_xing4_0_fixture.py OUT --q8
 xing4_0_tied_tiny                        match                        make_xing4_0_fixture.py OUT --tied
 xing4_0_tiny                             match                        make_xing4_0_fixture.py OUT
+zaya1_gpu_q8_tiny                        match                        make_zaya1_fixture.py OUT --gpu-q8
+zaya1_gpu_tiny                           match                        make_zaya1_fixture.py OUT --gpu
 zaya1_q8_tiny                            match                        make_zaya1_fixture.py OUT --q8
 zaya1_three_taps_tiny                    both-fail                    make_zaya1_fixture.py OUT --three-taps  # refusal evidence: zaya1.cpp:10-12 throws on ssm.conv_kernel other than 2
 zaya1_tiny                               match                        make_zaya1_fixture.py OUT

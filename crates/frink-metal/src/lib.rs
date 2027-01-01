@@ -31,6 +31,53 @@ static inline float signed_root_gate(float s, float at_zero) {
     };
 }
 
+/// A product that upstream has in a kernel of its own, so that it is rounded
+/// before the sum or the product it goes into. Written in one expression the
+/// compiler contracts it to one rounding, and the GEMMs, which round their rows
+/// to half, can make 2^-11 of that last bit. Where upstream has both in one
+/// kernel, it contracts them too: leave those as they are.
+#[cfg(feature = "metal")]
+macro_rules! rounded_msl {
+    () => {
+        r#"
+static inline float rounded(float a, float b) {
+    #pragma METAL fp contract(off)
+    return a * b;
+}
+
+// A sum that is an ADD of its own: fast math takes `a + (b + c)` as
+// `(a + b) + c` where the order is free, and a sum with this pragma is not.
+static inline float added(float a, float b) {
+    #pragma clang fp reassociate(off) contract(off)
+    return a + b;
+}
+"#
+    };
+}
+
+/// `gelu_erf` as `OP_UNARY_NUM_GELU_ERF` has it (unary.metal at the pin),
+/// over `erf_approx` (common.h): Abramowitz and Stegun 7.1.26, within
+/// 1.5e-7 of erf.
+#[cfg(feature = "metal")]
+macro_rules! gelu_erf_msl {
+    () => {
+        r#"
+static inline float erf_approx(float x) {
+    const float s = sign(x);
+    x = fabs(x);
+    const float t = 1.0f / (1.0f + 0.3275911f * x);
+    const float y = 1.0f - (((((1.061405429f * t - 1.453152027f) * t) + 1.421413741f) * t
+        - 0.284496736f) * t + 0.254829592f) * t * exp(-x * x);
+    return s * y;
+}
+
+static inline float gelu_erf(float x) {
+    return 0.5f * x * (1.0f + erf_approx(0.70710678118654752440084436210484f * x));
+}
+"#
+    };
+}
+
 #[cfg(feature = "metal")]
 pub mod gpu;
 
@@ -320,10 +367,14 @@ pub mod delta_attn;
 /// buffer and one wait a batch (#1100).
 #[cfg(feature = "metal")]
 pub mod glm5_next;
+
 /// Latent attention with a lightning indexer, one layer of a batch at a
 /// time: GLM-5.3-Flash's and GLM-5.2's.
 #[cfg(feature = "metal")]
 pub mod latent_attn;
+/// ZAYA1 whole in one command buffer a batch.
+#[cfg(feature = "metal")]
+pub mod zaya1;
 
 /// Grouped-query attention whose K/V heads each choose the blocks they read,
 /// one layer of a batch at a time: MiniMax-M3's.

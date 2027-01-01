@@ -480,16 +480,32 @@ fn mm_id_tiles_cover_each_expert_within_the_grid_bound() {
 #[test]
 #[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
 fn gpu_map0_tiles_match_the_host_twin() {
+    map0_matches_the_host_twin(8);
+}
+
+/// The same of one expert a token, which ZAYA1 alone takes.
+#[test]
+#[ignore = "needs a real Metal-capable GPU; run manually with --ignored on Apple Silicon"]
+fn gpu_map0_lists_one_expert_a_token() {
+    map0_matches_the_host_twin(1);
+}
+
+fn map0_matches_the_host_twin(top_k: usize) {
     let shared = shared_metal().expect("metal device");
     let device = &shared.device;
     let queue = &shared.queue;
-    let (n_tokens, top_k, n_experts) = (300usize, 8usize, 64usize);
+    let (n_tokens, n_experts) = (300usize, 64usize);
     // Skewed: expert 0 and 1 take every token, so their slices span
     // ten tiles; the rest share six slots.
     let mut ids = Vec::with_capacity(n_tokens * top_k);
     for t in 0..n_tokens {
-        ids.extend_from_slice(&[0, 1]);
-        for j in 0..top_k - 2 {
+        // With one a token, every other goes to expert 0.
+        if top_k == 1 && t % 2 == 1 {
+            ids.push((2 + t * 7 % (n_experts - 2)) as i32);
+            continue;
+        }
+        ids.extend_from_slice(&[0, 1][..top_k.min(2)]);
+        for j in 0..top_k.saturating_sub(2) {
             ids.push((2 + (t * 7 + j * 13) % (n_experts - 2)) as i32);
         }
     }

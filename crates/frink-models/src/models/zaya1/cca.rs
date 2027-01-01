@@ -10,6 +10,8 @@
 //! v     = [V's first half of t | V's second half of t-1]
 //! ```
 
+use std::sync::Arc;
+
 use frink_core::attention::{apply_rope, AttnGraph};
 use frink_core::gdn::l2_normalize;
 use frink_core::ggml_f32::{scalar_loop_dot, vec_dot};
@@ -30,14 +32,14 @@ pub struct Cca {
     pub wv: WeightMatrix,
     pub wo: WeightMatrix,
     /// `ssm_conv1d`: `[n_qk][2]`, the earlier token's tap first.
-    pub depthwise: Vec<f32>,
-    pub depthwise_b: Vec<f32>,
+    pub depthwise: Arc<[f32]>,
+    pub depthwise_b: Arc<[f32]>,
     /// `cca_conv_grp`: `[2][n_head + N_KV][hd][hd]`, the earlier token's tap
     /// first, a row an output.
-    pub grouped: Vec<f32>,
-    pub grouped_b: Vec<f32>,
+    pub grouped: Arc<[f32]>,
+    pub grouped_b: Arc<[f32]>,
     /// `cca_temp`, one a K/V head.
-    pub temperature: Vec<f32>,
+    pub temperature: Arc<[f32]>,
 }
 
 /// What a layer keeps of a sequence.
@@ -139,7 +141,7 @@ impl Cca {
                     .as_chunks::<2>()
                     .0
                     .iter()
-                    .zip(&self.depthwise_b);
+                    .zip(&*self.depthwise_b);
                 taps.enumerate()
                     .map(|(c, (w, b))| scalar_loop_dot(&[pair[0][c], pair[1][c]], w) + b)
                     .collect()
@@ -186,7 +188,7 @@ impl Cca {
             l2_normalize(head, L2_EPS);
             head.iter_mut().for_each(|x| *x *= root);
         }
-        for (head, t) in k_out.chunks_exact_mut(hd).zip(&self.temperature) {
+        for (head, t) in k_out.chunks_exact_mut(hd).zip(&*self.temperature) {
             head.iter_mut().for_each(|x| *x *= t);
         }
         for head in qk.chunks_exact_mut(hd) {

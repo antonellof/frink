@@ -378,6 +378,12 @@ async fn a_failed_device_batch_fails_its_request_and_the_server_answers_the_next
         _ => panic!("another engine"),
     })
     .await;
+    let load = model::load_zaya1_checkpoint;
+    a_failed_batch_fails_its_request("zaya1_q8", load, Model::Zaya1, |m| match m {
+        Model::Zaya1(m) => &m.engine.fail_batch,
+        _ => panic!("another engine"),
+    })
+    .await;
     let load =
         |path: &str, file: &_, budget| model::load_deepseek4_checkpoint(path, file, budget, 2048);
     a_failed_batch_fails_its_request("deepseek4_q8", load, Model::Deepseek4, |m| match m {

@@ -560,6 +560,7 @@ fn an_offload_a_metal_only_engine_cannot_do_is_refused() {
         "inkling2_loop",
         frink_models::QWEN4EXP_ARCH,
         frink_models::GLM5_NEXT_ARCH,
+        frink_models::ZAYA1_ARCH,
         frink_models::DEEPSEEK4_ARCH,
     ] {
         for metal_build in [false, true] {
@@ -608,7 +609,6 @@ fn any_offload_of_a_host_only_engine_is_refused() {
     for arch in [
         frink_models::DEEPSEEK41_ARCH,
         frink_models::NEMOCHONK_ARCH,
-        frink_models::ZAYA1_ARCH,
         frink_models::METIS16_ARCH,
     ] {
         assert!(frink_models::is_host_only_arch(arch));

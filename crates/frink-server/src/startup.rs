@@ -311,11 +311,16 @@ pub(crate) async fn run(
                  and places no expert by budget. Unset it; FRINK_EXPERT_CACHE_BYTES bounds its \
                  experts' host memory on the CPU."
             ),
-            host @ (model::LoadedModel::Zaya1(_) | model::LoadedModel::Metis16(_)) => anyhow::bail!(
-                "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the {} engine, \
-                 which runs on the host CPU only (#1212). Unset it; FRINK_EXPERT_CACHE_BYTES \
-                 bounds its experts' host memory.",
-                crate::activate::dedicated_engine_name(host).unwrap_or_default()
+            model::LoadedModel::Zaya1(_) => anyhow::bail!(
+                "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the ZAYA1 \
+                 engine, which runs whole on Metal (-ngl all) or whole on the CPU (-ngl 0, #1212) \
+                 and places no expert by budget. Unset it; FRINK_EXPERT_CACHE_BYTES bounds its \
+                 experts' host memory on the CPU."
+            ),
+            model::LoadedModel::Metis16(_) => anyhow::bail!(
+                "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the Metis 1.6 \
+                 engine, which runs on the host CPU only (#1212). Unset it; \
+                 FRINK_EXPERT_CACHE_BYTES bounds its experts' host memory."
             ),
             model::LoadedModel::Nemochonk(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the NemoChonk \

@@ -120,7 +120,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
                 crate::host_copy::write_at(run.own.buf(own::ROUTES), at * 4, g);
             }
             let router = resident_weight_buffer(&run.device, moe.router.weights)?;
-            let scratch = routed_scratch(&run.device, moe, n)?;
+            let scratch = routed_scratch(&run.device, &Products::of(moe, n))?;
             let routes = chosen(&run.own, at);
             let mut mrs = MemRanges::new();
             let mut pass = pass!(run, mrs);
@@ -163,7 +163,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
         let (n, at) = (self.n, self.entries(il)?.1);
         let moe = self.moe(il)?;
         let bound = moe_packed_resident(&self.device, &moe.packed)?;
-        let scratch = routed_scratch(&self.device, moe, n)?;
+        let scratch = routed_scratch(&self.device, &Products::of(moe, n))?;
         let ids = match plane {
             Plane::Index => chosen(&self.own, at).ids,
             Plane::Slots => IdsBinding::whole(self.own.buf(own::SLOTS)),
@@ -185,14 +185,15 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
     fn encode_sum(&mut self, il: usize, held: bool) -> Result<(), MetalError> {
         let (n, d, at) = (self.n, self.model.n_embd, self.entries(il)?.1);
         let moe = self.moe(il)?;
-        let scratch = routed_scratch(&self.device, moe, n)?;
+        let scratch = routed_scratch(&self.device, &Products::of(moe, n))?;
         let weights = match held {
             true => At::of(self.own.buf(own::HELD_WEIGHTS)),
             false => chosen(&self.own, at).weights,
         };
         let experts = self.sc.buf(slot::MOE_OUT);
         let mut mrs = MemRanges::new();
-        encode_routed_sum(&mut pass!(self, mrs), moe, &scratch, weights, experts, n)?;
+        let of = Products::of(moe, n);
+        encode_routed_sum(&mut pass!(self, mrs), &of, &scratch, weights, experts)?;
         let encoder = self.enc.span("ds4_moe_sum")?;
         let out = self.sc.buf(slot::OUT);
         crate::elem::encode_vec_add(encoder, &self.device, out, experts, (n * d) as u32)?;
@@ -268,7 +269,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
                 return Err(MetalError::Unsupported("slots of another batch"));
             }
             let moe = run.moe(il)?;
-            let scratch = routed_scratch(&run.device, moe, run.n)?;
+            let scratch = routed_scratch(&run.device, &Products::of(moe, run.n))?;
             let listed: Vec<i32> = slots.iter().map(|s| s.map_or(-1, |s| s as i32)).collect();
             Products::of(moe, run.n).list(&scratch, &listed);
             let named: Vec<i32> = slots.iter().map(|s| s.unwrap_or(some) as i32).collect();
@@ -289,7 +290,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
             }
             let all: Vec<f32> = rows.iter().flat_map(|(_, r)| r).copied().collect();
             let from = crate::host_copy::upload(&run.device, &all)?;
-            let scratch = routed_scratch(&run.device, run.moe(il)?, run.n)?;
+            let scratch = routed_scratch(&run.device, &Products::of(run.moe(il)?, run.n))?;
             let encoder = run.enc.span("ds4_rows")?;
             for (i, (entry, _)) in rows.iter().enumerate() {
                 let to = At::row(&scratch.expert_out, *entry, d);

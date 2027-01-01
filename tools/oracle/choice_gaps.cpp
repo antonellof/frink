@@ -1,5 +1,9 @@
 // What libllama ranks and keeps in every layer that chooses: a router's
 // experts (ggml_argsort) and an indexer's positions or blocks (ggml_top_k).
+// A ggml_step is a choice too, between its argument and 0: ZAYA1's, whether a
+// token skips its expert. It is printed as two scores, the argument and 0. The
+// step is written over its argument, which is therefore kept when the ggml_sub
+// before it has run.
 // choice_margin.py runs it and judges a prompt by it.
 //
 //   ./choice_gaps MODEL PROMPT_TOKENS "3 7 11 ..." EXPERTS_A_TOKEN
@@ -29,18 +33,41 @@
 #include <string>
 #include <vector>
 
-static int first_pos = 0;
+static int end_pos = 0;
 static int n_experts = 0;
 static std::map<std::string, int> seen;
+static std::map<const ggml_tensor *, std::vector<float>> differences;
 
 static bool on_node(ggml_tensor * t, bool ask, void *) {
     const bool top = t->op == GGML_OP_TOP_K;
+    const bool step = t->op == GGML_OP_UNARY && ggml_get_unary_op(t) == GGML_UNARY_OP_STEP;
+    const bool sub = t->op == GGML_OP_SUB && t->type == GGML_TYPE_F32 && t->ne[0] == 1;
     if (ask) {
-        return top || t->op == GGML_OP_ARGSORT;
+        return top || step || sub || t->op == GGML_OP_ARGSORT;
+    }
+    if (sub) {
+        auto & kept = differences[t];
+        kept.resize(ggml_nelements(t));
+        ggml_backend_tensor_get(t, kept.data(), 0, ggml_nbytes(t));
+        return true;
     }
     ggml_tensor * ranked = t->src[0];
     if (ranked->type != GGML_TYPE_F32 || !ggml_is_contiguous(ranked)) {
         fprintf(stderr, "%s is not read: not contiguous f32\n", ranked->name);
+        return true;
+    }
+    if (step) {
+        const auto found = differences.find(ranked);
+        if (found == differences.end()) {
+            fprintf(stderr, "%s is not read: no difference\n", ranked->name);
+            return true;
+        }
+        const std::vector<float> & by = found->second;
+        const int nth = seen["step"]++;
+        for (size_t i = 0; i < by.size(); i++) {
+            printf("step %d %d | %d | %.9g 0\n", nth, (int) (end_pos - by.size() + i),
+                   by[i] > 0 ? 0 : 1, by[i]);
+        }
         return true;
     }
     std::vector<int32_t> ids(ggml_nelements(t));
@@ -50,11 +77,13 @@ static bool on_node(ggml_tensor * t, bool ask, void *) {
     const int64_t width = t->ne[0], columns = ranked->ne[0];
     const int64_t kept = top ? width : n_experts;
     const int nth = seen[ranked->name]++;
-    for (int64_t i = 0; i < (int64_t) ids.size() / width; i++) {
+    // The last layer's rows may be the last tokens' alone.
+    const int64_t rows = (int64_t) ids.size() / width;
+    for (int64_t i = 0; i < rows; i++) {
         const auto row = ids.begin() + i * width;
         std::vector<int32_t> keep(row, row + kept);
         std::sort(keep.begin(), keep.end());
-        printf("%s %d %d |", ranked->name, nth, (int) (first_pos + i));
+        printf("%s %d %d |", ranked->name, nth, (int) (end_pos - rows + i));
         for (int32_t id : keep) {
             printf(" %d", id);
         }
@@ -110,8 +139,9 @@ int main(int argc, char ** argv) {
     for (size_t at = 0; at < tokens.size();) {
         const int n = at ? 1 : (int) n_prompt;
         batch.n_tokens = n;
-        first_pos = (int) at;
+        end_pos = (int) at + n;
         seen.clear();
+        differences.clear();
         for (int i = 0; i < n; i++) {
             batch.token[i] = tokens[at + i];
             batch.pos[i] = (int) at + i;

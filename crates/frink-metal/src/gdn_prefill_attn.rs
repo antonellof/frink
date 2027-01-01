@@ -345,8 +345,8 @@ pub(crate) fn encode_attn_block(
         let mrs = &mut crate::mem_ranges::MemRanges::new();
         encode_value_anchor(encoder, mrs, device, anchor, &bufs, n_kv, hd, rows)?;
     }
-    let resident = crate::attn::resident_attn_extras(device, &w.extras)?;
     if w.extras.encodes_anything() {
+        let resident = crate::attn::resident_attn_extras(device, &w.extras)?;
         let encoder = enc.span("pf_attn_extras")?;
         crate::attn::encode_attn_extras_batch(
             encoder,
@@ -366,6 +366,27 @@ pub(crate) fn encode_attn_block(
             &resident,
         )?;
     }
+    encode_attend(enc, device, w, kv, sc, rows, at, mask)
+}
+
+/// The block from its queries in `slot::AQR`, keys in `slot::AK` and values
+/// in `slot::AV` on, before their rotation: a graph that makes them another
+/// way (`crate::zaya1`) starts here.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_attend(
+    enc: &mut Enc,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    w: &PrefillAttnBlock<'_>,
+    kv: &MetalKvBuffers,
+    sc: &crate::scratch_pool::Scratch,
+    rows: usize,
+    at: EncodedPositions<'_>,
+    mask: crate::attn::AttnMask<'_>,
+) -> Result<(), MetalError> {
+    let b = |i: usize| sc.buf(i);
+    let (hd, n_kv) = (kv.head_dim, kv.n_kv_heads);
+    let (q_width, kv_width) = (w.n_heads * hd, n_kv * hd);
+    let resident = crate::attn::resident_attn_extras(device, &w.extras)?;
     if let Some(r) = w.layer_rope {
         let ff = match r.freq_factors {
             Some(ff) => Some(resident_f32_shared(device, ff)?),

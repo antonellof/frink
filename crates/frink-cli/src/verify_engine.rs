@@ -663,10 +663,12 @@ mod tests {
 
     #[test]
     fn an_engine_without_a_device_path_ran_on_the_cpu() {
-        for arch in ["nemochonk", "zaya1", "metis16", "deepseek41"] {
+        for arch in ["nemochonk", "metis16", "deepseek41"] {
             assert_eq!(backend_for(arch, Backend::Metal), Backend::Cpu, "{arch}");
         }
-        assert_eq!(backend_for("deepseek4", Backend::Metal), Backend::Metal);
+        for arch in ["deepseek4", "zaya1"] {
+            assert_eq!(backend_for(arch, Backend::Metal), Backend::Metal, "{arch}");
+        }
     }
 
     /// Which graph each side runs, and that the line says so whenever

@@ -44,6 +44,15 @@ pub struct MoePackedQ4<'a> {
     pub scales: PlaneScales<'a>,
 }
 
+impl MoePackedQ4<'_> {
+    /// Whether both id kernels read all three planes' kinds.
+    pub(crate) fn has_kernels(&self) -> bool {
+        let kinds = [self.gate_kind, self.up_kind, self.down_kind];
+        moe_packed_mul_mv_id_supported(kinds[0], kinds[1], kinds[2])
+            && kinds.iter().all(|k| mul_mm_id_meta(k).is_some())
+    }
+}
+
 /// What each expert's products are multiplied by (`<tensor>.scale`), one
 /// value an expert of the plane, or `None` for a plane without scales.
 /// At most [`crate::moe_matmul::MAX_SCALED_EXPERTS`].
@@ -161,16 +170,9 @@ impl PrefillMoeMetal<'_> {
         let listed = matches!(self.experts_at, ExpertsAt::Held { .. });
         (listed || self.packed.n_experts <= 1024)
             && self.top_k > 0
-            && moe_mm_id_map0_fn(self.top_k).is_some()
+            && routed_gemm_lists(self.top_k)
             && self.router.rows == self.n_router_experts()
-            && moe_packed_mul_mv_id_supported(
-                self.packed.gate_kind,
-                self.packed.up_kind,
-                self.packed.down_kind,
-            )
-            && mul_mm_id_meta(self.packed.gate_kind).is_some()
-            && mul_mm_id_meta(self.packed.up_kind).is_some()
-            && mul_mm_id_meta(self.packed.down_kind).is_some()
+            && self.packed.has_kernels()
             && match self.gate {
                 RouteGate::Softmax => true,
                 RouteGate::Scored {

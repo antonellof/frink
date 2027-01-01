@@ -30,22 +30,21 @@ impl Pass<'_> {
     }
 }
 
-/// This thread's scratch for `n_tokens` of `moe`, held apart from the cell
-/// it lives in.
+/// This thread's scratch for the batch `of` is, held apart from the cell it
+/// lives in.
 pub(crate) fn routed_scratch(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    moe: &PrefillMoeMetal<'_>,
-    n_tokens: usize,
+    of: &Products<'_>,
 ) -> Result<MoePrefillScratch, MetalError> {
-    let p = &moe.packed;
+    let (p, n_tokens) = (of.packed, of.op.tokens);
     moe_prefill_scratch_ex(
         device,
         n_tokens,
-        n_tokens * moe.top_k,
+        n_tokens * of.top_k,
         p.ffn_rows,
         p.hidden_rows,
-        p.n_experts.max(moe.n_router_experts()),
-        moe.top_k,
+        p.n_experts.max(of.op.experts),
+        of.top_k,
     )?;
     let held = TL_MOE_PREFILL.with(|cell| cell.borrow().clone());
     held.ok_or(MetalError::CommandFailed)
@@ -323,11 +322,10 @@ pub(crate) fn encode_routed_products(
 /// router's order into `out`, `[T, H]`.
 pub(crate) fn encode_routed_sum(
     pass: &mut Pass<'_>,
-    moe: &PrefillMoeMetal<'_>,
+    of: &Products<'_>,
     scratch: &MoePrefillScratch,
     weights: At<'_>,
     out: &ProtocolObject<dyn MTLBuffer>,
-    n_tokens: usize,
 ) -> Result<(), MetalError> {
     pass.span("moe_wsum")?;
     let enc = &**pass.encoder;
@@ -339,9 +337,9 @@ pub(crate) fn encode_routed_sum(
         expert_out,
         weights,
         out,
-        moe.packed.hidden_rows as u32,
-        moe.top_k as u32,
-        n_tokens as u32,
+        of.packed.hidden_rows as u32,
+        of.top_k as u32,
+        of.op.tokens as u32,
     )?;
     pass.mrs.end_op(&[expert_out, weights.buf], &[out]);
     Ok(())
@@ -374,7 +372,7 @@ pub(crate) fn encode_moe_prefill_ffn(
     n_tokens: usize,
 ) -> Result<(), MetalError> {
     let n_slots = n_tokens * moe.top_k;
-    let scratch = routed_scratch(device, moe, n_tokens)?;
+    let scratch = routed_scratch(device, &Products::of(moe, n_tokens))?;
     // The scratch is every layer's: ids the host gives have a buffer of
     // their own, or the next layer's would be there before this one ran.
     let given = match moe.gate {
@@ -447,7 +445,7 @@ pub(crate) fn encode_moe_prefill_ffn(
     encode_routed_products(
         &mut pass, &products, bound, oai, x_f32, x_half, &scratch, plane, n_tokens,
     )?;
-    encode_routed_sum(&mut pass, moe, &scratch, routes.weights, out, n_tokens)
+    encode_routed_sum(&mut pass, &products, &scratch, routes.weights, out)
 }
 
 /// Row `i` of `x` through matrix `ids[i]` of `packed`, one output each, in a

@@ -79,6 +79,7 @@ pub(crate) fn mm_id_tiles(counts: &[u32]) -> Vec<u32> {
 
 pub(super) fn moe_mm_id_map0_fn(top_k: usize) -> Option<&'static str> {
     match top_k {
+        1 => Some("moe_mm_id_map0_ne20_1"),
         2 => Some("moe_mm_id_map0_ne20_2"),
         4 => Some("moe_mm_id_map0_ne20_4"),
         6 => Some("moe_mm_id_map0_ne20_6"),
@@ -89,9 +90,11 @@ pub(super) fn moe_mm_id_map0_fn(top_k: usize) -> Option<&'static str> {
 }
 
 /// Whether [`encode_moe_mm_id_map0`] lists the slots of `top_k` experts a
-/// token.
+/// token, for a model that says how many. One a token is left out: nothing
+/// but ZAYA1 (`crate::zaya1`), which takes no other number, was held to
+/// ggml-metal's answers with it.
 pub(crate) fn routed_gemm_lists(top_k: usize) -> bool {
-    moe_mm_id_map0_fn(top_k).is_some()
+    top_k > 1 && moe_mm_id_map0_fn(top_k).is_some()
 }
 
 #[allow(clippy::too_many_arguments)]

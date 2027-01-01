@@ -3,7 +3,7 @@
 chooses: the experts of a router, the positions or blocks of an indexer.
 
     tools/oracle/choice_margin.py --metal REF_LOGITS --gaps CHOICE_GAPS
-        --experts 2 [--steps 32] FILE.gguf PROMPT...
+        --experts 2 [--steps 32] [--answers] FILE.gguf PROMPT...
 
 A PROMPT is one of `prompt_margin.py`, or `SEED:LENGTH` for that many tokens
 of its sequence from that seed. CHOICE_GAPS is `choice_gaps.cpp`, built.
@@ -17,6 +17,10 @@ tokens with tensor units and without, and a prompt passes where
   every choice is the same in both, and
   the last one kept leads the first one left out by at least twice what any
   score of that choice moves between the two.
+
+With `--answers` only the prompt's last token and the steps are judged: of
+hundreds of tokens one is always near a tie, and is one row of the many that
+the answer reads. What such a one moves is then `prompt_margin.py`'s to show.
 
 Frink is not asked here. Exit status is 1 unless every prompt passes. Needs
 what `prompt_margin.py` needs.
@@ -66,12 +70,14 @@ def lead(kept, scores):
     return min(scores[i] for i in kept) - max(out) if out else None
 
 
-def judge(units, simd):
-    """(whether it passes, what was found)"""
+def judge(units, simd, first=0):
+    """(whether it passes, what was found), from position `first` on"""
     if units.keys() != simd.keys():
         return False, "other choices are made"
     least = None
     for key, (kept, scores) in units.items():
+        if int(key[2]) < first:
+            continue
         where = f"{key[0]} at position {key[2]}"
         kept_simd, scores_simd = simd[key]
         if kept != kept_simd:
@@ -94,6 +100,7 @@ def main():
     ap.add_argument("--gaps", required=True)
     ap.add_argument("--experts", type=int, required=True)
     ap.add_argument("--steps", type=int, default=32)
+    ap.add_argument("--answers", action="store_true")
     ap.add_argument("file")
     ap.add_argument("prompts", nargs="+")
     a = ap.parse_args()
@@ -106,7 +113,8 @@ def main():
         else:
             tokens = prompt + told[0].split()[1:a.steps]
             good, why = judge(*(choices(a.gaps, a.file, len(prompt), tokens, a.experts, s)
-                                for s in (False, True)))
+                                for s in (False, True)),
+                              first=len(prompt) - 1 if a.answers else 0)
         failed += not good
         print(f"{'ok  ' if good else 'TIE '} {name[:40]:40} {why}", flush=True)
     sys.exit(failed > 0)

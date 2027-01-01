@@ -376,6 +376,20 @@ impl MoePackedQ4Planes {
         self
     }
 
+    /// The bytes of a gate, an up and a down row, where a plane's stride is
+    /// not one matrix's length.
+    pub(crate) fn with_row_bytes(mut self, [gate, up, down]: [usize; 3]) -> Self {
+        (self.gate_row_bytes, self.up_row_bytes, self.down_row_bytes) = (gate, up, down);
+        self
+    }
+
+    /// Whether nothing lies between one matrix of a plane and the next.
+    pub(crate) fn is_back_to_back(&self) -> bool {
+        self.gate_stride == self.gate_row_bytes * self.ffn_rows
+            && self.up_stride == self.up_row_bytes * self.ffn_rows
+            && self.down_stride == self.down_row_bytes * self.hidden_rows
+    }
+
     /// The same planes, every role labelled `kind`. No loader builds a
     /// pack in a kind the id kernels lack, so this is how a test reaches
     /// the decoder's fallback for one (#448); nothing else calls it.
