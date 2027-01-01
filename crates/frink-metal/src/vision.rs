@@ -706,12 +706,13 @@ impl VisionSession {
             AttnMask {
                 sinks: None,
                 window: 0,
+                first: 0,
                 visible: Some(&ranges),
                 blocks: None,
                 more: None,
             },
             PrefillAttnKernel::Auto,
-            false,
+            crate::kv_wire::MetalKvDtype::F16,
         )?;
         Ok(out)
     }

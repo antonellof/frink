@@ -706,7 +706,7 @@ impl LatentPass {
             score,
             mask,
             PrefillAttnKernel::Auto,
-            false,
+            crate::kv_wire::MetalKvDtype::F16,
         )?;
         let read = match a.tail() {
             0 => slot::ATTENDED,

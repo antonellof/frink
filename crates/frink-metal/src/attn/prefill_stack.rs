@@ -178,6 +178,7 @@ fn encode_prefill_dense_layer(
         AttnMask {
             sinks: resident.extras.sinks(),
             window: window_u32(layer.window),
+            first: 0,
             visible: None,
             blocks: None,
             more: None,

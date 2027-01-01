@@ -318,6 +318,7 @@ pub fn launch_prefill_attn_block(
         AttnMask {
             sinks: None,
             window: window_u32(window),
+            first: 0,
             visible: visible.as_deref(),
             blocks: None,
             more: None,
@@ -476,9 +477,7 @@ pub fn launch_gqa_prefill_host_masked(
     let mask = AttnMask {
         sinks: sinks_buf.as_deref(),
         window: window_u32(window),
-        visible: None,
-        blocks: None,
-        more: None,
+        ..AttnMask::default()
     };
 
     let cmd_buf = shared
@@ -503,7 +502,7 @@ pub fn launch_gqa_prefill_host_masked(
         score.into(),
         mask,
         kernel,
-        false,
+        crate::kv_wire::MetalKvDtype::F16,
     );
     encoder.endEncoding();
     enc_result?;

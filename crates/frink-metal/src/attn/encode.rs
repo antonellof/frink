@@ -40,6 +40,9 @@ pub(crate) struct AttnMask<'a> {
     /// Keys a query sees, itself included; 0 is full causal. llama's
     /// `LLAMA_SWA_TYPE_STANDARD`: query `p` sees keys `(p - window, p]`.
     pub window: u32,
+    /// The position of the store's row 0, where the oldest rows were dropped:
+    /// [`super::fa_batch`] goes by positions, as upstream's cells do.
+    pub first: u32,
     /// Per query `qi`, the keys `[lo, hi)` it sees (a `uint2` each), in
     /// place of the causal range and the window: a vision encoder's
     /// bidirectional attention, whole or block-diagonal
@@ -318,7 +321,7 @@ pub(crate) fn encode_gqa_prefill_with_kv(
     // Both hold an entry per query of the whole batch.
     assert!(mask.visible.is_none() && mask.blocks.is_none() || lanes.len() == 1);
     let q_width = (n_heads * head_dim) as usize;
-    let attend = |lane: &AttnLane<'_>, q: RowsAt<'_>, k: _, v: _, dequantized: bool| {
+    let attend = |lane: &AttnLane<'_>, q: RowsAt<'_>, k: _, v: _| {
         encode_gqa_prefill(
             encoder,
             device,
@@ -334,7 +337,7 @@ pub(crate) fn encode_gqa_prefill_with_kv(
             score,
             mask,
             PrefillAttnKernel::Auto,
-            dequantized,
+            lane.kv.dtype,
         )
     };
     let at = |lane: &AttnLane<'_>| RowsAt::after_f32(q, lane.first * q_width);
@@ -343,7 +346,7 @@ pub(crate) fn encode_gqa_prefill_with_kv(
         srcs.extend(caches_of(lanes));
         mrs.begin_op(encoder, &srcs, &[out]);
         for lane in lanes {
-            attend(lane, at(lane), &lane.kv.k, &lane.kv.v, false)?;
+            attend(lane, at(lane), &lane.kv.k, &lane.kv.v)?;
         }
         mrs.end_op(&srcs, &[out]);
         return Ok(());
@@ -381,7 +384,7 @@ pub(crate) fn encode_gqa_prefill_with_kv(
         };
         // GQA must not race the dequant writes it just queued.
         mrs.begin_op(encoder, &[lane_q.buf, sk, sv], &[out]);
-        attend(lane, lane_q, &scratch.k, &scratch.v, true)?;
+        attend(lane, lane_q, &scratch.k, &scratch.v)?;
         mrs.end_op(&[lane_q.buf, sk, sv], &[out]);
     }
     Ok(())
@@ -613,12 +616,12 @@ fn encode_gqa_prefill_fa_vec(
     score: ScoreArgs,
     mask: AttnMask<'_>,
     kernel: PrefillAttnKernel,
-    kv_dequantized: bool,
+    kv_type: MetalKvDtype,
 ) -> Result<(), MetalError> {
     // llama flash_attn_ext_tensor where llama picks it (M5, a non-vec
     // batch, enough work; `fa_tensor::selected`).
     if kernel == PrefillAttnKernel::Auto
-        && crate::fa_tensor::selected(head_dim, n_heads, n_q, kv_dequantized)
+        && crate::fa_tensor::selected(head_dim, n_heads, n_q, kv_type.needs_f16_scratch())
     {
         return crate::fa_tensor::encode(
             encoder,
@@ -844,7 +847,7 @@ pub(crate) fn encode_gqa_prefill<'a>(
     score: Score,
     mask: AttnMask<'_>,
     kernel: PrefillAttnKernel,
-    kv_dequantized: bool,
+    kv_type: MetalKvDtype,
 ) -> Result<(), MetalError> {
     crate::dispatch::note_attention();
     let (q, out) = (q.into(), out.into());
@@ -879,6 +882,28 @@ pub(crate) fn encode_gqa_prefill<'a>(
             mask,
         );
     }
+    if kernel == PrefillAttnKernel::Auto
+        && metal_fa_vec_enabled()
+        && fa_batch::selected(head_dim, n_q)
+    {
+        return fa_batch::encode(
+            encoder,
+            device,
+            q,
+            k,
+            v,
+            out,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            n_q,
+            kv_prefix_len,
+            score,
+            mask,
+            kv_type,
+            None,
+        );
+    }
     if kernel != PrefillAttnKernel::Legacy
         && metal_fa_vec_enabled()
         && gqa_prefill_fa_vec_supported(head_dim)
@@ -898,7 +923,7 @@ pub(crate) fn encode_gqa_prefill<'a>(
             score,
             mask,
             kernel,
-            kv_dequantized,
+            kv_type,
         );
     }
     let pipe = ensure_pipeline(device, GQA_PREFILL_KERNEL_SRC, "gqa_prefill")?;

@@ -451,7 +451,7 @@ impl GroupedPass {
                 ..AttnMask::default()
             },
             PrefillAttnKernel::Auto,
-            false,
+            crate::kv_wire::MetalKvDtype::F16,
         )?;
         encode_gemm(enc.span("mla_project")?, dev, &a.wo, attended, out, n)
     }

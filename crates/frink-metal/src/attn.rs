@@ -153,6 +153,8 @@ pub fn metal_fa_vec_enabled() -> bool {
 mod dense_layer;
 mod encode;
 mod extras;
+mod fa_batch;
+mod fa_batch_table;
 mod fa_src;
 mod greedy_step;
 mod host;
