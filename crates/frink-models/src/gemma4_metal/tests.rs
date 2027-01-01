@@ -235,15 +235,22 @@ fn the_stacks_describe_every_gemma4_layer() {
     assert_eq!(score, frink_metal::attn::Score::scaled(1.0, None));
 }
 
-/// llama.cpp reads the raw K as V when a layer has no `attn_v`, as the
-/// host body does; the stacks have no arm for it, so they must not
-/// claim such a file at all.
-#[test]
-fn a_kv_layer_without_attn_v_stays_on_the_host() {
+/// A sliding layer and a full one without `attn_v`, whose V is K's raw
+/// product.
+fn k_as_v_fixture() -> Gemma4Engine {
     let mut e = fixture();
-    e.weights.layers[1].attn.v_proj = None;
-    assert!(e.decode_layers().is_none());
-    assert!(e.prefill_layers().is_none());
+    for il in [1, 2] {
+        e.weights.layers[il].attn.v_proj = None;
+    }
+    e
+}
+
+/// A layer that has its own K/V and no `attn_k` is no such layer.
+#[test]
+fn the_stacks_take_a_layer_without_attn_v() {
+    let mut e = k_as_v_fixture();
+    assert!(e.metal_stacks_cover());
+    e.weights.layers[1].attn.k_proj = None;
     assert!(!e.metal_stacks_cover());
 }
 
@@ -254,17 +261,25 @@ fn a_kv_layer_without_attn_v_stays_on_the_host() {
 fn a_target_on_metal_is_not_drafted_for() {
     use crate::models::gemma4_assistant::Gemma4Assistant;
     let chosen = |e: &Gemma4Engine| Gemma4Assistant::chosen(&Default::default(), None, e);
+    for e in [fixture(), k_as_v_fixture()] {
+        let refused = chosen(&e).err().expect("refused");
+        assert!(refused.contains("on Metal is not drafted for"), "{refused}");
+    }
     let mut e = fixture();
-    let refused = chosen(&e).err().expect("refused");
-    assert!(refused.contains("on Metal is not drafted for"), "{refused}");
-    e.weights.layers[1].attn.v_proj = None;
+    // Two widths of RoPE, which the stacks do not take.
+    e.hp.rot_dim_full = 128;
     assert!(chosen(&e).expect("on the host").is_none());
 }
 
 #[test]
 #[ignore = "needs Metal"]
 fn metal_decode_matches_the_host_body_across_the_window() {
-    let e = fixture();
+    for e in [fixture(), k_as_v_fixture()] {
+        metal_decode_is_the_hosts_across_the_window(e);
+    }
+}
+
+fn metal_decode_is_the_hosts_across_the_window(e: Gemma4Engine) {
     let toks = tokens(3 * WINDOW);
     let (mut host, mut dev) = (e.new_state(), e.new_state());
     for (pos, &t) in toks.iter().enumerate() {
@@ -287,7 +302,12 @@ fn metal_decode_matches_the_host_body_across_the_window() {
 #[test]
 #[ignore = "needs Metal"]
 fn metal_prefill_matches_the_host_body() {
-    let e = fixture();
+    for e in [fixture(), k_as_v_fixture()] {
+        metal_prefill_is_the_hosts(e);
+    }
+}
+
+fn metal_prefill_is_the_hosts(e: Gemma4Engine) {
     // Within the window: the whole prompt is one prefill command buffer.
     let short = tokens(WINDOW - 2);
     let mut host = e.new_state();
@@ -436,9 +456,10 @@ fn a_declined_token_leaves_the_host_the_devices_rows() {
     let mut e = fixture();
     let (mut fell, mut want) = (on_device(&e, WINDOW), on_device(&e, WINDOW));
     Gemma4Engine::drop_device_kv(&mut want);
-    // K stands in for V in this layer, which the stacks have no arm for.
-    e.weights.layers[1].attn.v_proj = None;
+    // Two widths of RoPE, which the stacks do not take.
+    e.hp.rot_dim_full = 128;
     let pos = WINDOW + 3;
+    assert!(!e.metal_stacks_cover());
     assert!(e.decode_on_metal(4, pos, &mut fell).is_none());
     assert_eq!(
         host_step(&e, 4, pos, &mut fell),

@@ -15,6 +15,7 @@
 //! | `n_rot(il)` (`rope.dimension_count[_swa]`)| `MetalRope::rot_dim`, one per run   |
 //! | `f_attention_scale = 1.0`                 | `AttnExtras::score`                 |
 //! | weightless RMSNorm on V                   | `AttnExtras::v_norm` of ones        |
+//! | no `attn_v`: V is K's product             | `attn_k` launched as V's matrix too |
 //! | per-layer embeddings and their gate       | `PleInputMetal`, `PerLayerGateMetal`|
 //! | `layer_output_scale`                      | `out_scale`                         |
 //! | Gemma 3n's streams, Laurel, sparse gate   | `AltupMetal`, `LayerAltupMetal` |
@@ -35,7 +36,7 @@ use frink_metal::attn::{
 };
 use frink_metal::rope::{LayerRope, MetalRope, MetalRopeLayout};
 
-use crate::gemma4_engine::{Gemma4DecodeState, Gemma4Engine};
+use crate::gemma4_engine::{Gemma4AttnWeights, Gemma4DecodeState, Gemma4Engine};
 use crate::metal_launch::{gemm, matvec};
 
 /// Largest prompt chunk one prefill command buffer takes.
@@ -67,6 +68,21 @@ struct DeviceKv {
     /// the device holds (#630's bookkeeping, the same field the generic
     /// decoder reads).
     kvs: Vec<MetalKvBuffers>,
+}
+
+impl Gemma4AttnWeights {
+    /// K's launch and V's. Without `attn_v`, V is K's product before K's
+    /// norm and RoPE (`gemma4.cpp`: `Vcur = Kcur`), which llama.cpp reads
+    /// twice. The stacks norm K in place, in the buffer its product was
+    /// written to, so nothing of it is left for V: they multiply by
+    /// `attn_k` again, which gives the same bits.
+    fn keys_values_on_metal<'a, L>(
+        &'a self,
+        launch: impl Fn(&'a WeightMatrix) -> Option<L>,
+    ) -> Option<(L, L)> {
+        let k = self.k_proj.as_ref()?;
+        Some((launch(k)?, launch(self.v_proj.as_ref().unwrap_or(k))?))
+    }
 }
 
 impl Gemma4Engine {
@@ -167,12 +183,7 @@ impl Gemma4Engine {
         let mut out = Vec::with_capacity(self.hp.n_layer);
         for (il, l) in self.weights.layers.iter().enumerate() {
             let a = &l.attn;
-            // Without `attn_v` llama.cpp uses the raw K as V, and so
-            // does the host body; the stacks have no arm for it, so
-            // neither claims such a file.
-            let kv = self.layer_kv(il, || {
-                Some((mv(a.k_proj.as_ref()?)?, mv(a.v_proj.as_ref()?)?))
-            })?;
+            let kv = self.layer_kv(il, || a.keys_values_on_metal(mv))?;
             out.push(DenseLayerMetal {
                 attn_norm_w: &l.attn_norm,
                 mixer: TokenMixer::Attention(AttnMixer {
@@ -221,9 +232,7 @@ impl Gemma4Engine {
         let mut out = Vec::with_capacity(self.hp.n_layer);
         for (il, l) in self.weights.layers.iter().enumerate() {
             let a = &l.attn;
-            let kv = self.layer_kv(il, || {
-                Some((mm(a.k_proj.as_ref()?)?, mm(a.v_proj.as_ref()?)?))
-            })?;
+            let kv = self.layer_kv(il, || a.keys_values_on_metal(mm))?;
             out.push(PrefillDenseLayerMetal {
                 attn_norm_w: &l.attn_norm,
                 ffn_norm_w: &l.ffn_norm,
