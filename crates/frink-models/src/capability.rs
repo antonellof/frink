@@ -879,7 +879,7 @@ mod tests {
                 resolve_architecture("minimax-m3"),
                 Some(ArchPath::DedicatedOnly { .. })
             ),
-            "minimax-m3 must fail closed, not silent generic GQA"
+            "minimax-m3 runs on its own engine, never on the generic one"
         );
         // `llama4` was a `DedicatedOnly` refusal here and is an audited
         // generic row now (tests/llama4_graphs.rs).

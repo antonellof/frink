@@ -288,6 +288,7 @@ async fn a_gguf_of_latent_attention_is_served_with_the_engines_own_tokens() {
         ("hy_v4", "Hy4"),
         ("hy_v4_flash", "Hy4 Flash"),
         ("hy_v4_flash_engram", "Hy4 Flash"),
+        ("minimax_m3", "MiniMax-M3"),
     ] {
         let load = |path: &str, file: &_, _| model::load_mla_dsa_checkpoint(path, file);
         serves_the_engines_tokens(name, family, load, Model::MlaDsa).await;

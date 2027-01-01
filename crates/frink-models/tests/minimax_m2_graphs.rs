@@ -1,6 +1,6 @@
 //! MiniMax-M2, checked against llama.cpp itself: the row its refusal had
 //! called "UNAUDITED, not unimplemented" for a week, on the fixture that
-//! had evidenced the claim (`tests/minimax_refusal.rs`,
+//! had evidenced the claim (`tests/minimax_m2_file.rs`,
 //! `scripts/make_minimax_fixture.py`).
 //!
 //! `minimax-m2.cpp` is plain GQA (`:26`), ONE RMSNorm over the whole Q
