@@ -1,16 +1,19 @@
 //! Gemma 4 on Metal, held to libllama's own Metal build at the pin over the
 //! same files: `-ngl 99` with its f16 cache and flash attention
-//! (`fixtures/decode_steps/gemma4_{wide,q8}_metal_*.txt`,
+//! (`fixtures/decode_steps/gemma4_{wide,wide_kv_as_v,q8}_metal_*.txt`,
 //! `tools/oracle/goldens.tsv`), with tensor units and without.
 //!
 //! A prompt is one batch a ubatch, and ggml-metal multiplies a batch of more
 //! than 8 rows in the GEMM, which rounds both operands to half. Frink took an
 //! F32 file's prompt a token at a time, and ran the layers that share
 //! another's K/V on every row where llama.cpp runs them on the last (#1192).
-//! Both files have products wide enough for the GEMM and heads ggml-metal has
+//! A file without `attn_v` on its full layers ran on the host (#1198).
+//!
+//! The files have products wide enough for the GEMM and heads ggml-metal has
 //! flash attention for; `gemma4_q8` holds what a quantized release quantizes
-//! in Q8_0 (`scripts/make_gemma4_fixture.py --wide` and `--q8`, which says how
-//! libllama alone chose their seeds).
+//! in Q8_0 (`scripts/make_gemma4_fixture.py` with `--wide`, `--wide
+//! --no-full-attn-v` and `--q8`, which says how libllama alone chose their
+//! seeds).
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]
@@ -52,7 +55,7 @@ struct Case {
     median_row: [f32; 2],
 }
 
-const CASES: [Case; 8] = [
+const CASES: [Case; 12] = [
     // The layers' products round, the attention does not.
     Case {
         file: "gemma4_wide",
@@ -83,6 +86,35 @@ const CASES: [Case; 8] = [
         prompt_row: [6.0e-3, 5.0e-3],
         worst_row: [6.0e-3, 5.8e-3],
         median_row: [1.8e-3, 1.8e-3],
+    },
+    // V is K's product on the full layers.
+    Case {
+        file: "gemma4_wide_kv_as_v",
+        tokens: 12,
+        prompt_row: [2.8e-3, 3.1e-3],
+        worst_row: [2.9e-3, 3.1e-3],
+        median_row: [1.0e-3, 1.0e-3],
+    },
+    Case {
+        file: "gemma4_wide_kv_as_v",
+        tokens: 20,
+        prompt_row: [8.8e-3, 8.1e-3],
+        worst_row: [8.8e-3, 9.8e-3],
+        median_row: [1.9e-3, 1.9e-3],
+    },
+    Case {
+        file: "gemma4_wide_kv_as_v",
+        tokens: 40,
+        prompt_row: [8.9e-3, 1.1e-2],
+        worst_row: [8.9e-3, 1.1e-2],
+        median_row: [2.7e-3, 2.4e-3],
+    },
+    Case {
+        file: "gemma4_wide_kv_as_v",
+        tokens: 600,
+        prompt_row: [5.2e-3, 5.2e-3],
+        worst_row: [5.2e-3, 5.6e-3],
+        median_row: [1.8e-3, 1.7e-3],
     },
     Case {
         file: "gemma4_q8",
@@ -161,7 +193,12 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
 #[test]
 #[ignore = "needs Metal"]
 fn a_prompt_is_one_submission_a_ubatch() {
-    for (file, head) in [("gemma4_wide", 0), ("gemma4_q8", 1), ("gemma4", 0)] {
+    for (file, head) in [
+        ("gemma4_wide", 0),
+        ("gemma4_wide_kv_as_v", 0),
+        ("gemma4_q8", 1),
+        ("gemma4", 0),
+    ] {
         let engine = load(file);
         let prompt = common::engine_golden::aperiodic_prompt_of(600);
         let waits = |rows: usize| {

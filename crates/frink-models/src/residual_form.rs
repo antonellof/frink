@@ -84,8 +84,9 @@ pub enum ResidualForm {
     #[default]
     Sum,
     /// `h = branch / sqrt(i) + x * sqrt((i - 1) / i)`, `i` the add's
-    /// position in the stream (`beam.cpp:109-113,197-198,231`).
-    DepthScaled,
+    /// position in the stream (`beam.cpp:109-113,197-198,231`,
+    /// `quark.cpp:178-179,223,239`).
+    DepthScaled(ScaleSteps),
     /// `h = x * alpha + branch * beta`, `alpha` and `beta` the layer's
     /// learned `{n_embd}` vectors for the add ([`ResidualGates`],
     /// `muse-spark.cpp:54-60,153-155,195-197`).
@@ -94,6 +95,35 @@ pub enum ResidualForm {
     /// the add ([`ResidualGates`] with no branch vectors): `{n_embd}`
     /// (`ergo.cpp:45,55,133,180`) or `{1}` (`limite.cpp:62-63,224,240`).
     StreamScaled(ScaleWidth),
+}
+
+/// The precision a [`ResidualForm::DepthScaled`] graph computes its two
+/// scales in. The answers part in the last bit at 158 of the first 398
+/// scales, the first at the add of position 6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaleSteps {
+    /// `double`, stored to `float` at the end (`beam.cpp:110-111`).
+    Double,
+    /// Every step in `float`: `sqrtf((n - 1.0f) / n)` and
+    /// `1.0f / sqrtf(n)` (`quark.cpp:178-179,223,239`).
+    Single,
+}
+
+impl ScaleSteps {
+    /// `(1 / sqrt(i), sqrt((i - 1) / i))`: the branch's scale and the
+    /// stream's.
+    fn scales(self, i: usize) -> (f32, f32) {
+        match self {
+            ScaleSteps::Double => {
+                let i = i as f64;
+                ((1.0 / i.sqrt()) as f32, ((i - 1.0) / i).sqrt() as f32)
+            }
+            ScaleSteps::Single => {
+                let i = i as f32;
+                (1.0 / i.sqrt(), ((i - 1.0) / i).sqrt())
+            }
+        }
+    }
 }
 
 /// How wide a [`ResidualForm::StreamScaled`] scale is on disk.
@@ -135,7 +165,7 @@ impl ResidualGates {
             ResidualForm::PerChannel => ("muse-spark.cpp:54-60", false),
             ResidualForm::StreamScaled(ScaleWidth::Channel) => ("ergo.cpp:45,55", false),
             ResidualForm::StreamScaled(ScaleWidth::Scalar) => ("limite.cpp:62-63", true),
-            ResidualForm::Sum | ResidualForm::DepthScaled => return Ok(None),
+            ResidualForm::Sum | ResidualForm::DepthScaled(_) => return Ok(None),
         };
         let refuse =
             |why: String| crate::loader::LoadError::UnsupportedFeature(arch.to_string(), why);
@@ -264,19 +294,21 @@ impl ResidualForm {
                     channels: Some((alpha, beta.as_deref())),
                 }
             }
-            ResidualForm::DepthScaled => {
-                debug_assert!(residual_scale.is_none(), "beam has no residual_scale");
-                // `:197`: `i_attn = 2 * (il + 1)`; `:231`: `i_attn + 1`.
+            ResidualForm::DepthScaled(steps) => {
+                debug_assert!(
+                    residual_scale.is_none(),
+                    "no depth-scaled row has residual_scale"
+                );
+                // `beam.cpp:197`: `i_attn = 2 * (il + 1)`; `:231`: `i_attn + 1`.
                 let i = 2 * (layer + 1)
                     + match site {
                         Sublayer::Attention => 0,
                         Sublayer::Ffn => 1,
                     };
-                let i = i as f64;
-                // `:110-111`, in double, then stored to float.
+                let (branch, stream) = steps.scales(i);
                 ResidualAdd {
-                    branch_scale: Some((1.0 / i.sqrt()) as f32),
-                    stream_scale: Some(((i - 1.0) / i).sqrt() as f32),
+                    branch_scale: Some(branch),
+                    stream_scale: Some(stream),
                     channels: None,
                 }
             }
@@ -288,8 +320,8 @@ impl ResidualForm {
     pub fn device_refusal(self) -> Option<&'static str> {
         match self {
             ResidualForm::Sum => None,
-            ResidualForm::DepthScaled => Some(
-                "the depth-scaled residual (beam.cpp:109-113) scales the stream as well as \
+            ResidualForm::DepthScaled(_) => Some(
+                "the depth-scaled residual (beam.cpp:109-113, quark.cpp:223,239) scales the stream as well as \
                  the branch, and every fused device launch adds the branch to an unscaled \
                  stream; the host bodies serve it",
             ),
@@ -312,10 +344,20 @@ mod tests {
     use super::*;
     use crate::scalar_multipliers::residual_add;
 
+    /// `(layer, site, 1 / sqrt(n), sqrt((n - 1) / n))`, the scales as bits.
+    const QUARK_SCALES: [(usize, Sublayer, u32, u32); 6] = [
+        (2, Sublayer::Attention, 0x3ed105eb, 0x3f69b1e9),
+        (2, Sublayer::Ffn, 0x3ec18490, 0x3f6d028c),
+        (4, Sublayer::Attention, 0x3ea1e89b, 0x3f72dce8),
+        (5, Sublayer::Attention, 0x3e93cd3a, 0x3f7519f2),
+        (7, Sublayer::Ffn, 0x3e785b43, 0x3f785b42),
+        (11, Sublayer::Attention, 0x3e5105eb, 0x3f7a9c24),
+    ];
+
     /// The scales are `beam.cpp:110-111`'s, at the first adds.
     #[test]
     fn the_depth_scales_are_beams() {
-        let f = ResidualForm::DepthScaled;
+        let f = ResidualForm::DepthScaled(ScaleSteps::Double);
         let a = f.add(None, 0, Sublayer::Attention, None);
         assert_eq!(a.branch_scale, Some((1.0 / 2f64.sqrt()) as f32));
         assert_eq!(a.stream_scale, Some(0.5f64.sqrt() as f32));
@@ -327,11 +369,34 @@ mod tests {
         assert_eq!(c.stream_scale, Some((8.0f64 / 9.0).sqrt() as f32));
     }
 
+    /// `quark.cpp:178-179,223,239` keeps every step in f32. The values are
+    /// the C expressions' bits, compiled apart from this crate, at the first
+    /// positions where Beam's double steps give another last bit.
+    #[test]
+    fn quarks_scales_are_rounded_at_every_step() {
+        for (layer, site, branch, stream) in QUARK_SCALES {
+            let single = ResidualForm::DepthScaled(ScaleSteps::Single).add(None, layer, site, None);
+            assert_eq!(
+                single.branch_scale.map(f32::to_bits),
+                Some(branch),
+                "{layer}"
+            );
+            assert_eq!(
+                single.stream_scale.map(f32::to_bits),
+                Some(stream),
+                "{layer}"
+            );
+            let double = ResidualForm::DepthScaled(ScaleSteps::Double).add(None, layer, site, None);
+            assert_ne!(single, double, "layer {layer} tells the two apart");
+        }
+    }
+
     /// The add is `branch * hs + stream * rs` element by element, and
     /// the plain form is the old `+=`.
     #[test]
     fn residual_add_mixes_both_sides() {
-        let add = ResidualForm::DepthScaled.add(None, 1, Sublayer::Attention, None);
+        let add =
+            ResidualForm::DepthScaled(ScaleSteps::Double).add(None, 1, Sublayer::Attention, None);
         let (hs, rs) = (add.branch_scale.unwrap(), add.stream_scale.unwrap());
         let mut h = vec![1.0f32, -2.0, 3.0];
         residual_add(&mut h, &[4.0, 5.0, -6.0], add);
@@ -359,7 +424,7 @@ mod tests {
     #[test]
     fn only_the_sum_is_served_on_a_device() {
         assert_eq!(ResidualForm::Sum.device_refusal(), None);
-        assert!(ResidualForm::DepthScaled
+        assert!(ResidualForm::DepthScaled(ScaleSteps::Double)
             .device_refusal()
             .is_some_and(|r| r.contains("beam.cpp:109-113")));
         assert!(ResidualForm::PerChannel

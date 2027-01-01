@@ -75,6 +75,7 @@
 //! | `nanbeige` | `:57` | `rope_freqs` | `get_rope_factors` `:113-124` | applied |
 //! | `phi3` | `:54-55` | LongRoPE pair | `get_rope_factors` `:97-114` | applied |
 //! | `phimoe` | `:43-44` | LongRoPE pair | `phi3`'s graph | applied |
+//! | `quark` | `:80` | `rope_freqs` | global layers only, `:101-106` | applied |
 //! | `step35` | `:72-77,124-129` | by scaling type | full layers only, `:236,445` | applied |
 //! | `pangu-embedded` | `:41-46` | by scaling type | `nullptr` `:91-100` | **unread** |
 //! | `falcon-h1` | `:97` | `rope_freqs` | `nullptr` `:142-145` | **unread** |
@@ -99,6 +100,8 @@
 //! full-attention layers only, so a file with none would create nothing;
 //! no `lfm3` checkpoint has no full-attention layer, and frink applies
 //! the factors on none of its layers then anyway (`lfm3.cpp:113`).
+//! `quark.cpp:78-82` is the same, and `crate::models::quark` refuses a
+//! file that has the tensor and no global layer.
 
 use frink_gguf::TensorSource;
 
@@ -264,6 +267,7 @@ mod tests {
             ("nanbeige", Freqs),
             ("phi3", Pair),
             ("phimoe", Pair),
+            ("quark", Freqs),
             ("step35", Scaling),
         ];
         let unread = [

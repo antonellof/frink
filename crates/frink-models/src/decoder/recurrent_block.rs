@@ -143,7 +143,7 @@ impl Decoder {
     /// state in `slot`, created at this layer's size on the sequence's
     /// first token (zeros, as `build_rs` zeroes a new sequence's). Counts
     /// no positions: the zero-KV arm above does that, and the parallel
-    /// arm ([`Self::add_parallel_ssm`]) leaves it to attention.
+    /// arm ([`Self::parallel_ssm_rows`]) leaves it to attention.
     pub(crate) fn ssm_state_step(
         &self,
         layer_idx: usize,
@@ -160,12 +160,12 @@ impl Decoder {
         block.forward_rows(normed, rows, state, self.config.rms_norm_eps)
     }
 
-    /// `falcon-h1.cpp:156-158`: on an attention layer that ALSO runs the
-    /// Mamba-2 block (`crate::mamba2::parallel_with_attention`), the
-    /// block's output over the same `normed` rows attention reads, or
+    /// `falcon-h1.cpp:156-158`, `quark.cpp:207-208`: on an attention layer
+    /// that ALSO runs a block (`crate::beside_attention`), the block's
+    /// output over the same `normed` rows attention reads, or
     /// `None` for a layer without the block. Run BEFORE the attention
     /// push so the two never disagree about which token the state saw;
-    /// [`Self::add_parallel_ssm`] sums it into the attention branch.
+    /// `Decoder::project_attn_rows` joins it to the attention branch.
     /// ONE pair for the row body and both batched bodies.
     pub(crate) fn parallel_ssm_rows(
         &self,
@@ -179,17 +179,6 @@ impl Decoder {
             return None;
         }
         Some(self.ssm_state_step(layer_idx, layer, normed, rows, slot))
-    }
-
-    /// `falcon-h1.cpp:160`: `attn_out + ssm_out`, before the one residual
-    /// add. A no-op for `None`.
-    pub(crate) fn add_parallel_ssm(projected: &mut [f32], ssm: Option<Vec<f32>>) {
-        if let Some(ssm) = ssm {
-            assert_eq!(ssm.len(), projected.len());
-            for (p, s) in projected.iter_mut().zip(&ssm) {
-                *p += s;
-            }
-        }
     }
 }
 

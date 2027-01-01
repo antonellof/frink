@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/quark_global_sinks_tiny.gguf
+config: REFUSED: architecture 'quark' requires unimplemented feature: `blk.1.attn_sinks.weight` is on a global layer; quark.cpp:70-82 creates sinks on the sliding layers only and libllama refuses the file

@@ -389,3 +389,56 @@ fn published_prefixes_are_reclaimed_under_pressure() {
         tree_holds
     );
 }
+
+/// A page of the shared tree holds K and V rows and no recurrent state, so
+/// a model that has one computes its whole prompt again rather than go on
+/// from rows whose state is gone. LFM2's convolution keeps its inputs as
+/// rows, so its pages are shared.
+///
+/// Sabotage: let `tree_for` answer for every model; each recurrent one
+/// answers the repeat from a fresh state.
+#[test]
+fn a_recurrent_state_is_never_left_behind_by_a_shared_page() {
+    for (name, shares) in [
+        ("falcon_h1", false),
+        ("granitehybrid", false),
+        ("qwen35", false),
+        ("quark", false),
+        ("quark_global_first", false),
+        ("lfm2", true),
+    ] {
+        let decoder = fixture_decoder(name);
+        let config = paged_config_with_radix(&decoder, 4, 64, true);
+        let ids = [11u8, 29, 21, 26, 13, 47, 22, 12, 31, 9, 18, 40, 7, 33];
+        let prompt = String::from_utf8(ids.to_vec()).unwrap();
+        let run = |paged: Option<&PagedKvConfig>| {
+            let mut text = String::new();
+            let (_, _, ids, usage) = generate(
+                &decoder,
+                &ServerTokenizer::Byte,
+                &StopTokens::default(),
+                None,
+                &prompt,
+                &run_to_completion(16),
+                None,
+                paged,
+                None,
+                None,
+                None,
+                |_, s| text.push_str(s),
+            )
+            .expect("generates");
+            (text, ids, usage.cached_tokens.unwrap_or(0))
+        };
+        let (want, want_ids, _) = run(None);
+        for round in 0..3 {
+            let (text, ids, cached) = run(Some(&config));
+            eprintln!(
+                "{name}, request {round}: {cached} cached, same {}",
+                ids == want_ids
+            );
+            assert_eq!((&text, &ids), (&want, &want_ids), "{name}, request {round}");
+            assert_eq!(cached > 0, shares && round > 0, "{name}, request {round}");
+        }
+    }
+}

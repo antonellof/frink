@@ -3,7 +3,7 @@
 //! fit. Both are asked before an image is encoded, and neither holds a
 //! page.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use frink_core::cache::PagedStoreExhausted;
 use frink_models::mmproj::cursor::CacheRows;
@@ -14,7 +14,7 @@ use super::{
     PrefixIntent,
 };
 use crate::policy::anchor::WindowPolicy;
-use crate::policy::radix::rows::Rows;
+use crate::policy::radix::{rows::Rows, SaltedRadix};
 
 /// How many of `rows` a request adopts of the `matched` ones the tree
 /// holds: whole pages, no part of an image, and never the whole prompt.
@@ -26,6 +26,16 @@ pub(super) fn adoptable(rows: &Rows, matched: usize, block_size: usize) -> usize
 }
 
 impl PagedKvConfig {
+    /// The tree `decoder`'s requests share pages through, or `None` when
+    /// they share none: a page group holds K and V rows, and going on from
+    /// them without the recurrent state that belongs to them is another
+    /// answer (`frink_core::recurrent_state`).
+    pub(super) fn tree_for(&self, decoder: &Decoder) -> Option<&Arc<Mutex<SaltedRadix>>> {
+        self.radix
+            .as_ref()
+            .filter(|_| !decoder.config.has_recurrent_layers())
+    }
+
     /// The rows of `key` a request of `intent` would adopt now. A look
     /// only: nothing is locked or kept for it, so by the time it is
     /// admitted there may be fewer ([`DecodeError::PrefixEvicted`]).
@@ -35,7 +45,7 @@ impl PagedKvConfig {
         key: &PromptKey,
         intent: PrefixIntent<'_>,
     ) -> CacheRows {
-        let Some(radix) = self.radix.as_ref().filter(|_| intent.adopt) else {
+        let Some(radix) = self.tree_for(decoder).filter(|_| intent.adopt) else {
             return CacheRows(0);
         };
         let scope = Arc::new(Scope::of(decoder, intent.lora, intent.salt));

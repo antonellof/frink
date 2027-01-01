@@ -104,11 +104,15 @@ pub struct AttnWeights {
     /// uniform) and the layer (the destructure in `metal_attn_view`).
     pub shortconv: Option<crate::shortconv::ShortConv>,
     /// The state-space block (`crate::ssm_block`): `Some` on exactly the
-    /// layers whose shape is `AttnShape::Mamba1` / `Mamba2`, and on
-    /// every GQA layer of a `ModelConfig::parallel_ssm` model
-    /// (`crate::mamba2::parallel_with_attention`); the same rules as
-    /// `shortconv` otherwise.
+    /// layers whose shape is `AttnShape::Mamba1` / `Mamba2`, and on the
+    /// GQA layers that run one beside attention
+    /// (`crate::beside_attention`); the same rules as `shortconv`
+    /// otherwise.
     pub ssm: Option<crate::ssm_block::SsmBlock>,
+    /// `blk.N.local_mix`, `{n_embd}`: how much of each channel is
+    /// attention's where `ssm` runs beside it, the rest being the
+    /// block's (`quark.cpp:77,211`). `None`: the two are summed.
+    pub local_mix: Option<std::sync::Arc<[f32]>>,
     /// `attn_q` is `2 * n_heads * head_dim` wide, each head's `[q, gate]`
     /// interleaved, and `sigmoid(gate)` multiplies the attention output
     /// before `wo` (`crate::attn_gate::q_gate_interleaved`). The
@@ -130,6 +134,11 @@ pub struct AttnWeights {
     /// `crate::value_experts::project_v_rows`; the fused views refuse the
     /// layer.
     pub value_residual: Option<f32>,
+    /// This layer's part in the values mixed from layer 0's
+    /// (`crate::value_anchor`, `quark.cpp:66-67,186-190`). Every host body
+    /// takes V through `crate::value_experts::project_v_rows`; the fused
+    /// views refuse the layer.
+    pub value_anchor: Option<crate::value_anchor::ValueAnchor>,
     /// `attn_ve_gate`, `{n_embd, n_head_kv}`: the layer adds the token's
     /// value-embedding row to V, each KV head's slice scaled by the
     /// sigmoid of its gate logit (`crate::value_embd`,

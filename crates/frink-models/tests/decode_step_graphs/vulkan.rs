@@ -91,6 +91,10 @@ const MIN_SERVED: usize = 49;
 /// - `qwen3vlmoe_q8`: the stack takes no routed experts, so each Q8_0
 ///   matrix is a submission of its own. Within rounding on lavapipe
 ///   (2026-12-30): worst 5.5e-4 against a bound of 5.2e-3.
+/// - `quark_q8`: the stack has neither the value residual nor the
+///   convolution beside attention, so it declines both layers, and each
+///   Q8_0 matrix is a submission of its own. Within rounding on lavapipe
+///   (2027-01-01): worst 1.4e-3 against a bound of 1.9e-2.
 pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "gemma_kv_q8",
     "grovemoe_q8",
@@ -102,6 +106,7 @@ pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "llama_q5k",
     "llama_q6k",
     "plamo2_q8_out",
+    "quark_q8",
     "qwen3_kv_q8",
     "qwen3vlmoe_q8",
 ];

@@ -27,7 +27,8 @@
 
 use frink_gguf::TensorSource;
 
-use super::facts::{zero_expert_refusal, ArchFacts, HparamRules, MoeFacts};
+use super::facts::{ArchFacts, HparamRules, MoeFacts};
+use super::load_throws::zero_expert_refusal;
 use super::ModelDef;
 use crate::arch::ArchProfile;
 

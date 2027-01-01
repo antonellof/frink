@@ -470,15 +470,9 @@ fn a_recurrent_target_speculates_and_answers_as_plain_decoding() {
         ("mamba2", [32usize, 7, 18, 9, 40, 22, 31, 16]),
         ("qwen35", [11, 29, 21, 26, 13, 47, 22, 12]),
         ("jamba", [44, 18, 20, 42, 35, 41, 17, 19]),
+        ("quark", [47, 23, 34, 33, 10, 4, 22, 27]),
     ] {
-        let path = format!(
-            "{}/../frink-models/tests/fixtures/{name}_tiny.gguf",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
-        let mut cfg = frink_models::ModelConfig::from_gguf(&file).expect("fixture config");
-        cfg.kv_types = frink_core::kv_store::KvDtype::F32.into();
-        let decoder = Decoder::from_gguf(&path, cfg).expect("fixture loads");
+        let decoder = fixture_decoder(name);
         assert!(decoder.config.has_recurrent_layers(), "{name}");
 
         // Byte ids are token ids, all inside the fixture's 48.

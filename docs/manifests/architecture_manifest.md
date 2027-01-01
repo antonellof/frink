@@ -144,7 +144,7 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `yi` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `glm-dsa` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `glm-loop` | TextGeneration | Dedicated | KvGqa | dedicated |
-| `quark` | TextGeneration | Dedicated | KvGqa | dedicated |
+| `quark` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `deepseek4` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `deepseek41` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `kimi-linear` | TextGeneration | Dedicated | KvGqa | dedicated |

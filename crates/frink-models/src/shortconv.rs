@@ -86,6 +86,7 @@
 //! an attention layer's is ([`conv_output_post_normed`]); `lfm2.cpp`
 //! creates no such tensor.
 
+use frink_core::recurrent_state::RecurrentState;
 use frink_core::weight_matrix::WeightMatrix;
 use frink_gguf::TensorSource;
 
@@ -278,6 +279,30 @@ impl ShortConv {
         } else {
             self.out_proj.apply_batch(&y, rows)
         }
+    }
+
+    /// A fresh sequence's state for [`Self::forward_state_rows`]: the
+    /// `l_cache - 1` inputs before the first, zeros.
+    pub fn zero_state(&self) -> RecurrentState {
+        RecurrentState::zeros((self.l_cache - 1) * self.hidden_dim(), 0)
+    }
+
+    /// [`Self::forward_rows`] over a history of its own, the last
+    /// `l_cache - 1` inputs oldest first (`RecurrentState::conv`), as
+    /// llama.cpp keeps it beside an attention layer's rows
+    /// (`lfm-base.cpp`, `quark.cpp:208`).
+    pub fn forward_state_rows(
+        &self,
+        normed: &[f32],
+        rows: usize,
+        state: &mut RecurrentState,
+    ) -> Vec<f32> {
+        let n = self.hidden_dim();
+        self.forward_rows(normed, rows, |bx| {
+            let window = [&state.conv[..], bx].concat();
+            state.conv.copy_from_slice(&window[n..]);
+            window
+        })
     }
 }
 

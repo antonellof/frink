@@ -93,6 +93,7 @@ supported stops at load with the reason.
 | openPangu-Embedded | `pangu-embedded` |
 | Orion | `orion` |
 | PLM | `plm` |
+| Quark | `quark` |
 | Refact | `refact` |
 | Ricursive | `ricursive` |
 | SmallThinker | `smallthinker` |

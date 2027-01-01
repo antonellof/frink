@@ -403,9 +403,9 @@ drafts are held to libllama's (`tests/gemma4_assistant_graphs.rs`).
 `--spec-draft-n-max` and `--spec-draft-p-min` apply. It changes no answer and
 saves no time yet: the engine has no batched forward on the CPU, so a block is
 verified one token at a time. Refused by name: a target on Metal, whatever its
-matrices are stored as, since its K/V and hidden rows stay on the device
-(`-ngl 0` runs it on the CPU); an assistant made for another target; and the
-server.
+matrices are stored as and with or without `attn_v`, since its K/V and hidden
+rows stay on the device (`-ngl 0` runs it on the CPU); an assistant made for
+another target; and the server.
 
 **Drafting with EAGLE-3.** `--spec-type draft-eagle3 -md FILE` drafts with a
 one-layer model trained for one target. It reads the input of three of the

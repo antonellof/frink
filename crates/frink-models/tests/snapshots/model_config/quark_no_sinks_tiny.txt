@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/quark_no_sinks_tiny.gguf
+config: REFUSED: architecture 'quark' requires unimplemented feature: `blk.0.attn_sinks.weight` is absent on a sliding layer; quark.cpp:71 creates it REQUIRED

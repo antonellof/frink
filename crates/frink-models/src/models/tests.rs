@@ -160,6 +160,7 @@ fn the_registry_pattern_readers_are_pinned() {
         "ricursive",    // ricursive.cpp:24-33, the array then load_swa_pattern(ml, 5)
         "ergo",         // ergo.cpp:22
         "limite",       // limite.cpp:15
+        "quark",        // quark.cpp:11
     ];
     for name in registry_names() {
         let want = if callers.contains(&name) {
@@ -719,7 +720,13 @@ fn the_step_9i_rows_are_pinned() {
             _ => None,
         };
         assert_eq!(facts.topology.pure_recurrent_block, want, "{name}");
-        assert_eq!(facts.topology.parallel_ssm, name == "falcon-h1", "{name}");
+        use crate::beside_attention::BesideAttention as Beside;
+        let beside = match name {
+            "falcon-h1" => Beside::Mamba2,
+            "quark" => Beside::ShortConvOnSliding,
+            _ => Beside::None,
+        };
+        assert_eq!(facts.topology.beside_attention, beside, "{name}");
         assert_eq!(
             facts.topology.rope_gated_on_finetuned,
             [
