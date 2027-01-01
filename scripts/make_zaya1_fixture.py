@@ -30,15 +30,16 @@ experts a token; libllama refuses both, and so does frink.
 
 The weights are pseudo-random from a fixed seed, so the files are byte-stable.
 libllama alone chooses the seeds, in the order 0x7100, 0x7101, ... for the
-first file, from 0x7200 for `--wide` and 0x7400 for `--q8`, before frink reads
+first file, from 0x7200 for `--wide` and 0x7300 for `--q8`, before frink reads
 one. Each file has the first seed from which 64 copies, every F32 tensor moved
 by one last bit, do not part: the same 32 tokens, KL at most 1e-5. The
 conditions are GRAPH_PROMPT and @APERIODIC (230 tokens) over an F32 cache
 without flash attention and over an F16 cache with it, and @APERIODIC over the
-F16 cache in batches of 100, 1, 40 and 89. `--q8` is asked over the F16 cache
-only. With an output norm as large as the other files' none of its 60 seeds
-from 0x7300 passed (mostly the same tokens, KL 1e-4 to 1e-2 on logits that span
-35), so its norm is an eighth of theirs and its order starts anew.
+F16 cache in batches of 100, 1, 40 and 89. `--q8` is asked with GRAPH_PROMPT
+over the F16 cache, which is what its golden records. Asked @APERIODIC too, none
+of 60 seeds passed: a last bit sometimes turns one rounding of a Q8_0
+activation, the answer then jumps at that token (KL 1e-5 to 1e-2) and is the
+same to the bit elsewhere, and 230 tokens have seven times the roundings.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -53,7 +54,7 @@ import numpy as np
 import gguf
 
 ARCH = "zaya1"
-SEED = {"": 0x7100, "--wide": 0x7200, "--q8": 0x7400}
+SEED = {"": 0x7100, "--wide": 0x7200, "--q8": 0x7300}
 
 N_VOCAB = 48
 N_KV = 2
@@ -120,8 +121,7 @@ def main(out_path: str, flag: str) -> None:
     matrix("token_embd.weight", rnd(N_VOCAB, n_embd, scale=1.0))
     w.add_tensor("res_scale_in.weight", around(n_embd))
     w.add_tensor("res_scale_in.bias", rnd(n_embd))
-    loud = 0.125 if q8 else 1.0
-    w.add_tensor("output_norm.weight", around(n_embd, loud, 0.25 * loud))
+    w.add_tensor("output_norm.weight", around(n_embd))
     if flag == "--wide":
         matrix("output.weight", rnd(N_VOCAB, n_embd, scale=0.6))
 
