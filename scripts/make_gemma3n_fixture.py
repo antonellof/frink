@@ -27,10 +27,23 @@ the converter writes them; the two coefficient matrices of a layer stay F32.
 `laurel` or `per_layer_model_proj` in its name keeps its type.
 
 The weights are pseudo-random from a fixed seed, so the files are byte-stable.
-Seeds are tried in the order 0x3E00, 0x3E01, ... for each file, by libllama
-alone; the first is taken from which 64 copies with every F32 tensor moved by
-one last bit do not part. A prompt for the Q8_0 file is the first that passes
-of `prompts()`, in order. GRAPH_PROMPT stays the prompt of the F16 file.
+libllama alone chooses the seeds, in the order 0x3F00, 0x3F01, ... for each
+file, before frink reads one:
+
+  * the F16 file has the first seed from which 64 copies, every F32 tensor
+    moved by one last bit, do not part (the same 32 tokens, KL at most 1e-5)
+    for GRAPH_PROMPT and @APERIODIC, each over an F32 cache and over an F16
+    one with flash attention;
+  * the Q8_0 file has the first seed with four prompts of `prompts()` that
+    pass #1212's sieve: 64 copies moved by up to two last bits, and a build
+    with ggml's generic kernels. The first four, in order, go to CI's oracle,
+    and the golden is the first on which x86 and arm64 agree to 1e-5.
+
+An earlier order, 0x3E00 to 0x3E3F, gave no F16 file: one last bit moved the
+logits of each seed by 2e-2 or more. The weights were the cause. Mixes of
+0.25 and branch norms around 1 let the four streams feed each other and grow
+a rounding over the 22 layers. They are 0.05 and 0.3 since, found on the seeds
+0x100 to 0x105, which are not candidates.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -44,7 +57,7 @@ import numpy as np
 import gguf
 
 ARCH = "gemma3n"
-SEED = {"": 0x3E00, "--q8": 0x3E00}
+SEED = {"": 0x3F00, "--q8": 0x3F00}
 
 N_EMBD = 32
 N_HEAD = 2
@@ -64,13 +77,18 @@ N_ALTUP = 4
 N_EMBD_ALTUP = 256
 LAUREL_RANK = 64
 
+# How far a layer's answer reaches the streams: the centre of the norms that
+# close its branches, and the size of the mixes. Small, or a rounding grows.
+BRANCH = 0.3
+MIX = 0.05
+
 # Full layers at 3, 7, 11, 15, 19 and 21.
 IS_SWA = [il % 4 != 3 and il != 21 for il in range(22)]
 
 
 def prompts() -> list[list[int]]:
     """The Q8_0 file's candidate prompts, in the order they are tried."""
-    return np.random.default_rng(0x3E).integers(3, N_VOCAB, (32, 6)).tolist()
+    return np.random.default_rng(0x3F).integers(3, N_VOCAB, (32, 6)).tolist()
 
 
 def main(out_path: str, flag: str = "") -> None:
@@ -149,23 +167,23 @@ def main(out_path: str, flag: str = "") -> None:
         # key would hide which keys the window let in.
         w.add_tensor(p + "attn_q_norm.weight", norm(HEAD_DIM, 0.3))
         w.add_tensor(p + "attn_k_norm.weight", norm(HEAD_DIM, 0.6))
-        w.add_tensor(p + "post_attention_norm.weight", norm(N_EMBD))
+        w.add_tensor(p + "post_attention_norm.weight", norm(N_EMBD, BRANCH))
         w.add_tensor(p + "ffn_norm.weight", norm(N_EMBD))
         matrix(p + "ffn_gate.weight", rnd(N_FF, N_EMBD))
         matrix(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
         matrix(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
-        w.add_tensor(p + "post_ffw_norm.weight", norm(N_EMBD))
+        w.add_tensor(p + "post_ffw_norm.weight", norm(N_EMBD, BRANCH))
         matrix(p + "inp_gate.weight", rnd(N_EMBD_ALTUP, N_EMBD))
         matrix(p + "proj.weight", rnd(N_EMBD, N_EMBD_ALTUP))
-        w.add_tensor(p + "post_norm.weight", norm(N_EMBD))
-        w.add_tensor(p + "altup_correct_coef.weight", rnd(N_ALTUP, N_ALTUP))
+        w.add_tensor(p + "post_norm.weight", norm(N_EMBD, BRANCH))
+        w.add_tensor(p + "altup_correct_coef.weight", rnd(N_ALTUP, N_ALTUP, scale=MIX))
         w.add_tensor(p + "altup_correct_scale.weight", norm(N_EMBD))
-        w.add_tensor(p + "altup_predict_coef.weight", rnd(N_ALTUP * N_ALTUP, N_ALTUP))
+        w.add_tensor(p + "altup_predict_coef.weight", rnd(N_ALTUP * N_ALTUP, N_ALTUP, scale=MIX))
         half(p + "altup_router.weight", rnd(N_ALTUP, N_EMBD, scale=4.0))
         w.add_tensor(p + "altup_router_norm.weight", norm(N_EMBD))
         half(p + "laurel_l.weight", rnd(LAUREL_RANK, N_EMBD))
         half(p + "laurel_r.weight", rnd(N_EMBD, LAUREL_RANK))
-        w.add_tensor(p + "laurel_post_norm.weight", norm(N_EMBD))
+        w.add_tensor(p + "laurel_post_norm.weight", norm(N_EMBD, BRANCH))
 
     w.add_tensor("output_norm.weight", norm(N_EMBD))
 
