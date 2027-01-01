@@ -171,7 +171,10 @@ impl Decoder {
         if self.config.layer_shape(l).ffn_dim == 0 {
             return Some(None);
         }
-        if !Self::layer_supports_metal_dense_ffn(layer) {
+        if !Self::layer_supports_metal_dense_ffn(layer)
+            // The stack applies it; only Quark's was held to libllama's Metal.
+            || (layer.attn.post_ffn_norm.is_some() && !self.runs_whole())
+        {
             return None;
         }
         let ExpertBacking::Resident(experts) = &layer.moe.experts else {
@@ -342,6 +345,10 @@ impl Decoder {
                 }
                 _ => return None,
             }
+        }
+        // As the norm after the FFN: layers with K/V head counts of their own.
+        if !self.runs_whole() && n_kv_heads.windows(2).any(|w| w[0] != w[1]) {
+            return None;
         }
         // Every layer plain attention is the plain dense stack's model.
         if kinds.iter().all(|k| matches!(k, LayerKind::Attn(_))) {

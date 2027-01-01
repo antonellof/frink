@@ -84,3 +84,41 @@ impl Decoder {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layer_shapes::{AttnShape, LayerShapes};
+
+    fn load(name: &str) -> Decoder {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+        let path = format!("{dir}/{name}_tiny.gguf");
+        let file = frink_gguf::GgufFile::open(&path).expect("opens");
+        let config = crate::ModelConfig::from_gguf(&file).expect("a config");
+        Decoder::from_gguf(&path, config).expect("loads")
+    }
+
+    /// The decode stack takes Quark's norms after the FFN and its K/V head
+    /// counts, and no other model's: none has an answer of libllama's Metal.
+    #[test]
+    fn what_only_quark_was_checked_with_keeps_another_model_on_the_host() {
+        let quark = load("quark");
+        assert!(quark.runs_whole() && quark.metal_hybrid_serves());
+
+        let mut normed = load("falcon_h1");
+        assert!(!normed.runs_whole() && normed.metal_hybrid_serves());
+        let attn = &mut normed.layers[0].attn;
+        attn.post_ffn_norm = Some(vec![1.0; quark.config.hidden_dim].into());
+        assert!(!normed.metal_hybrid_serves());
+
+        let mut uneven = load("falcon_h1");
+        let shapes = 0..uneven.layers.len();
+        let mut shapes: Vec<_> = shapes.map(|l| uneven.config.layer_shape(l)).collect();
+        let AttnShape::Gqa { n_kv_heads, .. } = &mut shapes[0].attention else {
+            panic!("a layer of Falcon-H1 attends");
+        };
+        assert_eq!(std::mem::replace(n_kv_heads, 1), 2);
+        uneven.config.layer_shapes = LayerShapes::PerLayer(shapes);
+        assert!(!uneven.metal_hybrid_serves());
+    }
+}

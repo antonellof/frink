@@ -250,9 +250,10 @@ impl Decoder {
     /// launch shares ([`Self::fused_attn_layer_ok`], under caps that
     /// admit the interleaved Q gate), the tail's
     /// ([`Self::fused_attention_tail_eligible`], or for the prefill run
-    /// [`Self::prefill_run_tail_eligible`], which applies Granite's
-    /// residual multiplier and runs Falcon-H1's parallel block) and the
-    /// device attention's ([`Self::device_attention_shape_ok`]). The
+    /// [`Self::prefill_run_tail_eligible`], which applies the residual
+    /// adds' factors and runs the block beside attention) and the
+    /// device attention's ([`Self::device_attention_shape_ok`]; its
+    /// window and sinks only for [`Self::runs_whole`]). The
     /// host KV must be f16 with no row evicted, so the mirror the run
     /// appends to and the host rows written back from it are the same
     /// rows.

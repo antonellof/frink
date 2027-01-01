@@ -28,8 +28,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   the blocks of the history that it chooses. Held to libllama on synthetic files; no real checkpoint has been
   run. Without flash attention it reads everything, as in llama.cpp, and says so. Images and a
   file that keeps fewer blocks than it has local ones are refused by name (#1212).
-- Quark (`quark`) runs, text only, on the CPU; with `-ngl` it stays on the host bodies. Held to
-  libllama on synthetic files; no real checkpoint has been run. It gets no prefix-cache reuse,
+- Quark (`quark`) runs, text only, on the CPU and whole on Metal, a prompt batch or a token in
+  one command buffer; several sequences in one batch run on the host. Held to libllama on
+  synthetic files; no real checkpoint has been run. It gets no prefix-cache reuse,
   no shared pages and no slots, as every model with a recurrent state (#1212).
 
 ### Removed
