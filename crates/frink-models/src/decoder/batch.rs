@@ -403,16 +403,17 @@ impl Decoder {
                             if metal_kvs[l].seq_len == cache.positions() && rows.continues(cache) {
                                 layer.moe.record_activations(&[0]);
                                 let fused = layer.moe.with_expert(0, |ex| {
+                                    use crate::metal_launch::gemm;
                                     let (q, k, v, o) = (
-                                        layer.attn.q_proj.mul_mm_sg_launch()?,
-                                        layer.attn.k_proj.mul_mm_sg_launch()?,
-                                        layer.attn.v_proj.mul_mm_sg_launch()?,
-                                        layer.attn.o_proj.mul_mm_sg_launch()?,
+                                        gemm(&layer.attn.q_proj)?,
+                                        gemm(&layer.attn.k_proj)?,
+                                        gemm(&layer.attn.v_proj)?,
+                                        gemm(&layer.attn.o_proj)?,
                                     );
                                     let ffn = frink_metal::attn::PrefillFfnMetal::Dense {
-                                        gate: ex.gate.mul_mm_sg_launch()?,
-                                        up: ex.up.mul_mm_sg_launch()?,
-                                        down: ex.down.mul_mm_sg_launch()?,
+                                        gate: gemm(&ex.gate)?,
+                                        up: gemm(&ex.up)?,
+                                        down: gemm(&ex.down)?,
                                     };
                                     let gelu = self
                                         .config

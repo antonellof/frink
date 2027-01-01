@@ -10,6 +10,8 @@ use frink_metal::routed_log::RoutedLog;
 use frink_moe::GluAct;
 
 use crate::config::ModelConfig;
+#[cfg(feature = "metal")]
+use crate::metal_launch::gemm;
 
 use super::embd_rows::BatchRows;
 use super::metal_moe_slab::{LayerPins, StackSlab};
@@ -84,7 +86,7 @@ impl Decoder {
         }
         // Only a router whose rows are f32: no file with another was checked.
         layer.moe.router.f32_rows()?;
-        let router = crate::metal_launch::gemm(&layer.moe.router)?;
+        let router = gemm(&layer.moe.router)?;
         let (packed, experts_at) = match (&layer.moe.experts, slab) {
             (ExpertBacking::Resident(_), _) => (Self::moe_packed_q4(&layer.moe)?, ExpertsAt::Index),
             (ExpertBacking::Stored { .. }, Some(slab)) => {
@@ -141,9 +143,9 @@ impl Decoder {
         };
         let ex = experts.first()?;
         Some(frink_metal::attn::PrefillFfnMetal::Dense {
-            gate: ex.gate.mul_mm_sg_launch()?,
-            up: ex.up.mul_mm_sg_launch()?,
-            down: ex.down.mul_mm_sg_launch()?,
+            gate: gemm(&ex.gate)?,
+            up: gemm(&ex.up)?,
+            down: gemm(&ex.down)?,
         })
     }
 
@@ -152,10 +154,10 @@ impl Decoder {
     #[cfg(feature = "metal")]
     fn stack_layer_launches(&self, li: usize) -> bool {
         let layer = &self.layers[li];
-        layer.attn.q_proj.mul_mm_sg_launch().is_some()
-            && layer.attn.k_proj.mul_mm_sg_launch().is_some()
-            && layer.attn.v_proj.mul_mm_sg_launch().is_some()
-            && layer.attn.o_proj.mul_mm_sg_launch().is_some()
+        gemm(&layer.attn.q_proj).is_some()
+            && gemm(&layer.attn.k_proj).is_some()
+            && gemm(&layer.attn.v_proj).is_some()
+            && gemm(&layer.attn.o_proj).is_some()
             && match &layer.moe.experts {
                 ExpertBacking::Stored { .. } if !Self::is_dense_layer(layer) => {
                     self.stack_can_stream(li, layer)
@@ -385,10 +387,10 @@ impl Decoder {
                 }
             }
             let (q, k, v, o) = (
-                layer.attn.q_proj.mul_mm_sg_launch()?,
-                layer.attn.k_proj.mul_mm_sg_launch()?,
-                layer.attn.v_proj.mul_mm_sg_launch()?,
-                layer.attn.o_proj.mul_mm_sg_launch()?,
+                gemm(&layer.attn.q_proj)?,
+                gemm(&layer.attn.k_proj)?,
+                gemm(&layer.attn.v_proj)?,
+                gemm(&layer.attn.o_proj)?,
             );
             prefill_layers.push(frink_metal::attn::PrefillDenseLayerMetal {
                 // `?`, not a `&`: the kernel applies the RMSNorm itself
