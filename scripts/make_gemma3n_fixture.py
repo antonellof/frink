@@ -63,8 +63,9 @@ and for each the prompts of `aperiodic_prompt` in `tools/oracle/goldens.py`
 from seeds 1 to 4, 230 tokens long. For each file the first pair is taken on
 which 64 copies, every F32 tensor moved by one last bit, keep all 32 tokens
 with KL at most 1e-4, on tensor units and without them, for the prompt's first
-12, 20 and 40 tokens, for the 40 in batches of 20 and for all 230. The limits
-are twice what those copies move, and are set before frink runs there.
+12, 20 and 40 tokens, for the 40 in batches of 20 and for all 230. The 230 in
+sevens, whose products round nothing to half, were measured the same way
+afterwards, on the pair taken. The limits are twice what those copies move, and are set before frink runs there.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\

@@ -152,7 +152,9 @@ fn a_batch_is_one_submission() {
                 let before = metal_waits_on_this_thread();
                 assert!(!engine.prefill(&prompt[..rows], 0, &mut state).is_empty());
                 let prefill = metal_waits_on_this_thread();
-                assert!(!engine.forward_token(prompt[rows], rows, &mut state).is_empty());
+                assert!(!engine
+                    .forward_token(prompt[rows], rows, &mut state)
+                    .is_empty());
                 [prefill - before, metal_waits_on_this_thread() - prefill]
             })
         };
