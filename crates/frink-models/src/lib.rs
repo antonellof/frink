@@ -50,6 +50,7 @@ pub mod expert_fit;
 pub mod expert_norms;
 pub mod expert_profile;
 pub mod expert_widths;
+pub mod fixed_rope;
 pub mod gdn;
 pub mod gdn_fused;
 pub mod gdn_l2_eps;

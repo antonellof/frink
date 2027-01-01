@@ -32,6 +32,26 @@ pub fn zero_expert_refusal(file: &dyn TensorSource, arch: &str, line: &str) -> O
     })
 }
 
+/// A graph that views K and V with Q's head count over tensors or a cache
+/// sized otherwise (`line`): a file with another K/V head count is one no
+/// converter writes, and libllama aborts on it or reads other rows.
+pub fn one_kv_head_a_head(file: &dyn TensorSource, arch: &str, line: &str) -> Option<String> {
+    let of = |suffix: &str| file.metadata(&format!("{arch}.attention.{suffix}"));
+    let counts = |v: &GgufValue| match v {
+        GgufValue::Array(items) => items.iter().map(GgufValue::as_u64).collect(),
+        one => vec![one.as_u64()],
+    };
+    let (kv, q) = (counts(of("head_count_kv")?), counts(of("head_count")?));
+    let same = |a: usize| kv[a.min(kv.len() - 1)] == q[a.min(q.len() - 1)];
+    let all = !kv.is_empty() && !q.is_empty() && (0..kv.len().max(q.len())).all(same);
+    (!all).then(|| {
+        format!(
+            "`{arch}.attention.head_count_kv` is not the head count: the graph reads one K and \
+             V head for each Q head ({line})"
+        )
+    })
+}
+
 /// The two softcap files a graph that reads only the FINAL softcap
 /// answers differently from the generic loader, for
 /// `HparamRules::load_checks`: an attention softcap, which the loader

@@ -258,7 +258,17 @@ impl ModelConfig {
                     .and_then(|t| t.shape.last().copied())
                     .unwrap_or(0) as usize
             });
-        let rope_theta = metadata_f32_any(file, &[key("rope.freq_base")]).unwrap_or_else(|| {
+        // A graph whose rotation neither the file nor a flag decides
+        // (`crate::fixed_rope`).
+        let fixed_rope = facts.scaling.fixed_rope;
+        if let Some(why) = fixed_rope.and_then(|r| r.refusal(file, &arch, rope_overrides)) {
+            return Err(LoadError::UnsupportedFeature(arch.clone(), why));
+        }
+        let file_base = match fixed_rope {
+            Some(_) => Some(crate::fixed_rope::BASE),
+            None => metadata_f32_any(file, &[key("rope.freq_base")]),
+        };
+        let rope_theta = file_base.unwrap_or_else(|| {
             best_effort_fields.push("rope_theta (no rope.freq_base key; defaulted to 10000.0)");
             10000.0
         });
@@ -1096,7 +1106,7 @@ impl ModelConfig {
         // (`llama-model.cpp:1200-1202`).
         let rope_dim_seeded = metadata_u64_any(file, &[key("rope.dimension_count")])
             .map(|d| d as usize)
-            .filter(|d| *d > 0)
+            .filter(|d| *d > 0 && fixed_rope.is_none())
             .unwrap_or(head_dim);
 
         // The sliding layers' OWN rotary and head widths

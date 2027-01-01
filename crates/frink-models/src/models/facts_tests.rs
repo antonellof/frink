@@ -318,6 +318,8 @@ fn the_facts_agree_with_every_public_lookup() {
                     128,
                     Some(50.0),
                 ) != 10_000.0,
+                // No legacy table: only a definition states it.
+                fixed_rope: def.and_then(|f| f.scaling.fixed_rope),
                 // The definition's statement, else the legacy row.
                 rope_factors: def.map_or(crate::rope_factors::rope_factors_from_table(name), |f| {
                     f.scaling.rope_factors

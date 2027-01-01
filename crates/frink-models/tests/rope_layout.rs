@@ -209,6 +209,24 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("zonos3", RopeLayout::Norm),
 ];
 
+/// Where the table above does not have the last word: a model whose own
+/// `get_rope_params` sets another `res.type` than `llama_model_rope_type`
+/// answers for its name, with the line that sets it. `glm-dsa.cpp:295` sets
+/// the NORM the table has already, and `hy-v4.cpp:205` and
+/// `mistral-large4.cpp:181` hand on `hparams.rope_type`, so none is here.
+const SET_BY_THE_GRAPH: &[(&str, RopeLayout, &str)] =
+    &[("deepseek2-ocr", RopeLayout::Neox, "deepseek2ocr.cpp:82")];
+
+/// An entry that repeats the table, or names nothing in it, overrides nothing.
+#[test]
+fn every_graph_that_sets_its_own_rope_type_parts_from_the_table() {
+    for (name, layout, line) in SET_BY_THE_GRAPH {
+        let general = LLAMA_ROPE_TYPES.iter().find(|(n, _)| n == name);
+        let general = general.unwrap_or_else(|| panic!("{name} ({line}) has no general answer"));
+        assert_ne!(general.1, *layout, "{name} ({line})");
+    }
+}
+
 /// `llama_model_rope_type`'s `LLAMA_ROPE_TYPE_NONE` group, transcribed
 /// from the same switch. For every one of these the correct rotation is
 /// *none*: the position information lives in ALiBi biases, in a learned
@@ -259,8 +277,9 @@ const LLAMA_NO_ROPE: &[&str] = &[
 /// asserting something about code that does not run.
 #[test]
 fn rope_layout_matches_llama_cpp() {
-    let expected: std::collections::HashMap<&str, RopeLayout> =
+    let mut expected: std::collections::HashMap<&str, RopeLayout> =
         LLAMA_ROPE_TYPES.iter().copied().collect();
+    expected.extend(SET_BY_THE_GRAPH.iter().map(|&(name, rope, _)| (name, rope)));
 
     let mut checked = 0usize;
     let mut wrong = Vec::new();
@@ -358,6 +377,9 @@ fn a_frink_only_name_on_the_generic_path_is_declared() {
     //    `tests/qwen2vl_graphs.rs`, `tests/qwen3vl_graphs.rs` and
     //    `tests/qwen3vlmoe_graphs.rs` pin it against libllama with and
     //    without such a band.
+    //  * `paddleocr` -- `MROPE` too, over `ernie4_5`'s layers and the same
+    //    text positions; `tests/ocr_text_graphs.rs` pins it with and
+    //    without a band on the fourth stream.
     const DECLARED: &[&str] = &[
         "phi4",
         "granite-moe",
@@ -369,6 +391,7 @@ fn a_frink_only_name_on_the_generic_path_is_declared() {
         "qwen2vl",
         "qwen3vl",
         "qwen3vlmoe",
+        "paddleocr",
     ];
     let mut undeclared = Vec::new();
     for p in architecture_catalog() {

@@ -296,6 +296,10 @@ pub struct ScalingFacts {
     /// `{arch}.rope.scaling.alpha` (`hunyuan-vl.cpp:8-12`, inherited by
     /// `hunyuan-dense`).
     pub rope_ntk_alpha: bool,
+    /// `fixed_rope`: the graph replaces the model's rotation with a plain
+    /// one at 10000, over the whole head (`cogvlm`, `deepseek2-ocr`).
+    /// `None`: the file and the flags decide.
+    pub fixed_rope: Option<crate::fixed_rope::FixedRope>,
     /// `rope_factors`: whether the graph creates `rope_freqs.weight` and
     /// the LongRoPE pair, and whether `ggml_rope_ext` receives them.
     pub rope_factors: crate::rope_factors::RopeFactors,
@@ -588,6 +592,7 @@ impl ArchFacts {
             attn_temperature_keyed: None,
             reads_attn_value_scale: false,
             rope_ntk_alpha: false,
+            fixed_rope: None,
             rope_factors: crate::rope_factors::RopeFactors::NotCreated,
         },
         topology: TopologyFacts {
@@ -773,6 +778,8 @@ impl ArchFacts {
                 // No table: `mimo2` was the only row.
                 reads_attn_value_scale: false,
                 rope_ntk_alpha: crate::rope_ntk_alpha::rescales_rope_base_from_table(arch),
+                // No table: only a definition states it.
+                fixed_rope: None,
                 rope_factors: crate::rope_factors::rope_factors_from_table(arch),
             },
             topology: TopologyFacts {

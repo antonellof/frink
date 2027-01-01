@@ -204,6 +204,15 @@ pub const MROPE_READERS: &[MropeReader] = &[
         embedding_rows: EmbeddingRowsRule::Plain,
         lines: "src/models/qwen2vl.cpp:5,75-76; llama-model.cpp:4070-4072",
     },
+    // The loader's read is optional and the rope type is MROPE all the
+    // same, so a file without the key aborts in ggml.
+    MropeReader {
+        arch: "paddleocr",
+        on_text: MropeOnText::Neox(MultiRope::Mrope),
+        sections: SectionsRead::Required,
+        embedding_rows: EmbeddingRowsRule::Refused,
+        lines: "src/models/ernie4-5.cpp:5; llama-model.cpp:3648-3650; ggml-cpu/ops.cpp:6572",
+    },
     MropeReader {
         arch: "qwen3vl",
         on_text: MropeOnText::Neox(MultiRope::Imrope),
