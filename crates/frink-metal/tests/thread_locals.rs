@@ -22,6 +22,7 @@ const VERDICTS: &[(&str, &str)] = &[
         "a caller's setting, which `frink_core::par::carry` adopts",
     ),
     ("THREAD_WAITS", "a count that tests read"),
+    ("FAIL_NEXT", "a switch of the crate's own tests"),
     ("TL", "resident_cache's own tests"),
 ];
 

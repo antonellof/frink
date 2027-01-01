@@ -106,6 +106,16 @@ pub(crate) fn wait_counted(cmd: &ProtocolObject<dyn MTLCommandBuffer>) {
     cmd.waitUntilCompleted();
 }
 
+/// [`wait_counted`] for a buffer that may have ended already: one committed
+/// before another of its queue that was waited for. Such a one costs no wait
+/// and counts none.
+pub(crate) fn wait_if_running(cmd: &ProtocolObject<dyn MTLCommandBuffer>) {
+    use objc2_metal::MTLCommandBufferStatus as Status;
+    if !matches!(cmd.status(), Status::Completed | Status::Error) {
+        wait_counted(cmd);
+    }
+}
+
 /// Encode one compute dispatch, counting it.
 ///
 /// The counting is the point: see the module docs. Every call site in

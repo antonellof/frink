@@ -28,6 +28,20 @@ pub enum GluMetal {
     /// gpt-oss's: the gate bounded above, `gate sigmoid(alpha gate)` times one
     /// more than `up` bounded on both sides (`ggml_swiglu_oai`).
     SwigluOai { alpha: f32, limit: f32 },
+    /// `gelu(gate) * up`, the tanh approximation (`crate::elem`).
+    Geglu,
+    /// `relu(gate)^2 * up` (`LLM_FFN_RELU_SQR` under `LLM_FFN_PAR`).
+    RegluSqr,
+}
+
+impl GluMetal {
+    /// The activation of a launch that has a flag for GeGLU.
+    pub fn gelu_or_silu(gelu: bool) -> Self {
+        match gelu {
+            true => Self::Geglu,
+            false => Self::Swiglu,
+        }
+    }
 }
 
 /// `(1/beta, beta, 1/lb, lb)`, as `situ` in the kernels reads them.
@@ -159,6 +173,35 @@ kernel void swiglu_oai_f32_to_f16(
     }
 }
 
+static inline float reglu_sqr(float g, float u) {
+    g = fmax(0.0f, g);
+    return g * g * u;
+}
+
+kernel void reglu_sqr_f32(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device float* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = reglu_sqr(gate[i], up[i]);
+    }
+}
+
+kernel void reglu_sqr_f32_to_f16(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device half* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = half(reglu_sqr(gate[i], up[i]));
+    }
+}
+
 kernel void situ_mul_f32(
     device const float* gate [[buffer(0)]],
     device const float* up [[buffer(1)]],
@@ -229,12 +272,20 @@ pub(crate) fn encode_glu_act(
         (GluMetal::Situ { .. }, true) => "situ_mul_f32_to_f16",
         (GluMetal::SwigluOai { .. }, false) => "swiglu_oai_f32",
         (GluMetal::SwigluOai { .. }, true) => "swiglu_oai_f32_to_f16",
+        (GluMetal::RegluSqr, false) => "reglu_sqr_f32",
+        (GluMetal::RegluSqr, true) => "reglu_sqr_f32_to_f16",
+        (GluMetal::Geglu, false) => {
+            return crate::elem::encode_gelu_mul(encoder, device, gate, up, out, n)
+        }
+        (GluMetal::Geglu, true) => {
+            return crate::elem::encode_act_mul_f32_to_f16(encoder, device, gate, up, out, n, true)
+        }
     };
     let pipe = ensure_pipeline(device, GLU_KERNEL_SRC, name)?;
     encoder.setComputePipelineState(&pipe.0);
     let (betas, bound);
     let consts: &[f32] = match act {
-        GluMetal::Swiglu => &[],
+        GluMetal::Swiglu | GluMetal::Geglu | GluMetal::RegluSqr => &[],
         GluMetal::Clamped(limit) => {
             bound = [limit, 0.0];
             &bound
@@ -271,7 +322,7 @@ pub(crate) fn encode_glu_act(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bind::testing::{buf, close, noise, read, run};
+    use crate::bind::testing::{buf, close, noise, read, run, within, EPS};
 
     /// `up` between both ends, and the gate's bound in front of the SiLU or
     /// behind it, in f32 and stored as half.
@@ -333,6 +384,35 @@ mod tests {
         let half: Vec<half::f16> = crate::host_copy::read(&got[1], 300);
         let half: Vec<f32> = half.into_iter().map(half::f16::to_f32).collect();
         close(&half, &want, 1e-3, "half");
+    }
+
+    /// Gates on both sides of zero. Two products, each half an ulp, and for
+    /// the other store one more rounding to eleven bits, or to half a step
+    /// of 2^-24 below the normal numbers.
+    #[test]
+    #[ignore = "needs a real Metal GPU"]
+    fn a_reglu_sqr_squares_the_gate_alone() {
+        let (gate, up) = (noise(300, 23, 6.0), noise(300, 24, 6.0));
+        let exact: Vec<f64> = std::iter::zip(&gate, &up)
+            .map(|(&g, &u)| f64::from(g).max(0.0).powi(2) * f64::from(u))
+            .collect();
+        let mut got = Vec::new();
+        run(|enc, dev| {
+            let (g, u) = (buf(dev, &gate), buf(dev, &up));
+            let (full, half) = (buf(dev, &[9.0; 300]), buf(dev, &[9.0; 300]));
+            for (out, as_half) in [(&full, false), (&half, true)] {
+                encode_glu_act(enc, dev, &g, &u, out, 300, GluMetal::RegluSqr, as_half).unwrap();
+            }
+            got = vec![full, half];
+        });
+        let by = |off: fn(f64) -> f64| -> Vec<(f64, f64)> {
+            exact.iter().map(|&w| (w, off(w.abs()))).collect()
+        };
+        within(&read(&got[0], 300), &by(|w| 2.01 * EPS * w), "f32");
+        let half: Vec<half::f16> = crate::host_copy::read(&got[1], 300);
+        let half: Vec<f32> = half.into_iter().map(half::f16::to_f32).collect();
+        let off = |w: f64| 2.01 * EPS * w + (w * 2f64.powi(-11)).max(2f64.powi(-25));
+        within(&half, &by(off), "half");
     }
 
     /// Both stores, and a linear beta of 0, which leaves `up` as it is.

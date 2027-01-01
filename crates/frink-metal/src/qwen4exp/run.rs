@@ -213,7 +213,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
                 .ok_or(MetalError::CommandFailed)?,
             spans: crate::kernel_timing::SpanClock::begin(&device, 48 * (model.layers.len() + 1)),
             cmd,
-            residual_scale: None,
+            residual: Default::default(),
         };
         let mut run = Self {
             dev,
@@ -721,7 +721,7 @@ impl IndexStep<'_> {
             crate::rope::encode_rope_batch(
                 encoder,
                 dev,
-                attn.rope,
+                attn.rope.on(&rope),
                 rows,
                 heads as u32,
                 b.dim as u32,

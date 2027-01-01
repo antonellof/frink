@@ -103,7 +103,7 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
                 .ok_or(MetalError::CommandFailed)?,
             spans: crate::kernel_timing::SpanClock::begin(&device, 48 * (model.layers.len() + 1)),
             cmd,
-            residual_scale: None,
+            residual: Default::default(),
         };
         Ok(Self {
             dev,

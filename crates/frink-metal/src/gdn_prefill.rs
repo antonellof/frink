@@ -48,6 +48,8 @@ use crate::gpu::{
     MulMmSgLaunch,
 };
 use crate::hadamard::FoldPlan;
+use crate::residual::{AddScales, ResidualScales};
+pub use crate::residual::{RunOptions, RunResidual};
 
 /// The two gate projections, `[n_out][cols]` f32 weights each, over
 /// `rows` activations, f32 throughout, as the host's `matmul_f32` does
@@ -196,6 +198,15 @@ impl GateProj<'_> {
 pub struct PrefillFfn<'a> {
     pub norm: &'a Arc<[f32]>,
     pub block: PrefillFfnBlock<'a>,
+    /// The norms on the two branches, before their residual adds.
+    pub post: PostNorms<'a>,
+}
+
+/// The norms a layer puts on what its branches give, each where it has one.
+#[derive(Clone, Copy, Default)]
+pub struct PostNorms<'a> {
+    pub attn: Option<&'a Arc<[f32]>>,
+    pub ffn: Option<&'a Arc<[f32]>>,
 }
 
 /// `down(silu(gate(n)) * up(n))` alone, from `slot::XN` to `slot::OUT`,
@@ -214,7 +225,14 @@ pub struct PrefillFfnBlock<'a> {
 
 impl PrefillFfn<'_> {
     pub(crate) fn fits(&self, hidden: usize) -> bool {
-        self.norm.len() == hidden && self.block.fits(hidden)
+        let post = self.post;
+        self.norm.len() == hidden
+            && self.block.fits(hidden)
+            && post.attn.is_none_or(|w| w.len() == hidden)
+            && post.ffn.is_none_or(|w| w.len() == hidden)
+            // Routed experts are added in a part of their own, and a norm
+            // would be on the sum.
+            && (post.ffn.is_none() || self.block.routed.is_none())
     }
 }
 
@@ -386,7 +404,11 @@ pub(crate) mod slot {
     // The routed experts' input and sum in a latent of their own.
     pub const LATENT: usize = 33;
     pub const LATENT_SUM: usize = 34;
-    pub const COUNT: usize = 35;
+    // Layer 0's values, and a later layer's weights over them
+    // (`crate::value_anchor`).
+    pub const V0: usize = 35;
+    pub const VZ: usize = 36;
+    pub const COUNT: usize = 37;
 }
 
 fn signs_buffer(
@@ -490,17 +512,9 @@ pub(crate) struct Enc {
     pub(crate) encoder: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
     pub(crate) spans: crate::kernel_timing::SpanClock,
     pub(crate) cmd: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
-    /// [`RunOptions::residual_scale`], read by every residual add.
-    pub(crate) residual_scale: Option<f32>,
-}
-
-/// What the whole run applies, model-wide.
-#[derive(Clone, Copy, Default)]
-pub struct RunOptions {
-    /// Granite's `residual_scale`: every branch output (the mixer's and
-    /// the FFN's) multiplied by it before its residual add
-    /// (`granite-hybrid.cpp:236-238` and after the FFN).
-    pub residual_scale: Option<f32>,
+    /// The factors of the residual adds of the layer being encoded
+    /// ([`RunOptions::residual`]).
+    pub(crate) residual: ResidualScales,
 }
 
 impl Enc {
@@ -711,7 +725,9 @@ pub(crate) fn encode_ffn_tail(
 ) -> Result<(), MetalError> {
     let b = |i: usize| sc.buf(i);
     let ffn_norm = resident_f32_shared(device, f.norm)?;
-    encode_residual_scale(enc, device, b(slot::OUT), rows * hidden)?;
+    encode_post_norm(enc, device, f.post.attn, b(slot::OUT), rows, eps)?;
+    let scales = enc.residual;
+    encode_scales(enc, device, scales.attn, sc, &[slot::OUT], rows * hidden)?;
     let encoder = enc.span("pf_ffn_norm")?;
     crate::norm::encode_add_rms_norm_batch(
         encoder,
@@ -729,8 +745,9 @@ pub(crate) fn encode_ffn_tail(
         None => &[slot::OUT],
         Some(_) => &[slot::OUT, slot::MOE_OUT],
     };
+    encode_post_norm(enc, device, f.post.ffn, b(slot::OUT), rows, eps)?;
+    encode_scales(enc, device, scales.ffn, sc, parts, rows * hidden)?;
     for &part in parts {
-        encode_residual_scale(enc, device, b(part), rows * hidden)?;
         let encoder = enc.span("pf_residual")?;
         crate::elem::encode_vec_add(encoder, device, b(slot::H), b(part), (rows * hidden) as u32)?;
     }
@@ -807,18 +824,46 @@ pub(crate) fn encode_ffn_block(
     }
 }
 
-/// `buf[..n] *= residual_scale`, when the run has one.
-fn encode_residual_scale(
+/// The factors of one residual add, over the stream and the branch's
+/// `parts`.
+fn encode_scales(
     enc: &mut Enc,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
-    buf: &ProtocolObject<dyn MTLBuffer>,
+    s: AddScales,
+    sc: &crate::scratch_pool::Scratch,
+    parts: &[usize],
     n: usize,
 ) -> Result<(), MetalError> {
-    let Some(s) = enc.residual_scale else {
-        return Ok(());
-    };
-    let encoder = enc.span("pf_residual_scale")?;
-    crate::elem::encode_scale(encoder, device, buf, s, n as u32)
+    let branch = parts.iter().filter_map(|&p| Some((p, s.branch?)));
+    for (i, factor) in s.stream.map(|f| (slot::H, f)).into_iter().chain(branch) {
+        let encoder = enc.span("pf_residual_scale")?;
+        crate::elem::encode_scale(encoder, device, sc.buf(i), factor, n as u32)?;
+    }
+    Ok(())
+}
+
+/// A branch's rows normed in place, where the layer has a norm for them.
+fn encode_post_norm(
+    enc: &mut Enc,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    norm: Option<&Arc<[f32]>>,
+    branch: &ProtocolObject<dyn MTLBuffer>,
+    rows: usize,
+    eps: f32,
+) -> Result<(), MetalError> {
+    let Some(w) = norm else { return Ok(()) };
+    let norm = resident_f32_shared(device, w)?;
+    let encoder = enc.span("pf_post_norm")?;
+    crate::norm::encode_rms_norm_batch(
+        encoder,
+        device,
+        branch,
+        &norm.buffer,
+        branch,
+        w.len() as u32,
+        rows as u32,
+        eps,
+    )
 }
 
 /// After a branch has left its output in `slot::OUT`: the FFN tail, or
@@ -836,7 +881,8 @@ pub(crate) fn encode_tail(
     if let Some(f) = ffn {
         return encode_ffn_tail(enc, device, f, eps, sc, rows, hidden);
     }
-    encode_residual_scale(enc, device, sc.buf(slot::OUT), rows * hidden)?;
+    let scales = enc.residual.attn;
+    encode_scales(enc, device, scales, sc, &[slot::OUT], rows * hidden)?;
     let encoder = enc.span("pf_residual")?;
     crate::elem::encode_vec_add(
         encoder,

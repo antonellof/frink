@@ -120,6 +120,19 @@ pub(crate) mod testing {
             .collect()
     }
 
+    /// Half an ulp of 1 in single precision: what one rounding may be off,
+    /// relative to its result.
+    pub(crate) const EPS: f64 = 0.5 * f32::EPSILON as f64;
+
+    /// Each value within its own bound, both derived in `f64`.
+    pub(crate) fn within(got: &[f32], want: &[(f64, f64)], what: &str) {
+        assert_eq!(got.len(), want.len(), "{what}: length");
+        for (i, (&g, &(w, off))) in got.iter().zip(want).enumerate() {
+            let far = (f64::from(g) - w).abs();
+            assert!(far <= off, "{what}[{i}]: gpu {g}, {w}, {far:e} of {off:e}");
+        }
+    }
+
     pub(crate) fn close(got: &[f32], want: &[f32], tol: f32, what: &str) {
         assert_eq!(got.len(), want.len(), "{what}: length");
         for (i, (g, w)) in got.iter().zip(want).enumerate() {

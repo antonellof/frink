@@ -50,6 +50,17 @@ pub struct LayerFfnParts<'a> {
     /// one SHARED expert ([`Self::for_routed_layer`]).
     #[cfg(feature = "metal")]
     routed: Option<RoutedParts<'a>>,
+    /// What only a run that takes the model whole applies
+    /// ([`Self::for_whole_run`]).
+    #[cfg(feature = "metal")]
+    whole: Option<WholeFfn<'a>>,
+}
+
+/// The activation and the norms on the layer's two branches.
+#[cfg(feature = "metal")]
+struct WholeFfn<'a> {
+    act: frink_metal::glu::GluMetal,
+    post: frink_metal::gdn_prefill::PostNorms<'a>,
 }
 
 /// How a routed layer picks its experts, which the MODEL decides: the
@@ -234,7 +245,7 @@ impl<'a> LayerFfnParts<'a> {
     /// model facts rather than layer weights -- and is passed in so
     /// both halves are answered at one call.
     pub fn for_layer(layer: &'a LayerWeights, rms_eps: f32, config_is_plain: bool) -> Option<Self> {
-        Self::from_layer(layer, rms_eps, config_is_plain, None)
+        Self::from_layer(layer, rms_eps, config_is_plain, None, false)
     }
 
     /// A ROUTED layer with one shared expert (Qwen3-Next, `qwen35moe`):
@@ -250,7 +261,26 @@ impl<'a> LayerFfnParts<'a> {
         config_is_plain: bool,
         routing: Routing,
     ) -> Option<Self> {
-        Self::from_layer(layer, rms_eps, config_is_plain, Some(routing))
+        Self::from_layer(layer, rms_eps, config_is_plain, Some(routing), false)
+    }
+
+    /// A dense layer of a prefill run that takes the model whole
+    /// (`crate::decoder::whole_run`), with its activation and its branches'
+    /// norms. No other launch is built from these.
+    #[cfg(feature = "metal")]
+    pub(crate) fn for_whole_run(
+        layer: &'a LayerWeights,
+        rms_eps: f32,
+        act: frink_metal::glu::GluMetal,
+    ) -> Option<Self> {
+        let post = frink_metal::gdn_prefill::PostNorms {
+            attn: layer.attn.post_attn_norm.as_ref(),
+            ffn: layer.attn.post_ffn_norm.as_ref(),
+        };
+        Some(Self {
+            whole: Some(WholeFfn { act, post }),
+            ..Self::from_layer(layer, rms_eps, true, None, true)?
+        })
     }
 
     /// The ONE body both constructors share, so a refusal added for one
@@ -260,6 +290,7 @@ impl<'a> LayerFfnParts<'a> {
         rms_eps: f32,
         config_is_plain: bool,
         routing: Option<Routing>,
+        post_norms: bool,
     ) -> Option<Self> {
         if !config_is_plain {
             return None;
@@ -304,8 +335,8 @@ impl<'a> LayerFfnParts<'a> {
             || chunk.is_some()
             || parallel_sum_scale.is_some()
             || parallel.is_some()
-            || layer.attn.post_attn_norm.is_some()
-            || layer.attn.post_ffn_norm.is_some()
+            || (!post_norms
+                && (layer.attn.post_attn_norm.is_some() || layer.attn.post_ffn_norm.is_some()))
         {
             return None;
         }
@@ -343,6 +374,8 @@ impl<'a> LayerFfnParts<'a> {
                 down: &ex.down,
                 #[cfg(feature = "metal")]
                 routed: None,
+                #[cfg(feature = "metal")]
+                whole: None,
             });
         };
         #[cfg(not(feature = "metal"))]
@@ -382,6 +415,7 @@ impl<'a> LayerFfnParts<'a> {
                     routing,
                     shared_gate: shared_expert_gate.as_ref().map(|g| &g.row),
                 }),
+                whole: None,
             })
         }
     }
@@ -409,6 +443,8 @@ impl<'a> LayerFfnParts<'a> {
             down,
             #[cfg(feature = "metal")]
             routed: None,
+            #[cfg(feature = "metal")]
+            whole: None,
         }
     }
 
@@ -433,6 +469,7 @@ impl<'a> LayerFfnParts<'a> {
             gate,
             up,
             down,
+            whole: None,
             routed: Some(RoutedParts {
                 router,
                 packed,
@@ -446,6 +483,9 @@ impl<'a> LayerFfnParts<'a> {
     /// three has no kernel for its storage.
     #[cfg(feature = "metal")]
     pub fn launches(&self) -> Option<LayerFfnLaunches<'a>> {
+        if self.whole.is_some() {
+            return None;
+        }
         let (gate, up, down, fold_x, fold_act) =
             self.launches_with(crate::metal_launch::matvec, |l| l.rows)?;
         let routed = match &self.routed {
@@ -475,7 +515,7 @@ impl<'a> LayerFfnParts<'a> {
     #[cfg(feature = "metal")]
     pub fn prefill_launches(&self) -> Option<frink_metal::gdn_prefill::PrefillFfn<'a>> {
         let (gate, up, down, fold_x, fold_act) =
-            self.launches_with(WeightMatrix::mul_mm_sg_launch, |l| l.rows)?;
+            self.launches_with(crate::decoder::run_gemm(self.whole.is_some()), |l| l.rows)?;
         let routed = match &self.routed {
             None => None,
             Some(r) => {
@@ -504,15 +544,20 @@ impl<'a> LayerFfnParts<'a> {
                 })
             }
         };
+        let (act, post) = match &self.whole {
+            None => (frink_metal::glu::GluMetal::Swiglu, Default::default()),
+            Some(w) => (w.act, w.post),
+        };
         Some(frink_metal::gdn_prefill::PrefillFfn {
             norm: self.norm,
+            post,
             block: frink_metal::gdn_prefill::PrefillFfnBlock {
                 gate,
                 up,
                 down,
                 fold_x,
                 fold_act,
-                act: frink_metal::glu::GluMetal::Swiglu,
+                act,
                 routed,
             },
         })

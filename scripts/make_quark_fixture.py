@@ -41,10 +41,25 @@ it, and @APERIODIC over the F16 cache in batches of 100, 1, 40 and 89. `--q8`
 is asked over the F16 cache only. Those are 0x6102, 0x6200, 0x6300 and 0x6413:
 on every seed before them a copy moved the answer further.
 
+`--wide` and `--wide-q8` are for Metal (`quark_metal.rs`): a layer that
+slides, one that rests and two that slide, at widths ggml-metal has its kernels
+for: a stream of 128 channels and heads of 64, over a window of 24. The
+matrices are F16 in the one and Q8_0 in the other; what the converter and
+`llama-quantize` leave in F32 is F32 in both.
+
+libllama's Metal alone chooses their seeds, in the order 0x6500, 0x6501, ...
+for each file, and for each seed a prompt (`aperiodic_prompt`, seeds 1 to 4),
+before frink reads one: the first pair that no 64 copies, every F32 tensor
+moved by one last bit, move to another token or by a KL above 1e-4, with tensor
+units and without, for the first 12 (also in batches of 5), 20, 40 (also in two
+batches of 20) and 600 tokens, and which writes the same tokens in those
+batches as in one. The cache is F16 and flash attention is on auto.
+Those are 0x6500 with prompt 1 and, for Q8_0, 0x6501 with prompt 2.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_quark_fixture.py OUT.gguf \\
-        [--global-first|--plain|--q8|--global-sinks|--no-sinks]
+        [--global-first|--plain|--q8|--wide|--wide-q8|--global-sinks|--no-sinks]
 """
 
 import sys
@@ -54,7 +69,14 @@ import numpy as np
 import gguf
 
 ARCH = "quark"
-SEED = {"": 0x6102, "--global-first": 0x6200, "--plain": 0x6300, "--q8": 0x6413}
+SEED = {
+    "": 0x6102,
+    "--global-first": 0x6200,
+    "--plain": 0x6300,
+    "--q8": 0x6413,
+    "--wide": 0x6500,
+    "--wide-q8": 0x6501,
+}
 
 N_HEAD = 4
 HEAD_DIM = 8
@@ -69,7 +91,8 @@ def main(out_path: str, flag: str) -> None:
     rng = np.random.default_rng(SEED.get(flag, SEED[""]))
     n_embd, n_ff, l_cache = 32, 48, 4
     head_dim = HEAD_DIM
-    slides, n_kv = SLIDES, N_KV
+    slides, n_kv, window = SLIDES, N_KV, WINDOW
+    wide, q8 = flag.startswith("--wide"), flag.endswith("q8")
     if flag == "--global-first":
         slides, n_kv = [False, True, False, True], [4, 2, 1, 4]
     elif flag == "--plain":
@@ -78,6 +101,9 @@ def main(out_path: str, flag: str) -> None:
     elif flag == "--q8":
         slides, n_kv = [True, False], [2, 4]
         n_embd, n_ff, head_dim = 64, 96, 16
+    elif wide:
+        slides, n_kv, window = [True, False, True, True], [2, 4, 1, 2], 24
+        n_embd, n_ff, head_dim = 128, 256, 64
     yarn = flag not in ("--global-first", "--plain")
 
     def rnd(*shape: int, scale: float = 0.25) -> np.ndarray:
@@ -99,15 +125,15 @@ def main(out_path: str, flag: str) -> None:
     w.add_rope_dimension_count(head_dim)
     w.add_layer_norm_rms_eps(RMS_EPS)
     w.add_shortconv_l_cache(l_cache)
-    w.add_sliding_window(WINDOW)
+    w.add_sliding_window(window)
     if flag != "--plain":
         w.add_sliding_window_pattern(slides)
     w.add_rope_freq_base(500.0)
     w.add_rope_freq_base_swa(20.0)
     if yarn:
         w.add_rope_scaling_attn_factors(1.3)
-    q8 = flag == "--q8"
-    w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
+    kinds = gguf.LlamaFileType
+    w.add_file_type(kinds.MOSTLY_Q8_0 if q8 else kinds.MOSTLY_F16 if wide else kinds.ALL_F32)
     w.add_quantization_version(gguf.GGML_QUANT_VERSION)
 
     w.add_tokenizer_model("llama")
@@ -126,7 +152,7 @@ def main(out_path: str, flag: str) -> None:
             kind = gguf.GGMLQuantizationType.Q8_0
             w.add_tensor(name, gguf.quants.quantize(data, kind), raw_dtype=kind)
         else:
-            w.add_tensor(name, data)
+            w.add_tensor(name, data.astype(np.float16) if wide else data)
 
     matrix("token_embd.weight", rnd(N_VOCAB, n_embd, scale=1.0))
     w.add_tensor("token_embd_norm.weight", norm(n_embd))

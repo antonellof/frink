@@ -120,9 +120,12 @@ impl Qwen4expEngine {
                 layer_rope: Some(LayerRope {
                     theta: hp.rope.theta,
                     freq_factors: None,
+                    attn_factor: None,
                 }),
                 o_proj: launch(&a.wo, what)?,
                 fold_branch: None,
+                value_anchor: None,
+                window: None,
             },
             n_head_kv: hp.n_head_kv,
             head_dim: hp.head_dim,

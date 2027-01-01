@@ -129,6 +129,7 @@ fn dense_layer_metal<'a>(
             extras: AttnExtras::default(),
             rope,
             window: None,
+            value_anchor: None,
         }),
         ffn: Some(DenseFfnMetal {
             norm_w: &w.ffn_norm,
@@ -141,7 +142,7 @@ fn dense_layer_metal<'a>(
         per_layer: None,
         out_scale: None,
         streams: None,
-        residual_scale: None,
+        residual: Default::default(),
     }
 }
 
@@ -178,10 +179,12 @@ fn a_decode_stack_ropes_each_layer_with_its_own_freq_factors() {
     let full_rope = LayerRope {
         theta: 1_000_000.0,
         freq_factors: Some(&full_ff),
+        attn_factor: None,
     };
     let swa_rope = LayerRope {
         theta: 10_000.0,
         freq_factors: Some(&swa_ff),
+        attn_factor: None,
     };
 
     let w: Vec<DenseLayerBytes> = (0..2)
@@ -224,7 +227,7 @@ fn a_decode_stack_ropes_each_layer_with_its_own_freq_factors() {
             None,
             false,
             None,
-            false,
+            crate::glu::GluMetal::Swiglu,
             None,
             None,
         )
@@ -270,7 +273,7 @@ fn a_decode_stack_ropes_each_layer_with_its_own_freq_factors() {
             None,
             false,
             None,
-            false,
+            crate::glu::GluMetal::Swiglu,
             None,
             None,
         )
@@ -329,6 +332,7 @@ fn a_decode_stack_leaves_a_layer_with_no_rope_unrotated() {
     let real = LayerRope {
         theta: 10_000.0,
         freq_factors: None,
+        attn_factor: None,
     };
     let identity_ff: std::sync::Arc<[f32]> = vec![1e30f32; head_dim / 2].into();
     // Rotation by an angle of zero on every band: the oracle's
@@ -336,6 +340,7 @@ fn a_decode_stack_leaves_a_layer_with_no_rope_unrotated() {
     let identity = LayerRope {
         theta: 10_000.0,
         freq_factors: Some(&identity_ff),
+        attn_factor: None,
     };
 
     let w: Vec<DenseLayerBytes> = (0..2)
@@ -378,7 +383,7 @@ fn a_decode_stack_leaves_a_layer_with_no_rope_unrotated() {
             None,
             false,
             None,
-            false,
+            crate::glu::GluMetal::Swiglu,
             None,
             None,
         )
@@ -423,7 +428,7 @@ fn a_decode_stack_leaves_a_layer_with_no_rope_unrotated() {
             None,
             false,
             None,
-            false,
+            crate::glu::GluMetal::Swiglu,
             None,
             None,
         )

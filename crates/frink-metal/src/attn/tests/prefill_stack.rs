@@ -121,10 +121,12 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
         LayerRope {
             theta: 10_000.0,
             freq_factors: Some(&swa_ff),
+            attn_factor: None,
         },
         LayerRope {
             theta: 1_000_000.0,
             freq_factors: Some(&full_ff),
+            attn_factor: None,
         },
     ];
 
@@ -251,11 +253,13 @@ fn a_prefill_stack_leaves_a_layer_with_no_rope_unrotated() {
     let real = LayerRope {
         theta: 10_000.0,
         freq_factors: None,
+        attn_factor: None,
     };
     let identity_ff: std::sync::Arc<[f32]> = vec![1e30f32; head_dim / 2].into();
     let identity = LayerRope {
         theta: 10_000.0,
         freq_factors: Some(&identity_ff),
+        attn_factor: None,
     };
     let w: Vec<PrefillLayerBytes> = (0..2)
         .map(|i| PrefillLayerBytes::new(hidden, n_q, n_kv, ffn, i as f32 * 11.0))
@@ -340,6 +344,7 @@ fn the_decode_attn_block_takes_an_attention_width_unlike_the_hidden() {
     let rope = LayerRope {
         theta: 10_000.0,
         freq_factors: None,
+        attn_factor: None,
     };
     let got = launch_decode_attn_block(
         &x,
@@ -396,6 +401,7 @@ fn a_layer_that_writes_no_kv_runs_on_the_output_row_alone() {
     let rope = Some(LayerRope {
         theta: 10_000.0,
         freq_factors: None,
+        attn_factor: None,
     });
     let own = prefill_layer_metal(&w[0], 0, rope, 0, hidden, n_q, n_kv, ffn);
     let shared = PrefillDenseLayerMetal {

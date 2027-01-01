@@ -28,7 +28,11 @@ use objc2_metal::{
     MTLSize,
 };
 
-use crate::gpu::{ensure_pipeline, MetalError};
+use crate::decode_dense::ShortConvMixer;
+use crate::gpu::{
+    encode_matvec, ensure_pipeline, resident_f32_shared, resident_weight_buffer, MetalError,
+};
+use crate::mem_ranges::MemRanges;
 
 pub const SHORTCONV_KERNEL_SRC: &str = r#"
 #include <metal_stdlib>
@@ -190,10 +194,62 @@ impl ConvWindows {
     }
 }
 
+/// Where [`encode_shortconv_mixer`] works: room for `3 n`, `n` and `n` floats.
+pub(crate) struct ConvMixerBufs<'b> {
+    pub x: &'b ProtocolObject<dyn MTLBuffer>,
+    pub bcx: &'b ProtocolObject<dyn MTLBuffer>,
+    pub y: &'b ProtocolObject<dyn MTLBuffer>,
+    pub out: &'b ProtocolObject<dyn MTLBuffer>,
+}
+
+impl ShortConvMixer<'_> {
+    /// Whether the widths agree for a stream of `hidden` channels.
+    pub(crate) fn fits(&self, hidden: usize) -> bool {
+        let (n, l) = (self.windows.n, self.windows.l_cache);
+        n == hidden
+            && self.in_proj.rows == 3 * n
+            && self.out_proj.rows == n
+            && self.taps.len() == n * l
+    }
+}
+
+/// One token through the whole block (`lfm-base.cpp:26-110`): `bcx =
+/// in_proj(x)`, the conv and its gate, `out_proj`.
+pub(crate) fn encode_shortconv_mixer(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    mrs: &mut MemRanges,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    c: &ShortConvMixer<'_>,
+    b: &ConvMixerBufs<'_>,
+) -> Result<(), MetalError> {
+    let in_w = resident_weight_buffer(device, c.in_proj.weights)?;
+    let out_w = resident_weight_buffer(device, c.out_proj.weights)?;
+    let taps = resident_f32_shared(device, c.taps)?;
+    let win = c.windows.buffer();
+    mrs.begin_op(encoder, &[b.x], &[b.bcx]);
+    encode_matvec(encoder, device, &c.in_proj, &in_w, b.x, b.bcx)?;
+    mrs.end_op(&[b.x], &[b.bcx]);
+    mrs.begin_op(encoder, &[b.bcx, win], &[b.y, win]);
+    encode_shortconv_step(
+        encoder,
+        device,
+        c.windows,
+        c.window,
+        &taps.buffer,
+        b.bcx,
+        b.y,
+    )?;
+    mrs.end_op(&[b.bcx, win], &[b.y, win]);
+    mrs.begin_op(encoder, &[b.y], &[b.out]);
+    encode_matvec(encoder, device, &c.out_proj, &out_w, b.y, b.out)?;
+    mrs.end_op(&[b.y], &[b.out]);
+    Ok(())
+}
+
 /// `y = c * conv(window, b * x)` for one token, appending `b * x` to
 /// window `i`. `taps` is the resident `[n][l_cache]` kernel.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_shortconv_step(
+fn encode_shortconv_step(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     windows: &ConvWindows,

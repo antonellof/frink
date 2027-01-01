@@ -460,7 +460,7 @@ impl GdnRun {
                 crate::rope::encode_rope_batch(
                     &encoder,
                     device,
-                    w.rope,
+                    w.rope.on(&r),
                     main.buf(slot),
                     heads as u32,
                     hd as u32,

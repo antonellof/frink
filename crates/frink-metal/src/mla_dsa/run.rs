@@ -128,7 +128,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 .ok_or(MetalError::CommandFailed)?,
             spans: crate::kernel_timing::SpanClock::begin(&device, 48 * (dev.layers.len() + 1)),
             cmd,
-            residual_scale: None,
+            residual: Default::default(),
         };
         Ok(Self {
             dev,

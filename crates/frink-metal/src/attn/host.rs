@@ -227,9 +227,11 @@ pub fn launch_prefill_attn_block(
 ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), MetalError> {
     // Exhaustive destructure, no `..`: adding a third half to a
     // layer's rotation must break every launch that ropes.
+    let rope_layout = rope_layout.on(&rope);
     let LayerRope {
         theta: rope_theta,
         freq_factors,
+        attn_factor: _,
     } = rope;
     let head_dim = kv.head_dim;
     let n_kv_heads = kv.n_kv_heads;

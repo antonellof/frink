@@ -39,8 +39,7 @@ impl Decoder {
     /// [`Self::fused_attention_tail_eligible`] for the tail of an
     /// attention layer a PREFILL run serves whole
     /// (`frink_metal::prefill_run`), which applies Granite's
-    /// `residual_scale` itself and runs Falcon-H1's parallel Mamba-2
-    /// block beside the attention.
+    /// `residual_scale` itself and runs the block beside the attention.
     #[cfg(feature = "metal")]
     pub(crate) fn prefill_run_tail_eligible(&self, l: usize, layer: &LayerWeights) -> bool {
         self.fused_attention_refusals(l, layer, true).is_some()
@@ -58,6 +57,8 @@ impl Decoder {
             return None;
         }
         let shape = self.config.layer_shape(l);
+        // The norms and the activation such a run applies itself.
+        let whole = prefill_run && self.runs_whole();
         if !matches!(shape.attention, AttnShape::Gqa { .. })
             || shape.ffn_dim == 0
             || (self.config.residual_scale.is_some() && !prefill_run)
@@ -70,14 +71,14 @@ impl Decoder {
             // the first token (#630).
             || self.config.layer_loops.is_some()
             || self.gpt_oss.is_some()
-            || !self.config.layer_ffn_acts(l).all_swiglu()
+            || !(whole || self.config.layer_ffn_acts(l).all_swiglu())
             // Everything the host tail does AFTER `wo`, which this
             // launch does not: `crate::proj_bias`, `crate::attn_value_scale`, the
             // post-attention norm, and `crate::mamba2`'s parallel
             // branch summed into the projection.
             || layer.attn.o_bias.is_some()
             || self.config.attn_value_scale.is_some()
-            || layer.attn.post_attn_norm.is_some()
+            || (layer.attn.post_attn_norm.is_some() && !whole)
             // A post-norm with no weight, or a head norm before `wo`
             // (`crate::post_norm`), is a host-tail op too.
             || self.config.block_norms.device_refusal().is_some()
