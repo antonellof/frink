@@ -15,10 +15,10 @@
 //! The choice of the blocks is [`crate::block_index`]'s, GLM-5.3-Flash's
 //! too.
 
-use crate::bind::{bind, elementwise, f, row_threads, size, u, At, Dev, Enc};
+use crate::bind::{bind, each_summed_row, elementwise, f, u, At, Dev, Enc};
 pub(crate) use crate::block_index::{encode_select, encode_take, Blocks};
-use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, MetalError};
+use crate::streams::Steps;
 use objc2_metal::MTLComputeCommandEncoder;
 
 pub(crate) const QWEN4EXP_KERNEL_SRC: &str = concat!(
@@ -26,6 +26,8 @@ pub(crate) const QWEN4EXP_KERNEL_SRC: &str = concat!(
 #include <metal_stdlib>
 using namespace metal;
 "#,
+    rounded_msl!(),
+    sum_across_msl!(),
     signed_root_gate_msl!(),
     r#"
 
@@ -48,15 +50,18 @@ kernel void q4x_low(
     if (i >= n * cols) return;
     const uint t = i / cols;
     const uint c = i % cols;
-    const float v = low[i] * mean;
+    const float v = rounded(low[i], mean);
     if (c < rank) {
-        mid[t * rank + c] = v * q4x_sigmoid(v);
+        // `OP_UNARY_NUM_SILU`.
+        mid[t * rank + c] = v / (1.0f + exp(-v));
     } else {
         inject[t * rest + (c - rank)] = v;
     }
 }
 
-// `x` and `gate` are `[n][streams][d]`, `out` is `[n][d]`.
+// `x` and `gate` are `[n][streams][d]`, `out` is `[n][d]`. A site's is one
+// kernel upstream, `kernel_dsv4_hc_pre_gated_f32`, and the head's is not: a
+// product, a sum and the scale (`apart`).
 kernel void q4x_reduce(
     device const float* x [[buffer(0)]],
     device const float* gate [[buffer(1)]],
@@ -65,6 +70,7 @@ kernel void q4x_reduce(
     constant uint& streams [[buffer(4)]],
     constant uint& d [[buffer(5)]],
     constant float& mean [[buffer(6)]],
+    constant uint& apart [[buffer(7)]],
     uint i [[thread_position_in_grid]]
 ) {
     if (i >= n * d) return;
@@ -72,9 +78,10 @@ kernel void q4x_reduce(
     float sum = 0.0f;
     for (uint s = 0u; s < streams; ++s) {
         const size_t at = token + (size_t)s * d;
-        sum += x[at] * q4x_sigmoid(gate[at]);
+        const float g = q4x_sigmoid(gate[at]);
+        sum = apart != 0u ? added(sum, rounded(x[at], g)) : fma(x[at], g, sum);
     }
-    out[i] = mean * sum;
+    out[i] = rounded(mean, sum);
 }
 
 // `x[t][s] += out[t] * 2 * sigmoid(inject[t][s])`.
@@ -89,11 +96,14 @@ kernel void q4x_write(
 ) {
     if (i >= n * streams * d) return;
     const uint row = i / d;
-    x[i] += out[(size_t)(row / streams) * d + i % d] * (q4x_sigmoid(inject[row]) * 2.0f);
+    x[i] = fma(out[(size_t)(row / streams) * d + i % d], q4x_sigmoid(inject[row]) * 2.0f, x[i]);
 }
 
 // One threadgroup a (token, stream): the scaled product of its key and
-// query through the signed-root gate, and the token's value times that.
+// query through the signed-root gate, and the token's value times that. The
+// products are a kernel of their own upstream, and so is their sum: up to 8
+// of them in order, by fours over the threads where they are so many, and one
+// by one over them where not.
 kernel void q4x_match(
     device const float* keys [[buffer(0)]],
     device const float* queries [[buffer(1)]],
@@ -105,21 +115,28 @@ kernel void q4x_match(
     uint row [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint tg [[threads_per_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]],
-    uint n_sg [[simdgroups_per_threadgroup]]
+    ushort lane [[thread_index_in_simdgroup]],
+    ushort sg [[simdgroup_index_in_threadgroup]],
+    threadgroup float4* shared [[threadgroup(0)]]
 ) {
-    threadgroup float part[32];
+    device const float* k = keys + (size_t)row * d;
+    device const float* q = queries + (size_t)row * d;
     const size_t at = (size_t)row * d;
     float s = 0.0f;
-    for (uint i = tid; i < d; i += tg) {
-        s += keys[at + i] * queries[at + i];
+    if (d <= 8u) {
+        for (uint i = 0u; i < d; ++i) s = added(s, rounded(k[i], q[i]));
+    } else {
+        float4 own = 0.0f;
+        if (d % 4u == 0u) {
+            device const float4* k4 = (device const float4*)k;
+            device const float4* q4 = (device const float4*)q;
+            for (uint i = tid; i < d / 4u; i += tg) own = added(own, rounded(k4[i], q4[i]));
+        } else {
+            for (uint i = tid; i < d; i += tg) own.x = added(own.x, rounded(k[i], q[i]));
+        }
+        s = sum_across(own, shared, sg, lane);
     }
-    s = simd_sum(s);
-    if (lane == 0u) part[sg] = s;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    s = simd_sum(lane < n_sg ? part[lane] : 0.0f) * scale;
-    const float g = signed_root_gate(s, 0.0f);
+    const float g = signed_root_gate(rounded(s, scale), 0.0f);
     device const float* v = values + (size_t)(row / streams) * d;
     for (uint i = tid; i < d; i += tg) {
         out[at + i] = v[i] * g;
@@ -198,13 +215,12 @@ pub(crate) fn encode_reduce(
     gate: At<'_>,
     out: At<'_>,
     s: Shape,
+    steps: Steps,
 ) -> Result<(), MetalError> {
     pipe(enc, dev, "q4x_reduce")?;
-    bind(
-        enc,
-        &[x, gate, out],
-        &[u(s.n), u(s.streams), u(s.d), f(s.mean())],
-    );
+    let apart = u(usize::from(steps == Steps::Apart));
+    let consts = [u(s.n), u(s.streams), u(s.d), f(s.mean()), apart];
+    bind(enc, &[x, gate, out], &consts);
     elementwise(enc, s.n * s.d);
     Ok(())
 }
@@ -230,14 +246,15 @@ pub(crate) fn encode_match(
     out: At<'_>,
     s: Shape,
 ) -> Result<(), MetalError> {
-    pipe(enc, dev, "q4x_match")?;
+    let pipe = ensure_pipeline(dev, QWEN4EXP_KERNEL_SRC, "q4x_match")?;
+    enc.setComputePipelineState(&pipe.0);
     let scale = 1.0 / (s.d as f32).sqrt();
     bind(
         enc,
         &[keys, queries, values, out],
         &[u(s.streams), u(s.d), f(scale)],
     );
-    dispatch_counted(enc, size(s.n * s.streams, 1), size(row_threads(s.d), 1));
+    each_summed_row(enc, &pipe.0, s.d, s.n * s.streams);
     Ok(())
 }
 
