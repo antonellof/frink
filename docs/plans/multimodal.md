@@ -1008,7 +1008,8 @@ the device arithmetic's rounding, measured:
 
   on values up to about 27, and against the CPU encoder the same to
   three digits (the CPU is libmtmd bit for bit). The bounds are 0.12
-  on the max and 0.015 on the mean. Each sabotage misses them: GELU
+  on the max and 0.015 on the mean, without tensor units; with them the
+  distances are printed and two other towers judge (#1199, below). Each sabotage misses them: GELU
   without its cubic term (max 0.10 to 0.54, mean 0.020 to 0.043 on
   every golden), the attention windows ignored (8.1), the M-RoPE's row
   and column swapped (7.2), its per-section divisor dropped (6.6),
@@ -1038,7 +1039,8 @@ the device arithmetic's rounding, measured:
   4.2e-3) and on Metal (`METAL_ENCODER_TOL` 3e-2: worst 2.02e-2, p50
   1.50e-2, max KL 2.8e-5), every token libmtmd's both times. Since #1160,
   over every golden: 5.3e-3 with the encoder on the host, and on Metal
-  2.8e-2 with tensor units and 2.3e-2 without. #1160 also gave
+  2.8e-2 with tensor units and 2.3e-2 without. Since #1199 the 3e-2
+  judges without tensor units only; with them the worst is 3.6e-2. #1160 also gave
   `qwen25vl_wide` another prompt: the old one's top two logits were 0.004
   apart at step 27, and libmtmd with its encoder on Metal left its CPU's
   tokens at step 22 with tensor units and at step 27 without;
@@ -1168,15 +1170,36 @@ caught.
     | wide | off | 1.39e-1 | 2.77e-1 | 7.0e-3 |
     | grid | off | 7.08e-2 | 1.42e-1 | 1.30e-2 |
 
-    With tensor units it stands in for the 0.12 of step 6b on the tower with
-    heads of 16: libmtmd's Metal is 0.13 from its own CPU there, and
-    its attention is not the one Frink runs. ggml-metal has no flash
-    attention for a head of 16, so libmtmd turns it off for the tower and
-    runs two plain products and a softmax, on the GPU.
+    `a_minicpmv_tower_on_metal_is_libmtmds_own_metal` holds a MiniCPM-V tower
+    the same way (`--v40 --head72`), and
+    `towers_with_a_flash_kernel_decode_as_libmtmds_own_metal` the logits of 32
+    greedy steps through both towers, the text model on the host:
+
+    | image | tensor units | libmtmd's last bits | limit | Frink |
+    |---|---|---|---|---|
+    | MiniCPM-V, tall | on | 9.45e-3 | 1.89e-2 | 2.3e-3 |
+    | small | on | 7.99e-3 | 1.60e-2 | 1.6e-3 |
+    | tall | off | 3.45e-3 | 6.90e-3 | 2.1e-3 |
+    | small | off | 3.16e-3 | 6.32e-3 | 1.1e-3 |
+    | logits, Qwen2.5-VL, `wide` | on | 2.00e-2 | 4.00e-2 | 5.2e-3 |
+    | `adjacent` | on | 1.18e-2 | 2.36e-2 | 3.6e-3 |
+    | `wide` | off | 2.39e-2 | 4.78e-2 | 4.9e-3 |
+    | `adjacent` | off | 2.40e-2 | 4.80e-2 | 3.7e-3 |
+    | logits, MiniCPM-V, `two` | on | 2.89e-3 | 5.78e-3 | 5.3e-4 |
+    | `two` | off | 4.71e-4 | 9.42e-4 | 4.7e-4 |
+
+    Sabotaged: GELU without its cubic term misses every limit on MiniCPM-V
+    and every one on the logits, and `grid`'s on the Qwen2.5-VL embedding, but
+    not `wide`'s (0.15). Activations staged in half with tensor units, which is
+    what #1199 removed, go past `grid`'s limit alone (0.23): on MiniCPM-V they
+    are 1.1e-2 away and on the logits at most 2.0e-2, inside the limits.
+
+    The towers of step 6b have heads of 8 and 16, for which ggml-metal has no
+    flash attention, so libmtmd turns it off for the whole tower and runs two
+    plain products and a softmax, on the GPU. Frink runs the flash form.
 
     **Which golden judges an image with tensor units** (#1199). Decided
-    before libmtmd was run with a flash kernel for these heads; the tests do not
-    follow it yet. It holds for every image, at the embedding and at the
+    before libmtmd was run with a flash kernel for these heads. It holds for every image, at the embedding and at the
     logits:
 
     1. Without tensor units nothing changes: libmtmd's CPU golden, 0.12 on an
@@ -1211,6 +1234,14 @@ caught.
     libmtmd alone with tensor units: 1.41e-1 (max) and 1.38e-2 (mean) on an
     embedding, 4.14e-2 on a logit. The shipped libmtmd, whose attention there is the
     plain one, is at most 1.32e-1, 1.29e-2 and 3.02e-2 from the same goldens.
+
+    Rule 4 then leaves all of them to the towers of 2. GELU without its
+    cubic term misses an embedding by as little as 5.6e-3 (max) and 1.1e-3
+    (mean), on Muse Glimmer, and is over the limits on 14 and on 24 of the 52
+    images; on the logits its smallest miss seen is 3.73e-2, and that of a wrong
+    position rule 4.17e-2. So with tensor units a fault in a family's own
+    ops shows in the distances printed, not in a limit: the run with
+    `FRINK_METAL_TENSOR=0` judges those, on any Mac.
 
     The kernel of 3 is `tools/oracle/flash_narrow.patch`, which goes onto a
     copy of the pin's sources, never the oracle's (`patch -p1 <
