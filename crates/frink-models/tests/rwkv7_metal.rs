@@ -159,23 +159,9 @@ const CASES: [MetalCase; 16] = [
     },
 ];
 
-/// The same of prompts in pieces, of 5, 5 and 2 tokens or of 20 and 20,
-/// against libllama's answer to the same pieces.
-///
-/// Batches of 5 are too few for a GEMM, whose tiles are in half precision, so
-/// nothing is rounded to less than single precision and the limit is the one of
-/// the CPU's goldens (`common/rwkv7.rs`), twice the spread.
-const PIECES: [(usize, MetalCase); 8] = [
-    (
-        5,
-        MetalCase {
-            file: "rwkv7_gpu",
-            tokens: 12,
-            prompt_row: [1.1e-5, 1.1e-5],
-            worst_row: [1.3e-5, 1.3e-5],
-            median_row: [7.6e-6, 7.6e-6],
-        },
-    ),
+/// The same of prompts in pieces of 20 and 20 tokens, against libllama's
+/// answer to the same pieces.
+const PIECES: [(usize, MetalCase); 4] = [
     (
         20,
         MetalCase {
@@ -184,16 +170,6 @@ const PIECES: [(usize, MetalCase); 8] = [
             prompt_row: [3.5e-3, 4.1e-3],
             worst_row: [3.5e-3, 4.1e-3],
             median_row: [5.4e-4, 6.2e-4],
-        },
-    ),
-    (
-        5,
-        MetalCase {
-            file: "rwkv7_gpu_q8",
-            tokens: 12,
-            prompt_row: [1.4e-5, 1.4e-5],
-            worst_row: [2.2e-5, 2.2e-5],
-            median_row: [9.1e-6, 9.1e-6],
         },
     ),
     (
@@ -207,16 +183,6 @@ const PIECES: [(usize, MetalCase); 8] = [
         },
     ),
     (
-        5,
-        MetalCase {
-            file: "arwkv7_gpu",
-            tokens: 12,
-            prompt_row: [1.0e-5, 1.0e-5],
-            worst_row: [1.4e-5, 1.4e-5],
-            median_row: [6.7e-6, 6.7e-6],
-        },
-    ),
-    (
         20,
         MetalCase {
             file: "arwkv7_gpu",
@@ -227,16 +193,6 @@ const PIECES: [(usize, MetalCase); 8] = [
         },
     ),
     (
-        5,
-        MetalCase {
-            file: "arwkv7_gpu_q8",
-            tokens: 12,
-            prompt_row: [1.4e-5, 1.4e-5],
-            worst_row: [1.8e-5, 1.8e-5],
-            median_row: [9.1e-6, 9.1e-6],
-        },
-    ),
-    (
         20,
         MetalCase {
             file: "arwkv7_gpu_q8",
@@ -244,6 +200,54 @@ const PIECES: [(usize, MetalCase); 8] = [
             prompt_row: [3.9e-3, 4.3e-3],
             worst_row: [3.9e-3, 4.3e-3],
             median_row: [6.2e-4, 6.1e-4],
+        },
+    ),
+];
+
+/// And in pieces of 5, 5 and 2. Batches of 5 are too few for a GEMM, whose
+/// tiles are in half precision, so nothing is rounded to less than single
+/// precision and the limit is the one of the CPU's goldens
+/// (`common/rwkv7.rs`), twice the spread. It is that on every GPU and does not
+/// go through `metal_limit` as well (ADR 0011: one or the other).
+const PIECES_OF_5: [(usize, MetalCase); 4] = [
+    (
+        5,
+        MetalCase {
+            file: "rwkv7_gpu",
+            tokens: 12,
+            prompt_row: [1.1e-5, 1.1e-5],
+            worst_row: [1.3e-5, 1.3e-5],
+            median_row: [7.6e-6, 7.6e-6],
+        },
+    ),
+    (
+        5,
+        MetalCase {
+            file: "rwkv7_gpu_q8",
+            tokens: 12,
+            prompt_row: [1.4e-5, 1.4e-5],
+            worst_row: [2.2e-5, 2.2e-5],
+            median_row: [9.1e-6, 9.1e-6],
+        },
+    ),
+    (
+        5,
+        MetalCase {
+            file: "arwkv7_gpu",
+            tokens: 12,
+            prompt_row: [1.0e-5, 1.0e-5],
+            worst_row: [1.4e-5, 1.4e-5],
+            median_row: [6.7e-6, 6.7e-6],
+        },
+    ),
+    (
+        5,
+        MetalCase {
+            file: "arwkv7_gpu_q8",
+            tokens: 12,
+            prompt_row: [1.4e-5, 1.4e-5],
+            worst_row: [1.8e-5, 1.8e-5],
+            median_row: [9.1e-6, 9.1e-6],
         },
     ),
 ];
@@ -267,6 +271,7 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
 fn a_prompt_in_pieces_is_llama_cpps_own_metal() {
     let _alone = alone();
     hold_pieces_to_libllamas_metal(&PIECES, load, metal_limit);
+    hold_pieces_to_libllamas_metal(&PIECES_OF_5, load, |twice| twice);
 }
 
 /// One command buffer and one wait a batch.

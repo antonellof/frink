@@ -50,13 +50,11 @@ fn load(name: &str) -> RwkvEngine {
 /// Limits from how far libllama's 64 copies with the last bit of every F32
 /// weight moved are from its answer, with tensor units and without: the
 /// prompt's row, the worst of the 32 rows and the median one, each prompt
-/// whole. Fixed before the device had a kernel for the model. On GitHub's
-/// virtual Mac they are doubled.
+/// whole. Fixed before the device had a kernel for the model.
 ///
-/// `rwkv6` is held to that spread itself. `rwkv6qwen2` is held to twice the
-/// spread of the mixed run: the copies move the weights and not the step the
-/// golden computes on a CPU, so they show nothing of how a GPU rounds it.
-const CASES: [MetalCase; 16] = [
+/// `rwkv6` is held to that spread itself, which `metal_limit` doubles on
+/// GitHub's virtual Mac.
+const CASES: [MetalCase; 8] = [
     MetalCase {
         file: "rwkv6_gpu",
         tokens: 12,
@@ -113,6 +111,16 @@ const CASES: [MetalCase; 16] = [
         worst_row: [6.4e-3, 4.8e-3],
         median_row: [1.6e-3, 1.4e-3],
     },
+];
+
+/// `rwkv6qwen2` is held to twice the spread of the mixed run, on every GPU:
+/// the copies move the weights and not the step the golden computes on a CPU,
+/// so they show nothing of how a GPU rounds it. On an M5 Max every answer,
+/// those in pieces too, is inside the spread itself: 0.91 of it at most.
+///
+/// What is twice the spread does not go through `metal_limit` as well (ADR
+/// 0011: one or the other).
+const MIXED: [MetalCase; 8] = [
     MetalCase {
         file: "rwkv6qwen2_gpu",
         tokens: 12,
@@ -172,22 +180,8 @@ const CASES: [MetalCase; 16] = [
 ];
 
 /// The same of prompts in pieces, of 5, 5 and 2 tokens or of 20 and 20,
-/// against libllama's answer to the same pieces.
-///
-/// Batches of 5 are too few for a GEMM, whose tiles are in half precision, so
-/// nothing is rounded to less than single precision and the limit is twice the
-/// spread for every file, as on the CPU.
-const PIECES: [(usize, MetalCase); 8] = [
-    (
-        5,
-        MetalCase {
-            file: "rwkv6_gpu",
-            tokens: 12,
-            prompt_row: [2.0e-5, 2.0e-5],
-            worst_row: [2.5e-5, 2.5e-5],
-            median_row: [1.2e-5, 1.2e-5],
-        },
-    ),
+/// against libllama's answer to the same pieces: these to the spread.
+const PIECES: [(usize, MetalCase); 2] = [
     (
         20,
         MetalCase {
@@ -199,16 +193,6 @@ const PIECES: [(usize, MetalCase); 8] = [
         },
     ),
     (
-        5,
-        MetalCase {
-            file: "rwkv6_gpu_q8",
-            tokens: 12,
-            prompt_row: [1.7e-5, 1.7e-5],
-            worst_row: [3.0e-5, 3.0e-5],
-            median_row: [1.1e-5, 1.1e-5],
-        },
-    ),
-    (
         20,
         MetalCase {
             file: "rwkv6_gpu_q8",
@@ -216,6 +200,33 @@ const PIECES: [(usize, MetalCase); 8] = [
             prompt_row: [5.2e-3, 6.3e-3],
             worst_row: [6.4e-3, 6.3e-3],
             median_row: [1.5e-3, 1.5e-3],
+        },
+    ),
+];
+
+/// And these to twice the spread, on every GPU: `rwkv6qwen2`'s as above, and
+/// batches of 5, which are too few for a GEMM, whose tiles are in half
+/// precision. Nothing is rounded to less than single precision in them, and the
+/// limit is the CPU's.
+const PIECES_TWICE: [(usize, MetalCase); 6] = [
+    (
+        5,
+        MetalCase {
+            file: "rwkv6_gpu",
+            tokens: 12,
+            prompt_row: [2.0e-5, 2.0e-5],
+            worst_row: [2.5e-5, 2.5e-5],
+            median_row: [1.2e-5, 1.2e-5],
+        },
+    ),
+    (
+        5,
+        MetalCase {
+            file: "rwkv6_gpu_q8",
+            tokens: 12,
+            prompt_row: [1.7e-5, 1.7e-5],
+            worst_row: [3.0e-5, 3.0e-5],
+            median_row: [1.1e-5, 1.1e-5],
         },
     ),
     (
@@ -271,6 +282,7 @@ fn batches(case: &MetalCase) -> Vec<usize> {
 fn a_greedy_decode_is_llama_cpps_own_metal() {
     let _alone = alone();
     hold_to_libllamas_metal(&CASES, load, metal_limit, batches);
+    hold_to_libllamas_metal(&MIXED, load, |twice| twice, batches);
 }
 
 /// The same where a batch starts from the state of the one before.
@@ -279,6 +291,7 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
 fn a_prompt_in_pieces_is_llama_cpps_own_metal() {
     let _alone = alone();
     hold_pieces_to_libllamas_metal(&PIECES, load, metal_limit);
+    hold_pieces_to_libllamas_metal(&PIECES_TWICE, load, |twice| twice);
 }
 
 /// One command buffer and one wait a batch.
