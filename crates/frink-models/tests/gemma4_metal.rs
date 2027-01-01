@@ -20,10 +20,9 @@
 
 mod common;
 
-use common::engine_golden::{
-    cut, greedy_of, median_row, metal_limit, read_golden, worst_rows, STEPS,
-};
-use common::{argmax, graph_fixture_path, pin_backend, worst_vs, Backend};
+use common::engine_golden::metal_limit;
+use common::metal_cases::{hold_to_libllamas_metal, whole_and_40_by_20, MetalCase};
+use common::{graph_fixture_path, pin_backend, Backend};
 use frink_gguf::GgufFile;
 use frink_metal::metal_waits_on_this_thread;
 use frink_models::gemma4_gguf_loader::load_gemma4_engine;
@@ -47,17 +46,9 @@ fn load(name: &str) -> Gemma4Engine {
 /// at 2.1e-3 and 7.4e-4 on an M5 Max without its tensor units. Twice would let
 /// most prompts fed a token at a time pass;
 /// [`a_prompt_is_one_submission_a_ubatch`] catches those on every GPU.
-struct Case {
-    file: &'static str,
-    tokens: usize,
-    prompt_row: [f32; 2],
-    worst_row: [f32; 2],
-    median_row: [f32; 2],
-}
-
-const CASES: [Case; 12] = [
+const CASES: [MetalCase; 12] = [
     // The layers' products round, the attention does not.
-    Case {
+    MetalCase {
         file: "gemma4_wide",
         tokens: 12,
         prompt_row: [2.2e-3, 3.3e-3],
@@ -65,14 +56,14 @@ const CASES: [Case; 12] = [
         median_row: [9.1e-4, 8.7e-4],
     },
     // The attention too.
-    Case {
+    MetalCase {
         file: "gemma4_wide",
         tokens: 20,
         prompt_row: [4.8e-3, 4.2e-3],
         worst_row: [1.6e-2, 1.1e-2],
         median_row: [2.9e-3, 2.5e-3],
     },
-    Case {
+    MetalCase {
         file: "gemma4_wide",
         tokens: 40,
         prompt_row: [5.4e-3, 6.5e-3],
@@ -80,7 +71,7 @@ const CASES: [Case; 12] = [
         median_row: [2.9e-3, 2.9e-3],
     },
     // Two ubatches, 512 and 88: nothing of the first is read but its K/V.
-    Case {
+    MetalCase {
         file: "gemma4_wide",
         tokens: 600,
         prompt_row: [6.0e-3, 5.0e-3],
@@ -88,56 +79,56 @@ const CASES: [Case; 12] = [
         median_row: [1.8e-3, 1.8e-3],
     },
     // V is K's product on the full layers.
-    Case {
+    MetalCase {
         file: "gemma4_wide_kv_as_v",
         tokens: 12,
         prompt_row: [2.8e-3, 3.1e-3],
         worst_row: [2.9e-3, 3.1e-3],
         median_row: [1.0e-3, 1.0e-3],
     },
-    Case {
+    MetalCase {
         file: "gemma4_wide_kv_as_v",
         tokens: 20,
         prompt_row: [8.8e-3, 8.1e-3],
         worst_row: [8.8e-3, 9.8e-3],
         median_row: [1.9e-3, 1.9e-3],
     },
-    Case {
+    MetalCase {
         file: "gemma4_wide_kv_as_v",
         tokens: 40,
         prompt_row: [8.9e-3, 1.1e-2],
         worst_row: [8.9e-3, 1.1e-2],
         median_row: [2.7e-3, 2.4e-3],
     },
-    Case {
+    MetalCase {
         file: "gemma4_wide_kv_as_v",
         tokens: 600,
         prompt_row: [5.2e-3, 5.2e-3],
         worst_row: [5.2e-3, 5.6e-3],
         median_row: [1.8e-3, 1.7e-3],
     },
-    Case {
+    MetalCase {
         file: "gemma4_q8",
         tokens: 12,
         prompt_row: [3.2e-3, 3.4e-3],
         worst_row: [3.9e-3, 4.0e-3],
         median_row: [1.2e-3, 1.2e-3],
     },
-    Case {
+    MetalCase {
         file: "gemma4_q8",
         tokens: 20,
         prompt_row: [1.9e-2, 1.5e-2],
         worst_row: [1.9e-2, 1.5e-2],
         median_row: [3.8e-3, 3.6e-3],
     },
-    Case {
+    MetalCase {
         file: "gemma4_q8",
         tokens: 40,
         prompt_row: [1.3e-2, 7.5e-3],
         worst_row: [1.8e-2, 1.3e-2],
         median_row: [4.5e-3, 4.4e-3],
     },
-    Case {
+    MetalCase {
         file: "gemma4_q8",
         tokens: 600,
         prompt_row: [9.9e-3, 7.7e-3],
@@ -151,40 +142,7 @@ const CASES: [Case; 12] = [
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
-    let simd = usize::from(!frink_metal::gemm_on_tensor_units());
-    let mut wrong = Vec::new();
-    for case in &CASES {
-        let engine = load(case.file);
-        let name = format!("{}_metal_{}{}", case.file, case.tokens, ["", "_simd"][simd]);
-        let g = read_golden(&name);
-        assert_eq!(g.prompt.len(), case.tokens, "{name}");
-        let limits =
-            [case.prompt_row, case.worst_row, case.median_row].map(|l| metal_limit(l[simd]));
-        let batches: &[usize] = if case.tokens == 40 {
-            &[40, 20]
-        } else {
-            &[case.tokens]
-        };
-        for &rows in batches {
-            let got = greedy_of(&name, &engine, &g.prompt, &cut(&g.prompt, rows), STEPS);
-            let far = [
-                worst_vs(&got[0], &g.logits[0]),
-                worst_rows(&got, &g.logits),
-                median_row(&got, &g.logits, &name),
-            ];
-            let tokens: Vec<usize> = got.iter().map(|r| argmax(r)).collect();
-            let shown = [far, limits].map(|f| f.map(|x| format!("{x:.1e}")).join(" "));
-            let line = format!(
-                "{name} by {rows}: prompt, worst, median row {}",
-                shown.join(" of ")
-            );
-            eprintln!("{line}, tokens {}", tokens == g.tokens);
-            if tokens != g.tokens || far.iter().zip(limits).any(|(f, l)| f.is_nan() || *f >= l) {
-                wrong.push(line);
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    hold_to_libllamas_metal(&CASES, load, metal_limit, whole_and_40_by_20);
 }
 
 /// One command buffer and one wait a ubatch, whatever the file's matrices are

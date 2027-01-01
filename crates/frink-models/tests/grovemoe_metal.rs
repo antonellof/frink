@@ -15,7 +15,8 @@
 #![cfg(feature = "metal")]
 
 mod common;
-use common::engine_golden::{greedy, read_golden, STEPS};
+use common::engine_golden::{greedy, metal_limit, read_golden, STEPS};
+use common::metal_cases::{hold_to_libllamas_metal, whole, MetalCase};
 use common::{argmax, load_graph_fixture, pin_backend, worst_vs, Backend};
 use frink_models::Decoder;
 
@@ -60,4 +61,49 @@ fn both_banks_on_metal_match_llama_cpps_metal() {
         tokens as f32 / steps as f32
     );
     assert!(tokens >= steps * PER_LAYER, "{tokens} dispatches");
+}
+
+/// Past 8 rows ggml-metal multiplies a prompt in its GEMM, which the six tokens
+/// above do not reach (#1201). It stops at 31: from 32 rows libllama aborts on
+/// this file, since ggml-metal has no batched routed product for 3 experts a token.
+///
+/// libllama alone chose each prompt: the first seed of `aperiodic_prompt` on
+/// which the 64 copies of the file's F32 twin keep every token and which
+/// passes `tools/oracle/choice_margin.py`: every expert taken leads by at least
+/// twice what its scores move between tensor units on and off. No seed up to
+/// 64 held at all three lengths, so each has its own: 2, 4 and 7. Without the
+/// second condition a prompt can be a near tie in the router, which the copies
+/// do not show: that is what the 20 tokens of #1201 were.
+///
+/// Sabotage: feed the prompt a token at a time; red at all three lengths.
+const LONGER: [MetalCase; 3] = [
+    MetalCase {
+        file: "grovemoe_q8",
+        tokens: 12,
+        prompt_row: [7.7e-3, 1.2e-2],
+        worst_row: [3.1e-2, 2.8e-2],
+        median_row: [3.4e-3, 3.1e-3],
+    },
+    MetalCase {
+        file: "grovemoe_q8",
+        tokens: 20,
+        prompt_row: [2.3e-2, 1.3e-2],
+        worst_row: [2.3e-2, 1.3e-2],
+        median_row: [2.9e-3, 3.7e-3],
+    },
+    MetalCase {
+        file: "grovemoe_q8",
+        tokens: 31,
+        prompt_row: [1.5e-2, 1.3e-2],
+        worst_row: [1.7e-2, 1.3e-2],
+        median_row: [3.0e-3, 2.4e-3],
+    },
+];
+
+/// llama.cpp's tokens, and its logits within its own spread.
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn a_longer_prompt_is_llama_cpps_own_metal() {
+    pin_backend(Backend::Metal);
+    hold_to_libllamas_metal(&LONGER, load_graph_fixture, metal_limit, whole);
 }
