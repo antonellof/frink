@@ -280,9 +280,7 @@ fn run_engine<E: Engine>(
     // An image's rows count, though they advance the position by less.
     let prompt_rows = with_images.as_ref().map_or(tokens.len(), |t| t.rows);
     let vocab_size = Engine::vocab_size(&engine);
-    if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
-        anyhow::bail!("prompt token {bad} outside vocab_size {vocab_size}");
-    }
+    super::prompt::check_vocab(&tokens, vocab_size)?;
     super::prompt::check_fits(prompt_rows, ctx_size)?;
 
     // An encoder's prompt is not in the cache: the decoder's text is there,

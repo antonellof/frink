@@ -95,6 +95,15 @@ pub(super) fn prompt_tokens(
     Ok((tokens, None))
 }
 
+/// Refuses a prompt with an id the model has no row for, before an engine
+/// reads that row. `frink parity --tokens` asks it too.
+pub(crate) fn check_vocab(tokens: &[usize], vocab_size: usize) -> anyhow::Result<()> {
+    if let Some(&bad) = tokens.iter().find(|&&t| t >= vocab_size) {
+        anyhow::bail!("prompt token {bad} outside vocab_size {vocab_size}");
+    }
+    Ok(())
+}
+
 /// Refuses a prompt of `rows` cache rows that leaves no room to
 /// generate in a context of `ctx_size`.
 pub(super) fn check_fits(rows: usize, ctx_size: usize) -> anyhow::Result<()> {
