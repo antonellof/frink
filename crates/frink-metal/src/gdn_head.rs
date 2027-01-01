@@ -63,9 +63,27 @@ impl HeadShape {
     }
 }
 
-pub const GDN_HEAD_KERNEL_SRC: &str = r#"
+pub const GDN_HEAD_KERNEL_SRC: &str = concat!(
+    r#"
 #include <metal_stdlib>
 using namespace metal;
+"#,
+    rounded_msl!(),
+    r#"
+// A window by its taps, the newest input last (ops.cpp:9598-9603): by fours as
+// kernel_ssm_conv_f32_f32_4, or by one where the taps are no multiple.
+static inline float gdn_taps(thread const float* x, device const float* t, uint n) {
+    float acc = 0.0f;
+    if (n % 4u == 0u) {
+        for (uint i = 0u; i < n; i += 4u) {
+            acc += dot(float4(x[i], x[i + 1u], x[i + 2u], x[i + 3u]),
+                       float4(t[i], t[i + 1u], t[i + 2u], t[i + 3u]));
+        }
+        return acc;
+    }
+    for (uint i = 0u; i < n; ++i) acc += x[i] * t[i];
+    return acc;
+}
 
 // `frink_core::mamba2::conv_step` followed by SiLU, one thread per
 // convolution channel, over `rows` consecutive tokens of `width` each
@@ -106,24 +124,15 @@ kernel void gdn_conv_silu(
     device const float* t = taps + (size_t)c * d_conv;
     for (uint r = 0; r < rows; ++r) {
         const float xc = x[(size_t)r * x_stride + c];
-        // ops.cpp:9598-9603: a float accumulator over the window in
-        // order, the newest input last, which is the order the host
-        // keeps too.
-        float acc = 0.0f;
-        for (uint i = 0; i + 1 < d_conv; ++i) {
-            acc += window[i] * t[i];
-        }
-        acc += xc * t[d_conv - 1];
+        window[d_conv - 1] = xc;
+        float acc = gdn_taps(window, t, d_conv);
         if (has_bias != 0u) {
-            acc = acc + bias[c];
+            acc = added(acc, bias[c]);
         }
         out[(size_t)r * width + c] = acc / (1.0f + exp(-acc));
-        // Drop the oldest row, append `x`.
-        for (uint i = 0; i + 2 < d_conv; ++i) {
+        // Drop the oldest row.
+        for (uint i = 0; i + 1 < d_conv; ++i) {
             window[i] = window[i + 1];
-        }
-        if (d_conv > 1) {
-            window[d_conv - 2] = xc;
         }
     }
     for (uint i = 0; i + 1 < d_conv; ++i) {
@@ -161,16 +170,16 @@ kernel void gdn_conv_silu_par(
     const uint c = i - r * width;
     device const float* t = taps + (size_t)c * d_conv;
     const int reach = int((d_conv - 1u) * dilation);
-    float acc = 0.0f;
+    float window[8];
     for (uint j = 0; j + 1 < d_conv; ++j) {
         const int src = int(r + j * dilation) - reach;
-        const float v = src < 0 ? state[(size_t)(reach + src) * width + c]
-                                : x[(size_t)src * x_stride + c];
-        acc += v * t[j];
+        window[j] = src < 0 ? state[(size_t)(reach + src) * width + c]
+                            : x[(size_t)src * x_stride + c];
     }
-    acc += x[(size_t)r * x_stride + c] * t[d_conv - 1];
+    window[d_conv - 1] = x[(size_t)r * x_stride + c];
+    float acc = gdn_taps(window, t, d_conv);
     if (has_bias != 0u) {
-        acc = acc + bias[c];
+        acc = added(acc, bias[c]);
     }
     out[(size_t)r * width + c] = acc / (1.0f + exp(-acc));
 }
@@ -270,7 +279,8 @@ kernel void gdn_gates(
     const float sp = (z > 20.0f) ? z : log(1.0f + exp(z));
     g_out[h] = sp * a[hd];
 }
-"#;
+"#
+);
 
 /// The causal convolution and its SiLU for one token, in `encoder`.
 pub fn encode_conv_silu(

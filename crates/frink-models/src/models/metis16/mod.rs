@@ -1,5 +1,5 @@
 //! `metis16`: `src/models/metis16.cpp` at the pin (`447c7e64`), on its own
-//! engine, on the host CPU.
+//! engine, on the host CPU or whole on Metal ([`metal`]).
 //!
 //! The stored layers, each an attention or a Mamba-2 one and then experts in a
 //! latent width, run `metis.pass_count` times over. What holds them together:
@@ -14,22 +14,28 @@
 //! The memory, its features and the continuation start over with every token.
 //! What a sequence carries is, for every layer of every pass, its K and V rows
 //! or Mamba-2's two states. A recurrent state is never cut back to an earlier
-//! position, and nothing but [`graph::forward`] writes one.
+//! position, and nothing but [`graph::forward`] writes one. Where a sequence
+//! runs, on the host or on the device, is settled when it starts.
 
 mod graph;
 mod load;
 mod memory;
+#[cfg(feature = "metal")]
+mod metal;
 mod mixer;
 mod moe;
 #[cfg(test)]
 mod tests;
+
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Arc;
 
 use frink_core::attention::{AttnGraph, FlashAttn};
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
-use crate::decoder::ExpertBacking;
+use crate::decoder::{ExpertBacking, StepFailed};
 use crate::engine::{Engine, ExpertMap, Placement};
 use crate::learned_streams;
 use crate::models::deepseek4::graph::N_UBATCH;
@@ -87,11 +93,11 @@ pub struct Metis16Layer {
 pub struct Metis16Weights {
     pub tok_embd: WeightMatrix,
     /// `stream_embd`, `[n_stream][n_embd]`: what sets the streams apart.
-    pub stream_embd: Vec<f32>,
+    pub stream_embd: Arc<[f32]>,
     pub layers: Vec<Metis16Layer>,
     pub memory: memory::DepthMemory,
     pub continuation: memory::Continuation,
-    pub output_norm: Vec<f32>,
+    pub output_norm: Arc<[f32]>,
     /// `output.weight`, or `None` where the embedding is the head.
     pub output: Option<WeightMatrix>,
 }
@@ -105,12 +111,36 @@ pub struct Metis16Engine {
     pub kv_dtype: KvDtype,
     /// `-fa`, `auto` by default (`frink_core::attention::FlashAttn`).
     pub flash_attn: FlashAttn,
+    /// What the device run reads beside the weights, or why it cannot
+    /// take this file; built on first use.
+    #[cfg(feature = "metal")]
+    pub(crate) device_plan: std::sync::OnceLock<Result<metal::DevicePlan, &'static str>>,
+    /// For tests: the batch, counted from 1 over every sequence, that is
+    /// reported as failed by the device. 0 is none.
+    #[doc(hidden)]
+    pub fail_batch: AtomicUsize,
 }
 
-/// One sequence's history: a cache for every layer of every pass.
+/// One sequence's history: a cache for every layer of every pass. With
+/// `device` set it is there, and `layers` is empty.
 pub struct Metis16State {
     n_past: usize,
     layers: Vec<mixer::LayerCache>,
+    #[cfg(feature = "metal")]
+    device: Option<frink_metal::metis16::Metis16Device>,
+    /// Set by the batch the device did not finish, and by a device with no
+    /// room for the sequence. No batch runs after it, here or on the host.
+    failed: Option<StepFailed>,
+}
+
+impl Metis16State {
+    /// Whether the sequence runs on the device.
+    pub fn on_device(&self) -> bool {
+        #[cfg(feature = "metal")]
+        return self.device.is_some();
+        #[cfg(not(feature = "metal"))]
+        false
+    }
 }
 
 impl Metis16Engine {
@@ -147,7 +177,26 @@ impl Metis16Engine {
             })
     }
 
-    /// Resolves every kernel the engine takes, before the registry is
+    /// Why a sequence would not run on the device this build has.
+    fn refused(&self) -> Option<&'static str> {
+        #[cfg(feature = "metal")]
+        return self.device_refusal();
+        #[cfg(not(feature = "metal"))]
+        None
+    }
+
+    /// Refuses, by what is missing, an offload that was asked for and
+    /// that a sequence would not get. Ask after `kv_dtype` is set.
+    pub fn require_device(&self) -> Result<(), String> {
+        crate::offload::whole_on_metal("Metis 1.6", || self.refused())
+    }
+
+    /// Counts a batch towards `fail_batch`, and whether this is the one.
+    fn batch_fails(&self) -> bool {
+        self.fail_batch.load(Relaxed) > 0 && self.fail_batch.fetch_sub(1, Relaxed) == 1
+    }
+
+    /// Resolves every kernel the engine takes on the host, before the registry is
     /// sealed. Call under a [`HostScope`].
     fn probe_kernels(&self) {
         if !reg::enabled() {
@@ -174,11 +223,25 @@ impl Engine for Metis16Engine {
     type State = Metis16State;
 
     fn new_state(&self) -> Metis16State {
-        let passes = (0..self.hp.n_pass).flat_map(|_| &self.weights.layers);
-        Metis16State {
+        #[cfg(feature = "metal")]
+        let (device, failed) = match metal::new_device(self) {
+            Ok(device) => (device, None),
+            Err(why) => (None, Some(StepFailed::Device(why))),
+        };
+        #[cfg(not(feature = "metal"))]
+        let failed = None;
+        let mut state = Metis16State {
             n_past: 0,
-            layers: passes.map(|l| l.mixer.new_cache(self.kv_dtype)).collect(),
+            layers: Vec::new(),
+            #[cfg(feature = "metal")]
+            device,
+            failed,
+        };
+        if !state.on_device() {
+            let passes = (0..self.hp.n_pass).flat_map(|_| &self.weights.layers);
+            state.layers = passes.map(|l| l.mixer.new_cache(self.kv_dtype)).collect();
         }
+        state
     }
 
     fn vocab_size(&self) -> usize {
@@ -188,7 +251,11 @@ impl Engine for Metis16Engine {
     /// The stored layers: a token counts in each once a pass.
     fn expert_map(&self) -> ExpertMap {
         let blocks = self.weights.layers.iter().map(|l| Some(&l.moe.routed));
-        ExpertMap::of(blocks, Placement::host_only())
+        ExpertMap::of(blocks, Placement::whole_or_host(|| self.refused()))
+    }
+
+    fn failure<'s>(&self, state: &'s Metis16State) -> Option<&'s StepFailed> {
+        state.failed.as_ref()
     }
 
     fn widest_layer_macs(&self) -> Option<usize> {
@@ -219,6 +286,9 @@ impl Engine for Metis16Engine {
             last = frink_core::par::decode_step(self.widest_layer_macs(), || {
                 graph::forward(self, chunk, pos, state, i + 1 == n_chunks)
             });
+            if state.failed.is_some() {
+                return Vec::new();
+            }
         }
         last
     }

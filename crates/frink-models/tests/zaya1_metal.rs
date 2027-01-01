@@ -16,13 +16,11 @@
 
 mod common;
 
-use std::sync::atomic::Ordering::Relaxed;
-
 use common::engine_golden::{aperiodic_prompt_of, metal_limit, worst_rows};
 use common::metal_cases::{hold_to_libllamas_metal, MetalCase};
-use common::{pin_backend, Backend};
+use common::{device_run, pin_backend, Backend};
 use frink_core::kv_store::KvDtype;
-use frink_metal::{metal_encode_stats, metal_waits_on_this_thread};
+use frink_metal::metal_encode_stats;
 use frink_models::routing_watch::Watching;
 use frink_models::{Engine, Zaya1Engine};
 
@@ -135,91 +133,30 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
     hold_to_libllamas_metal(&CASES, load, metal_limit, batches);
 }
 
-/// One command buffer and one wait a batch, whatever its width, and a
-/// prompt past one ubatch is cut by [`Engine::prefill`] itself.
 #[test]
 #[ignore = "needs Metal"]
 fn a_batch_is_one_submission() {
     let _alone = alone();
-    let prompt = aperiodic_prompt_of(600);
     for name in FILES {
-        let engine = load(name);
-        // The engine's steps run on a worker, and stay on it when they are
-        // called from one.
-        let waits = |f: &mut (dyn FnMut() + Send)| {
-            frink_core::par::decode_step(None, || {
-                let before = metal_waits_on_this_thread();
-                f();
-                metal_waits_on_this_thread() - before
-            })
-        };
-        for (rows, want) in [(1, 1), (2, 1), (12, 1), (40, 1), (512, 1), (600, 2)] {
-            let mut state = engine.new_state();
-            let n = waits(&mut || drop(engine.prefill(&prompt[..rows], 0, &mut state)));
-            assert_eq!(n, want, "{name}: {rows} rows");
-            let n = waits(&mut || drop(engine.forward_token(3, rows, &mut state)));
-            assert_eq!(n, 1, "{name}: a token after {rows}");
-        }
+        device_run::a_batch_is_one_submission(name, &load(name));
     }
 }
 
-/// Sequences share the engine and nothing else: two fed in turns answer to
-/// the bit as each does alone, and so does one started after another was
-/// dropped half way.
 #[test]
 #[ignore = "needs Metal"]
 fn sequences_do_not_meet() {
     let _alone = alone();
-    let tokens = aperiodic_prompt_of(80);
     for name in FILES {
-        let engine = load(name);
-        let feeds = [(&tokens[..50], 20), (&tokens[30..], 12)];
-        let step = |(tokens, cut): (&[usize], usize), i: usize, state: &mut _| match i {
-            0 => engine.prefill(&tokens[..cut], 0, state),
-            i => engine.forward_token(tokens[cut + i - 1], cut + i - 1, state),
-        };
-        let alone: [Vec<Vec<f32>>; 2] = feeds.map(|feed| {
-            let mut state = engine.new_state();
-            (0..30).map(|i| step(feed, i, &mut state)).collect()
-        });
-        let mut states = [engine.new_state(), engine.new_state()];
-        let mut turns: [Vec<Vec<f32>>; 2] = Default::default();
-        for i in 0..30 {
-            for ((feed, state), rows) in feeds.into_iter().zip(&mut states).zip(&mut turns) {
-                rows.push(step(feed, i, state));
-            }
-        }
-        assert!(turns == alone, "{name}: in turns");
-        let mut dropped = engine.new_state();
-        engine.prefill(&tokens, 0, &mut dropped);
-        drop(dropped);
-        let mut state = engine.new_state();
-        let after: Vec<_> = (0..30).map(|i| step(feeds[0], i, &mut state)).collect();
-        assert!(after == alone[0], "{name}: after another");
+        device_run::sequences_do_not_meet(name, &load(name));
     }
 }
 
-/// A batch the device did not finish ends its own sequence, by name, and
-/// no other.
 #[test]
 #[ignore = "needs Metal"]
 fn a_failed_batch_ends_its_own_sequence() {
     let _alone = alone();
     let engine = load("zaya1_gpu");
-    let prompt = aperiodic_prompt_of(20);
-    let (mut failed, mut other) = (engine.new_state(), engine.new_state());
-    engine.prefill(&prompt, 0, &mut failed);
-    engine.prefill(&prompt, 0, &mut other);
-    engine.fail_batch.store(1, Relaxed);
-    assert!(engine.forward_token(3, 20, &mut failed).is_empty());
-    let why = engine.failure(&failed).expect("named").to_string();
-    assert!(why.contains("a test said so"), "{why}");
-    assert!(engine.prefill(&[4, 5], 21, &mut failed).is_empty());
-    assert!(engine.failure(&other).is_none());
-    let row = engine.forward_token(3, 20, &mut other);
-    let mut fresh = engine.new_state();
-    engine.prefill(&prompt, 0, &mut fresh);
-    assert!(!row.is_empty() && row == engine.forward_token(3, 20, &mut fresh));
+    device_run::a_failed_batch_ends_its_own_sequence(&engine, &engine.fail_batch);
 }
 
 /// What the device does not serve is named, and such a sequence runs on the
