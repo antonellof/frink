@@ -98,9 +98,14 @@ const MIN_SERVED: usize = 49;
 /// - `quark_wide_q8`: declined as `quark_q8` is, 995 submissions. Within
 ///   rounding on lavapipe (2027-01-01): worst 5.0e-3 against a bound of
 ///   3.0e-2.
+/// - `llama_gpu_q8_bias`: the stack has no site for the biases of an FFN, so
+///   it declines both layers, and each Q8_0 matrix is a submission of its
+///   own. Within rounding on lavapipe (2027-01-01): worst 4.0e-3 against a
+///   bound of 8.4e-2.
 pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "gemma_kv_q8",
     "grovemoe_q8",
+    "llama_gpu_q8_bias",
     "llama_q2k",
     "llama_q3k",
     "llama_q41",
