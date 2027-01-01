@@ -365,6 +365,15 @@ fn act_bytes(caps: &PrefillScratchCaps) -> usize {
 }
 
 impl PrefillScratch {
+    /// What a step of the streams may write over: nothing a layer holds from
+    /// one of them to the next.
+    pub(super) fn free(&self) -> crate::altup::Free<'_> {
+        crate::altup::Free {
+            hidden: [&self.x2, &self.o],
+            wide: [&self.gate, &self.up],
+        }
+    }
+
     pub(super) fn fits(&self, caps: &PrefillScratchCaps) -> bool {
         self.batch_cap >= caps.batch
             && self.hidden_cap >= caps.hidden

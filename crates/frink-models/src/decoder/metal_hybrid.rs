@@ -521,6 +521,7 @@ impl Decoder {
                 post_ffn_norm: None,
                 per_layer: None,
                 out_scale: None,
+                streams: None,
                 residual_scale: self.config.residual_scale,
             });
         }
@@ -553,6 +554,7 @@ impl Decoder {
             folded.as_ref().is_some_and(FoldedLmHead::argmax_only),
             None,
             plan.gelu,
+            None,
             None,
         );
         drop(layers);

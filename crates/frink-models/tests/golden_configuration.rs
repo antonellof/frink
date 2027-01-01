@@ -27,6 +27,14 @@ const ELSEWHERE: &[(&str, &str)] = &[
         "libllama's Metal build, at its default configuration",
     ),
     (
+        "gemma3n_metal",
+        "libllama's own Metal, flash attention on auto, over an f16 cache",
+    ),
+    (
+        "gemma3n_metal_f32_tiles",
+        "libllama's own Metal, flash attention on auto, over an f16 cache",
+    ),
+    (
         "gemma4_metal",
         "libllama's own Metal, flash attention on, over an f16 cache",
     ),

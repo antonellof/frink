@@ -140,6 +140,7 @@ fn dense_layer_metal<'a>(
         post_ffn_norm: None,
         per_layer: None,
         out_scale: None,
+        streams: None,
         residual_scale: None,
     }
 }
@@ -225,6 +226,7 @@ fn a_decode_stack_ropes_each_layer_with_its_own_freq_factors() {
             None,
             false,
             None,
+            None,
         )
         .expect("decode stack");
 
@@ -269,6 +271,7 @@ fn a_decode_stack_ropes_each_layer_with_its_own_freq_factors() {
             false,
             None,
             false,
+            None,
             None,
         )
         .expect("decode stack, one set");
@@ -377,6 +380,7 @@ fn a_decode_stack_leaves_a_layer_with_no_rope_unrotated() {
             None,
             false,
             None,
+            None,
         )
         .expect("decode stack");
 
@@ -420,6 +424,7 @@ fn a_decode_stack_leaves_a_layer_with_no_rope_unrotated() {
             false,
             None,
             false,
+            None,
             None,
         )
         .expect("decode stack, everything rotated");

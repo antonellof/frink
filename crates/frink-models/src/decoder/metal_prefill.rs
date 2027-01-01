@@ -343,6 +343,7 @@ impl Decoder {
             gelu,
             self.metal_score(),
             None,
+            None,
             frink_metal::attn::OutputRows::All,
         )
         .ok()?;
@@ -404,6 +405,7 @@ impl Decoder {
                 layer_idx: li as u32,
                 per_layer: None,
                 out_scale: None,
+                streams: None,
             });
         }
         Some(prefill_layers)

@@ -17,6 +17,7 @@
 //! | weightless RMSNorm on V                   | `AttnExtras::v_norm` of ones        |
 //! | per-layer embeddings and their gate       | `PleInputMetal`, `PerLayerGateMetal`|
 //! | `layer_output_scale`                      | `out_scale`                         |
+//! | Gemma 3n's streams, Laurel, sparse gate   | `AltupMetal`, `LayerAltupMetal` |
 //! | sandwich norms, GELU FFN, logit softcap   | already there                       |
 //!
 //! The whole prompt is batched: the prefill attention kernels take the
@@ -28,12 +29,14 @@
 use frink_core::matmul::{rms_norm, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_metal::attn::{
-    AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal, LayerKv, MetalKvBuffers, OutputRows,
-    PerLayerGateMetal, PleInputMetal, PrefillDenseLayerMetal, PrefillFfnMetal, Score, TokenMixer,
+    AltupMetal, AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal, LayerKv, MetalKvBuffers,
+    OutputRows, PerLayerGateMetal, PleInputMetal, PrefillDenseLayerMetal, PrefillFfnMetal, Score,
+    TokenMixer,
 };
 use frink_metal::rope::{LayerRope, MetalRope, MetalRopeLayout};
 
 use crate::gemma4_engine::{Gemma4DecodeState, Gemma4Engine};
+use crate::metal_launch::{gemm, matvec};
 
 /// Largest prompt chunk one prefill command buffer takes.
 const PREFILL_CHUNK: usize = 512;
@@ -160,7 +163,7 @@ impl Gemma4Engine {
     /// Every layer as the decode stack takes it, or `None` when some
     /// projection has no Metal matvec (the host body then serves).
     fn decode_layers(&self) -> Option<Vec<DenseLayerMetal<'_>>> {
-        let mv = crate::metal_launch::matvec;
+        let mv = matvec;
         let mut out = Vec::with_capacity(self.hp.n_layer);
         for (il, l) in self.weights.layers.iter().enumerate() {
             let a = &l.attn;
@@ -202,6 +205,10 @@ impl Gemma4Engine {
                     _ => None,
                 },
                 out_scale: l.out_scale,
+                streams: match &l.streams {
+                    Some(s) => Some(s.on_metal(self.hp.ffn_dim(il), mv)?),
+                    None => None,
+                },
                 residual_scale: None,
             });
         }
@@ -210,7 +217,7 @@ impl Gemma4Engine {
 
     /// Every layer as the prefill stack takes it.
     fn prefill_layers(&self) -> Option<Vec<PrefillDenseLayerMetal<'_>>> {
-        let mm = crate::metal_launch::gemm;
+        let mm = gemm;
         let mut out = Vec::with_capacity(self.hp.n_layer);
         for (il, l) in self.weights.layers.iter().enumerate() {
             let a = &l.attn;
@@ -248,6 +255,10 @@ impl Gemma4Engine {
                     _ => None,
                 },
                 out_scale: l.out_scale,
+                streams: match &l.streams {
+                    Some(s) => Some(s.on_metal(self.hp.ffn_dim(il), mm)?),
+                    None => None,
+                },
             });
         }
         Some(out)
@@ -277,6 +288,18 @@ impl Gemma4Engine {
         }))
     }
 
+    /// The way into Gemma 3n's streams and out of them, `Some(None)` for a
+    /// file without, and `None` when a matrix has no launch.
+    fn streams_on_metal<'a, L>(
+        &'a self,
+        launch: impl Fn(&'a WeightMatrix) -> Option<L>,
+    ) -> Option<Option<AltupMetal<L>>> {
+        match &self.weights.streams {
+            Some(s) => s.on_metal(launch).map(Some),
+            None => Some(None),
+        }
+    }
+
     /// Does this engine run on the Metal stacks at all? For the kernel
     /// registry and the tests; the forward paths ask the same questions
     /// each call and fall back per call.
@@ -285,9 +308,11 @@ impl Gemma4Engine {
         self.metal_rope().is_some()
             && self.decode_layers().is_some()
             && self.prefill_layers().is_some()
-            && crate::metal_launch::matvec(&self.weights.output_head).is_some()
-            && self.ple_input(crate::metal_launch::matvec, &tok).is_some()
-            && self.ple_input(crate::metal_launch::gemm, &tok).is_some()
+            && matvec(&self.weights.output_head).is_some()
+            && self.ple_input(matvec, &tok).is_some()
+            && self.ple_input(gemm, &tok).is_some()
+            && self.streams_on_metal(matvec).is_some()
+            && self.streams_on_metal(gemm).is_some()
     }
 
     /// Make the device KV hold exactly positions `[0, pos)` with room for
@@ -436,9 +461,10 @@ impl Gemma4Engine {
     ) -> Option<Vec<f32>> {
         let rope = self.metal_rope()?;
         let layers = self.decode_layers()?;
-        let output = crate::metal_launch::matvec(&self.weights.output_head)?;
+        let output = matvec(&self.weights.output_head)?;
         let tok_rows = self.per_layer_token_row(token_id).unwrap_or_default();
-        let ple = self.ple_input(crate::metal_launch::matvec, &tok_rows)?;
+        let ple = self.ple_input(matvec, &tok_rows)?;
+        let streams = self.streams_on_metal(matvec)?;
         let hidden = self.embed_scaled(token_id);
         let argmax_only = frink_metal::greedy_fold::metal_greedy_argmax_active();
         let dev = self.ensure_device_kv(state, pos, 1)?;
@@ -456,6 +482,7 @@ impl Gemma4Engine {
             None,
             true,
             ple.as_ref(),
+            streams.as_ref(),
         );
         match result {
             Ok(mut out) => {
@@ -560,7 +587,8 @@ impl Gemma4Engine {
                 tok_rows.extend_from_slice(&row);
             }
         }
-        let ple = self.ple_input(crate::metal_launch::gemm, &tok_rows)?;
+        let ple = self.ple_input(gemm, &tok_rows)?;
+        let streams = self.streams_on_metal(gemm)?;
         let rope = self.metal_rope()?;
         let dev = self.ensure_device_kv(state, pos, chunk.len())?;
         let result = frink_metal::attn::launch_prefill_dense_stack(
@@ -578,6 +606,7 @@ impl Gemma4Engine {
             true,
             Score::scaled(hp.attention_scale, None),
             ple.as_ref(),
+            streams.as_ref(),
             outputs,
         );
         match result {
