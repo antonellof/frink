@@ -84,17 +84,18 @@ const CASES: [MetalCase; 8] = [
 
 /// The prompt whole. 12 tokens also in batches of 5, 5 and 2, which are too
 /// few for the GEMM and where the window takes rows from two batches, and 40
-/// also in two of 20. Each is the same answer in libllama.
+/// also in two of 20. Each is the same answer in libllama. It takes 600 as 512
+/// and 88, its `n_ubatch`.
 fn batches(case: &MetalCase) -> Vec<usize> {
     match case.tokens {
         12 => vec![12, 5],
         40 => vec![40, 20],
+        600 => vec![512],
         n => vec![n],
     }
 }
 
-/// llama.cpp's tokens, and its logits within its own spread. 600 tokens are
-/// past one batch of 512, in both.
+/// llama.cpp's tokens, and its logits within its own spread.
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
