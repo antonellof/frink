@@ -24,8 +24,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - Gemma 3n (`gemma3n`) runs, text only, on the CPU and whole on Metal: Gemma 4's layers
   between four residual streams. Held to libllama on synthetic files; no real checkpoint has
   been run. Images and audio are refused by name, and so is a draft on Metal (#1212).
-- MiniMax-M3 (`minimax-m3`) runs, text only, on the CPU: each K/V head reads the blocks of the
-  history that it chooses. Held to libllama on synthetic files; no real checkpoint has been
+- MiniMax-M3 (`minimax-m3`) runs, text only, on the CPU and whole on Metal: each K/V head reads
+  the blocks of the history that it chooses. Held to libllama on synthetic files; no real checkpoint has been
   run. Without flash attention it reads everything, as in llama.cpp, and says so. Images and a
   file that keeps fewer blocks than it has local ones are refused by name (#1212).
 

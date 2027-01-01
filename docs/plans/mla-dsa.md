@@ -30,7 +30,7 @@ highest. `frink_models::mla_dsa` has it once. These models use it:
 | Xing 4.0 (`xing4_0`) | no indexer; a layout like DeepSeek-V3's, YaRN included, on DeepSeek-V4's four residual streams with the mix read the other way round; a softmax router when the file names none ([below](#xing-40); `streams.rs`, `models/xing4_0.rs`) | CPU and Metal |
 | Hy4 (`hy_v4`) | an indexer whose keys and queries rotate their last channels, by an epsilon of the model's; attention sinks; a sigmoid a channel on the answer; streams that never mix, summed at the end by learned weights; a limit on the routed experts' activation, layer by layer ([below](#hy4); `streams.rs`, `models/hy_v4.rs`) | CPU and Metal |
 | Hy4 Flash (`hy_v4_flash`) | Hy4 with layers that read a window, with heads and a rotation base of their own, beside layers whose indexer chooses blocks of positions; a norm after each attention and feed-forward; experts at a width of their own ([below](#hy4-flash); `index.rs`, `models/hy_v4_flash.rs`) | CPU and Metal |
-| MiniMax-M3 (`minimax-m3`, text) | grouped-query attention in place of the latent one, whose K/V heads each choose blocks; gpt-oss's activation in every feed-forward ([below](#minimax-m3); `grouped.rs`, `models/minimax_m3.rs`) | CPU |
+| MiniMax-M3 (`minimax-m3`, text) | grouped-query attention in place of the latent one, whose K/V heads each choose blocks; gpt-oss's activation in every feed-forward ([below](#minimax-m3); `grouped.rs`, `models/minimax_m3.rs`) | CPU, Metal |
 
 All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
 llama.cpp also runs a DSpark draft for Mistral Large 4; frink
@@ -363,8 +363,22 @@ F32 file and 5.1e-3 in the Q8_0 one, measured in Frink on libllama's tokens, and
 its choices when the last bit of every weight moves.
 
 Refused by name: images, a draft model, heads or expert widths that differ between layers, and a
-rope scaling, which no converter writes. Metal does not run this attention yet: with `-ngl` the
-products of quantized matrices go there one by one ([#1212](https://github.com/antonellof/frink/issues/1212)).
+rope scaling, which no converter writes.
+
+**On Metal** every layer runs on the GPU (`frink_metal::grouped_attn`), with an f16 cache and
+flash attention; another run stays on the host, and says so.
+
+- The index keys are kept as f16, as ggml's cache has them. The product of queries and keys is
+  asked for in f32 by `ggml_prec_set_acc`, which ggml-metal does not read: it multiplies there
+  as it does any two matrices, on half tiles past 8 rows (a row is one K/V head's query of one
+  token), and so does Frink.
+- ggml-metal sorts up to 128 blocks with its bitonic kernel and takes the best of more with its
+  radix select, and the two order equal scores differently. Here the only equal scores are the
+  1e30 of the last blocks, which are all kept, so neither order changes what is read. Frink
+  gives the blocks in ascending order.
+- Under a mask a K/V head, attention runs Frink's own kernel, as Qwen4's and GLM-5.3-Flash's
+  blocks do, where ggml-metal has its flash kernels. Layers that read everything take the
+  kernel any model's attention takes.
 
 The chat template is found as in llama.cpp, whose parser for MiniMax-M3 the server has.
 

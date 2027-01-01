@@ -1,5 +1,6 @@
-//! The device run of latent attention with an indexer: a layer's weights
-//! described to `frink_metal::latent_attn`, for whichever engine has one,
+//! The device run of latent attention with an indexer, and of attention over
+//! chosen blocks: a layer's weights described to `frink_metal::latent_attn`,
+//! for whichever engine has one, or to `frink_metal::grouped_attn`,
 //! and [`MlaDsaEngine`]'s own run on `frink_metal::mla_dsa`.
 //!
 //! A sequence whose state is on the device ([`new_device`]) runs every

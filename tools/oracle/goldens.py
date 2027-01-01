@@ -72,7 +72,10 @@ MACROS = {
     # Past one ubatch, for the wide Gemma 4 and Gemma 3n files.
     "@APERIODIC1_600": lambda: aperiodic_prompt(1, 600),
     "@APERIODIC2_600": lambda: aperiodic_prompt(2, 600),
+    # For minimax_m3_wide, as its script says.
+    "@APERIODIC4_600": lambda: aperiodic_prompt(4, 600),
     "@APERIODIC_16": lambda: aperiodic_prompt(16),
+    "@APERIODIC_4": lambda: aperiodic_prompt(4),
     # For Metal goldens on which `prompt_margin.py` finds @APERIODIC a tie.
     "@APERIODIC_2": lambda: aperiodic_prompt(2),
     "@APERIODIC_9": lambda: aperiodic_prompt(9),

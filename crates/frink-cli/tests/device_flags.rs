@@ -160,6 +160,7 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
         "hy_v4_full_tiny",
         "hy_v4_flash_tiny",
         "hy_v4_flash_engram_tiny",
+        "minimax_m3_tiny",
     ] {
         an_offload_is_done_or_explained(fixture);
     }
@@ -168,7 +169,11 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
 /// MiniMax-M3 chooses what it reads only with flash attention, as in
 /// llama.cpp, which warns without it.
 ///
-/// Sabotage: drop the notes from `run_mla_dsa_infer`.
+/// On Metal that run is the host's, by name: the device's attention is
+/// flash attention.
+///
+/// Sabotage: drop the notes from `run_mla_dsa_infer`, or the `-fa` arm of
+/// `MlaDsaEngine::device_refusal`.
 #[test]
 fn minimax_m3_without_flash_attention_says_so() {
     let said = |flags: &[&str]| {
@@ -181,6 +186,13 @@ fn minimax_m3_without_flash_attention_says_so() {
     assert_eq!(said(&["-ngl", "0"]), 0);
     assert_eq!(said(&f32_cache), 0);
     assert_eq!(said(&[&f32_cache[..], &["-fa", "off"]].concat()), 1);
+    if cfg!(feature = "metal") {
+        let off = decode("minimax_m3_tiny", &["-ngl", "all", "-fa", "off"]);
+        let err = String::from_utf8_lossy(&off.stderr);
+        assert!(off.status.success(), "{err}");
+        let why = "the device run's attention is flash attention, which is off (-fa)";
+        assert_eq!(err.matches(why).count(), 1, "{err}");
+    }
 }
 
 fn an_offload_is_done_or_explained(fixture: &str) {

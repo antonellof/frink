@@ -49,6 +49,8 @@ first pair that no 64 copies, every F32 tensor moved by one last bit, move to
 another token or by a KL above 1e-4, with tensor units and without, for the
 first 12, 20, 40 (also in two batches of 20), 230 and 600 tokens. The cache is
 F16 and flash attention is on auto.
+Those are 0x5308 with prompt 4, the 36th pair, and 0x5306 with prompt 1, the
+25th: a copy moved a block choice on every pair before them.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -62,7 +64,7 @@ import numpy as np
 import gguf
 
 ARCH = "minimax-m3"
-SEED = {"": 0x4101, "--q8": 0x4200, "--wide": 0x5300, "--wide-q8": 0x5300}
+SEED = {"": 0x4101, "--q8": 0x4200, "--wide": 0x5308, "--wide-q8": 0x5306}
 
 N_HEAD = 4
 N_HEAD_KV = 2
