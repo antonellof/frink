@@ -152,6 +152,8 @@ gemma3_mmproj_tiny                       both-fail                    make_gemma
 gemma3_text_tiny                         match                        make_gemma3_mmproj_fixture.py OUT --text
 gemma3n_q8_tiny                          match                        make_gemma3n_fixture.py OUT --q8
 gemma3n_tiny                             match                        make_gemma3n_fixture.py OUT
+gemma3n_wide_q8_tiny                     match                        make_gemma3n_fixture.py OUT --wide-q8
+gemma3n_wide_tiny                        match                        make_gemma3n_fixture.py OUT --wide
 gemma4_assistant_masked_tiny             both-fail                    make_gemma4_assistant_fixture.py OUT --masked  # refusal evidence: gemma4-assistant.cpp:39-40 create the masked embedding without a shape, and no file with it loads
 gemma4_assistant_tiny                    both-fail                    make_gemma4_assistant_fixture.py OUT  # a drafter, not a decoder, which libllama will not run without its target either: tests/gemma4_assistant_graphs.rs holds it to libllama through tools/oracle/mtp_reference.cpp
 gemma4_kv_as_v_tiny                      match                        make_gemma4_fixture.py OUT --no-full-attn-v

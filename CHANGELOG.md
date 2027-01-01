@@ -21,9 +21,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
-- Gemma 3n (`gemma3n`) runs, text only, on the CPU: Gemma 4's layers between four residual
-  streams. Held to libllama on synthetic files; no real checkpoint has been run. Images and
-  audio are refused by name (#1212).
+- Gemma 3n (`gemma3n`) runs, text only, on the CPU and whole on Metal: Gemma 4's layers
+  between four residual streams. Held to libllama on synthetic files; no real checkpoint has
+  been run. Images and audio are refused by name, and so is a draft on Metal (#1212).
 
 ### Fixed
 

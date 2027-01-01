@@ -178,7 +178,7 @@ The dedicated engines (MLA, Gemma-4, Gemma 3n, GLM-5.2, GLM-5.4, Kimi Linear, Ki
 DeepSeek-V4 and V4.1, Mistral 5, Qwen4, GLM-5.3-Flash) refuse `--lora`, `--model-draft`,
 `--spec-type` and the RoPE overrides by name. Two of them draft: Qwen4 with its MTP head (`--mtp`, or
 `-md` with a file that holds one), and Gemma-4, off Metal, with its assistant (`-md` and
-`--spec-type draft-mtp`). Both take the n-gram types, and so does Gemma 3n; the other drafts are refused by name.
+`--spec-type draft-mtp`). Both take the n-gram types, and so does Gemma 3n (neither Gemma on Metal); the other drafts are refused by name.
 DeepSeek-V4.1 and Mistral 5 run on the CPU only: `-ngl` above 0 and `-dev` naming
 a device are refused on every build. Inkling 2, Qwen4, GLM-5.3-Flash and DeepSeek-V4 run on the CPU or
 whole on Metal, and another device is refused. Qwen4, GLM-5.3-Flash and DeepSeek-V4 also refuse `-ngl` above 0 when the
