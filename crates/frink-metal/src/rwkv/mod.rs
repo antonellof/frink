@@ -93,8 +93,8 @@ pub struct TimeMix6Metal<'a> {
 
 /// A layer's time mix, of either version.
 pub enum TimeMetal<'a> {
-    Rwkv6(TimeMix6Metal<'a>),
-    Rwkv7(TimeMixMetal<'a>),
+    Rwkv6(Box<TimeMix6Metal<'a>>),
+    Rwkv7(Box<TimeMixMetal<'a>>),
 }
 
 /// One layer's time mix in RWKV-7.

@@ -59,6 +59,8 @@ fn acted(x: &[f32], b: &[f32], act: impl for<'b> Fn(At<'b>) -> Act<'b>) -> Vec<f
 /// Sabotage: swap two of them.
 #[test]
 #[ignore = "needs Metal"]
+// A variant by its name is of one lifetime, and `acted` needs any.
+#[allow(clippy::redundant_closure)]
 fn rwkv_6s_activations_are_the_hosts() {
     let (d, n) = (40, 3);
     let (x, b) = (noise(n * d, 63, 3.0), noise(d, 64, 2.0));

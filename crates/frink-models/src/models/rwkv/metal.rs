@@ -118,8 +118,8 @@ fn linear(l: &Linear) -> Result<LinearMetal<'_>, Refused> {
 
 fn time_mix<'a>(t: &'a Time, plan: &'a LayerPlan) -> Result<TimeMetal<'a>, Refused> {
     Ok(match (t, &plan.mix_up) {
-        (Time::Rwkv7(t), _) => TimeMetal::Rwkv7(time_mix7(t)?),
-        (Time::Rwkv6(t), Some(mix_up)) => TimeMetal::Rwkv6(time_mix6(t, mix_up)?),
+        (Time::Rwkv7(t), _) => TimeMetal::Rwkv7(Box::new(time_mix7(t)?)),
+        (Time::Rwkv6(t), Some(mix_up)) => TimeMetal::Rwkv6(Box::new(time_mix6(t, mix_up)?)),
         (Time::Rwkv6(_), None) => return Err("a time mix without its `time_mix_w2`"),
     })
 }

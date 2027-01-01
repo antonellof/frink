@@ -451,8 +451,8 @@ impl Small {
         let layer = |il: usize| LayerMetal {
             time_norm: norm,
             time: match six {
-                true => TimeMetal::Rwkv6(self.time6(gated)),
-                false => TimeMetal::Rwkv7(self.time7(il)),
+                true => TimeMetal::Rwkv6(Box::new(self.time6(gated))),
+                false => TimeMetal::Rwkv7(Box::new(self.time7(il))),
             },
             ffn_norm: norm,
             ffn: match gated {
