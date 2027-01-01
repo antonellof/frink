@@ -191,6 +191,7 @@ impl Decoder {
                 RopePositions::Rows(positions),
                 &windows[l..end],
                 &mut parts,
+                frink_metal::attn::OutputRows::All,
             )?;
             l = end;
         }

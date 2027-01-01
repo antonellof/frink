@@ -27,6 +27,20 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - RWKV-6 (`rwkv6`, `rwkv6qwen2`) runs on the CPU, on RWKV-7's engine with the time mix of its own,
   files from before the converter fused the mixes included. Held to libllama on synthetic files;
   no real checkpoint has been run. `-ngl` above 0 is refused by name (#1242).
+- The text halves of PaddleOCR-VL (`paddleocr`), DeepSeek-OCR (`deepseek2-ocr`) and CogVLM
+  (`cogvlm`) run on the CPU and on Metal. Held to libllama on synthetic files; no real checkpoint
+  has been run. Their projectors are not in Frink: `--mmproj` is refused by name (#1254).
+
+### Changed
+
+- On Metal the prompt of an F32, F16 or BF16 model runs in the same command buffers as a
+  quantized one's, where its layers went to the device a matrix at a time (#1254).
+
+### Fixed
+
+- On Metal the last layer's feed-forward of a prompt runs on the output row alone, as in
+  llama.cpp and as on the CPU since #838. It ran on the whole batch, so the prompt's last logits
+  could differ from llama.cpp's Metal by a few hundredths (#1254).
 
 ## [0.98.0] - 2027-01-01
 

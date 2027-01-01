@@ -35,6 +35,19 @@ impl Decoder {
     ) -> Vec<f32> {
         #[cfg(any(feature = "cuda", feature = "rocm"))]
         let step = frink_cuda::phases::phase("step");
+        if self.config.keeps_every_row.is_some() {
+            let rows = tokens.len();
+            let hiddens = self.forward_hidden_batch_inner(
+                tokens,
+                start_pos,
+                kv_caches,
+                host_kv_authoritative,
+            );
+            return (rows > 0)
+                .then(|| self.logits_from_flat_hidden(hiddens.concat(), rows).pop())
+                .flatten()
+                .unwrap_or_default();
+        }
         let mut device_logits = None;
         let hiddens = {
             #[cfg(any(feature = "cuda", feature = "rocm"))]
@@ -302,6 +315,7 @@ impl Decoder {
                                 metal_kvs,
                                 kv_caches,
                                 host_kv_authoritative,
+                                trim.outputs(l + run_len == n_layers),
                             ) {
                                 hidden_batch = h_out;
                                 l += run_len;
@@ -403,15 +417,15 @@ impl Decoder {
                                 layer.moe.record_activations(&[0]);
                                 let fused = layer.moe.with_expert(0, |ex| {
                                     let (q, k, v, o) = (
-                                        layer.attn.q_proj.mul_mm_sg_launch()?,
-                                        layer.attn.k_proj.mul_mm_sg_launch()?,
-                                        layer.attn.v_proj.mul_mm_sg_launch()?,
-                                        layer.attn.o_proj.mul_mm_sg_launch()?,
+                                        crate::metal_launch::gemm(&layer.attn.q_proj)?,
+                                        crate::metal_launch::gemm(&layer.attn.k_proj)?,
+                                        crate::metal_launch::gemm(&layer.attn.v_proj)?,
+                                        crate::metal_launch::gemm(&layer.attn.o_proj)?,
                                     );
                                     let ffn = frink_metal::attn::PrefillFfnMetal::Dense {
-                                        gate: ex.gate.mul_mm_sg_launch()?,
-                                        up: ex.up.mul_mm_sg_launch()?,
-                                        down: ex.down.mul_mm_sg_launch()?,
+                                        gate: crate::metal_launch::gemm(&ex.gate)?,
+                                        up: crate::metal_launch::gemm(&ex.up)?,
+                                        down: crate::metal_launch::gemm(&ex.down)?,
                                     };
                                     let gelu = self
                                         .config
@@ -722,6 +736,8 @@ impl Decoder {
                         }
                     }
                     if did_metal_prefill {
+                        let batch_size =
+                            trim.apply(l, n_layers, &inputs, &mut hidden_batch, batch_size);
                         self.ffn_block_batch(
                             l,
                             layer,

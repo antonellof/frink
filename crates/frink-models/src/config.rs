@@ -593,6 +593,9 @@ pub struct ModelConfig {
     /// [`crate::skip_stream`]; the fused Metal launches refuse a model
     /// that has one.
     pub skip_stream: bool,
+    /// `facts::TopologyFacts::keeps_every_row`: the last layer's FFN and the
+    /// head run on every row of a batch, whichever row is asked for.
+    pub keeps_every_row: Option<&'static str>,
     /// Attention layers ALSO run a recurrent block on the same normed
     /// input (`crate::beside_attention`): Falcon-H1's Mamba-2 on every
     /// layer, Quark's short convolution on the sliding ones. Such a
@@ -1204,6 +1207,7 @@ pub fn glm_5_2() -> ModelConfig {
         alibi_max_bias: None,
         layer_loops: None,
         skip_stream: false,
+        keeps_every_row: None,
         parallel_ssm: false,
         swa_chunked: false,
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
@@ -1322,6 +1326,7 @@ pub fn deepseek_v4_pro() -> ModelConfig {
         alibi_max_bias: None,
         layer_loops: None,
         skip_stream: false,
+        keeps_every_row: None,
         parallel_ssm: false,
         swa_chunked: false,
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
@@ -1473,6 +1478,7 @@ pub fn kimi_k3() -> ModelConfig {
         alibi_max_bias: None,
         layer_loops: None,
         skip_stream: false,
+        keeps_every_row: None,
         parallel_ssm: false,
         swa_chunked: false,
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
@@ -1570,6 +1576,7 @@ pub fn test_dense_fixture() -> ModelConfig {
         alibi_max_bias: None,
         layer_loops: None,
         skip_stream: false,
+        keeps_every_row: None,
         parallel_ssm: false,
         swa_chunked: false,
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
@@ -1662,6 +1669,7 @@ pub fn test_moe_fixture() -> ModelConfig {
         alibi_max_bias: None,
         layer_loops: None,
         skip_stream: false,
+        keeps_every_row: None,
         parallel_ssm: false,
         swa_chunked: false,
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,
@@ -1759,6 +1767,7 @@ pub fn test_mixed_fixture() -> ModelConfig {
         alibi_max_bias: None,
         layer_loops: None,
         skip_stream: false,
+        keeps_every_row: None,
         parallel_ssm: false,
         swa_chunked: false,
         weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,

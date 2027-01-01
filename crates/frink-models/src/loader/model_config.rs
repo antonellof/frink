@@ -1474,6 +1474,7 @@ impl ModelConfig {
             n_mtp_blocks: trunk.n_mtp_blocks,
             layer_loops,
             skip_stream: facts.topology.skip_stream,
+            keeps_every_row: facts.topology.keeps_every_row,
             parallel_ssm: facts.topology.beside_attention
                 != crate::beside_attention::BesideAttention::None,
             swa_chunked,

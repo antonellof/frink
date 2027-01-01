@@ -23,13 +23,15 @@
 //! 8e-6, and up to 27 from that of the same prompt with every row asked for,
 //! or fed token by token, which agree to 3e-4. Frink answers with the row that
 //! was asked for (ADR 0009); its goldens are taken with every row asked for.
+//! The last FFN and the head run on every row here too
+//! (`TopologyFacts::keeps_every_row`): another batch size is another kernel.
 //!
 //! Evidence: `tests/ocr_text_graphs.rs` and `tests/ocr_text_metal.rs`,
 //! against libllama.
 
 use frink_gguf::TensorSource;
 
-use super::facts::{ArchFacts, HparamRules, ScalingFacts, TensorFacts};
+use super::facts::{ArchFacts, HparamRules, ScalingFacts, TensorFacts, TopologyFacts};
 use super::load_throws::one_kv_head_a_head;
 use super::ModelDef;
 use crate::arch::ArchProfile;
@@ -65,6 +67,10 @@ pub const DEF: ModelDef = ModelDef {
             }),
             rope_factors: RopeFactors::Unread(FactorTensors::Freqs, "cogvlm.cpp:36,60"),
             ..ArchFacts::DEFAULT.scaling
+        },
+        topology: TopologyFacts {
+            keeps_every_row: Some("cogvlm.cpp"),
+            ..ArchFacts::DEFAULT.topology
         },
         tensors: TensorFacts {
             qkv_tensors: QkvTensors::Fused(None),

@@ -4,12 +4,14 @@
 
 use frink_core::cache::KvCache;
 #[cfg(feature = "metal")]
-use frink_metal::attn::{RopePositions, StackLane};
+use frink_metal::attn::{OutputRows, RopePositions, StackLane};
 #[cfg(feature = "metal")]
 use frink_metal::routed_log::RoutedLog;
 use frink_moe::GluAct;
 
 use crate::config::ModelConfig;
+#[cfg(feature = "metal")]
+use crate::metal_launch::gemm;
 
 use super::embd_rows::BatchRows;
 use super::metal_moe_slab::{LayerPins, StackSlab};
@@ -84,7 +86,7 @@ impl Decoder {
         }
         // Only a router whose rows are f32: no file with another was checked.
         layer.moe.router.f32_rows()?;
-        let router = crate::metal_launch::gemm(&layer.moe.router)?;
+        let router = gemm(&layer.moe.router)?;
         let (packed, experts_at) = match (&layer.moe.experts, slab) {
             (ExpertBacking::Resident(_), _) => (Self::moe_packed_q4(&layer.moe)?, ExpertsAt::Index),
             (ExpertBacking::Stored { .. }, Some(slab)) => {
@@ -138,9 +140,9 @@ impl Decoder {
         };
         let ex = experts.first()?;
         Some(frink_metal::attn::PrefillFfnMetal::Dense {
-            gate: ex.gate.mul_mm_sg_launch()?,
-            up: ex.up.mul_mm_sg_launch()?,
-            down: ex.down.mul_mm_sg_launch()?,
+            gate: gemm(&ex.gate)?,
+            up: gemm(&ex.up)?,
+            down: gemm(&ex.down)?,
         })
     }
 
@@ -149,10 +151,10 @@ impl Decoder {
     #[cfg(feature = "metal")]
     fn stack_layer_launches(&self, li: usize) -> bool {
         let layer = &self.layers[li];
-        layer.attn.q_proj.mul_mm_sg_launch().is_some()
-            && layer.attn.k_proj.mul_mm_sg_launch().is_some()
-            && layer.attn.v_proj.mul_mm_sg_launch().is_some()
-            && layer.attn.o_proj.mul_mm_sg_launch().is_some()
+        gemm(&layer.attn.q_proj).is_some()
+            && gemm(&layer.attn.k_proj).is_some()
+            && gemm(&layer.attn.v_proj).is_some()
+            && gemm(&layer.attn.o_proj).is_some()
             && match &layer.moe.experts {
                 ExpertBacking::Stored { .. } if !Self::is_dense_layer(layer) => {
                     self.stack_can_stream(li, layer)
@@ -231,6 +233,7 @@ impl Decoder {
         metal_kvs: &mut [frink_metal::attn::MetalKvBuffers],
         kv_caches: &mut [KvCache],
         host_kv_authoritative: bool,
+        outputs: OutputRows,
     ) -> Option<Vec<f32>> {
         // The run-length check saw a uniform window on every layer.
         let windows: Vec<Option<usize>> = (start..start + run_len)
@@ -248,6 +251,7 @@ impl Decoder {
                 kvs: &mut metal_kvs[start..start + run_len],
                 rows: batch_size,
             }],
+            outputs,
         )?;
         let kvs = &mut metal_kvs[start..start + run_len];
         for (mkv, cache) in kvs.iter_mut().zip(&mut kv_caches[start..start + run_len]) {
@@ -262,7 +266,8 @@ impl Decoder {
     }
 
     /// The run of `windows.len()` layers from `start` in one command
-    /// buffer, over one sequence's rows or several's. The lanes' device
+    /// buffer, over one sequence's rows or several's, and the rows of its
+    /// last layer that `outputs` names. The lanes' device
     /// KV has their rows afterwards; the host's is the caller's to bring
     /// in step. `None` when it did not launch.
     #[cfg(feature = "metal")]
@@ -273,6 +278,7 @@ impl Decoder {
         positions: RopePositions<'_>,
         windows: &[Option<usize>],
         lanes: &mut [StackLane<'_>],
+        outputs: OutputRows,
     ) -> Option<Vec<f32>> {
         // `None` for an activation no fused kernel implements: the
         // stack does not launch, rather than running it as GELU.
@@ -295,6 +301,7 @@ impl Decoder {
                 gelu,
                 view,
                 &pins,
+                outputs,
             )
         };
         let h_out = match self.expert_store() {
@@ -319,6 +326,7 @@ impl Decoder {
         gelu: bool,
         view: Option<&frink_core::expert_store::SlabView<'_>>,
         pins: &[Option<LayerPins>],
+        outputs: OutputRows,
     ) -> Option<Vec<f32>> {
         let slabs: Vec<Option<StackSlab<'_>>> = pins
             .iter()
@@ -344,7 +352,7 @@ impl Decoder {
             self.metal_score(),
             None,
             None,
-            frink_metal::attn::OutputRows::All,
+            outputs,
         )
         .ok()?;
         self.observe_routed(chosen.read());
@@ -376,10 +384,10 @@ impl Decoder {
                 }
             }
             let (q, k, v, o) = (
-                layer.attn.q_proj.mul_mm_sg_launch()?,
-                layer.attn.k_proj.mul_mm_sg_launch()?,
-                layer.attn.v_proj.mul_mm_sg_launch()?,
-                layer.attn.o_proj.mul_mm_sg_launch()?,
+                gemm(&layer.attn.q_proj)?,
+                gemm(&layer.attn.k_proj)?,
+                gemm(&layer.attn.v_proj)?,
+                gemm(&layer.attn.o_proj)?,
             );
             prefill_layers.push(frink_metal::attn::PrefillDenseLayerMetal {
                 // `?`, not a `&`: the kernel applies the RMSNorm itself
