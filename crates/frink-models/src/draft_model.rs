@@ -327,6 +327,7 @@ impl Drafter for DraftModelSpeculator {
 mod tests {
     use super::*;
     use crate::config::test_dense_fixture;
+    use frink_core::weight_matrix::HostScope;
 
     fn drafter(vocab: usize, max_draft: usize, min_prob: f32) -> DraftModelSpeculator {
         let target = {
@@ -426,6 +427,8 @@ mod tests {
     /// length rather than on output quality.
     #[test]
     fn the_draft_cache_rolls_back_the_positions_the_target_did_not_accept() {
+        // The host's own count: Metal leaves it at 0 (`keeps_host_kv`).
+        let _host = HostScope::new();
         let mut d = drafter(32, 4, 0.0);
 
         let block = d.propose(&[1, 2, 3], &[], 4).unwrap();
@@ -454,6 +457,8 @@ mod tests {
     /// and the arithmetic must not underflow into a huge truncate.
     #[test]
     fn a_history_shorter_than_the_cache_truncates_rather_than_underflowing() {
+        // The host's own count: Metal leaves it at 0 (`keeps_host_kv`).
+        let _host = HostScope::new();
         let mut d = drafter(32, 4, 0.0);
         d.propose(&[1, 2, 3, 4, 5], &[], 4).unwrap();
         assert_eq!(d.synced, 9);

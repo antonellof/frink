@@ -1516,16 +1516,14 @@ mod tests {
     /// Batched rows and one-at-a-time rows agree and leave the same
     /// state, on the HOST.
     ///
-    /// Pinned there, because on Metal neither side is the host step: a
+    /// Held there, because on Metal neither side is the host step: a
     /// batch takes the chunked delta rule (`frink_metal::gdn_chunk`) and
     /// a single row the whole device branch, two algorithms that agree
-    /// to a tolerance, not to the bit. Unpinned, a `--features metal`
-    /// build failed here whenever this test ran before one that pins
-    /// the process (#762). The device sides are held to the host by the
-    /// `--ignored` hardware tests above.
+    /// to a tolerance, not to the bit (#762). The device sides are held
+    /// to the host by the `--ignored` hardware tests above.
     #[test]
     fn rows_and_one_at_a_time_agree_and_leave_the_same_state() {
-        frink_core::weight_matrix::pin_host_backend();
+        let _host = frink_core::weight_matrix::HostScope::new();
         // No matrix has a multiple of 4 rows: ggml's F32 `tinyBLAS` takes
         // those from two columns on, and a batch of them is not its rows
         // one at a time to the bit (`ggml_f32::takes_sgemm`, #918).
