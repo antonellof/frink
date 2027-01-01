@@ -653,9 +653,11 @@ static inline uint2 moe_take_best(
 /// `n_tokens == 1`; the single-lane kernel it replaced cost ~1.3-2.2
 /// ms/tok across OLMoE's 16 layers.
 ///
-/// `BIAS` adds gpt-oss's router bias (`ffn_gate_inp.bias`) to each logit
-/// as it is read: the same f32 sum `vec_add_rows` stored, so selection
-/// and weights are the unfused pair's exactly.
+/// `BIAS` is gpt-oss's router: its bias (`ffn_gate_inp.bias`) is added to
+/// each logit as it is read, the same f32 sum `vec_add_rows` stored, and
+/// the experts are ranked by those logits and not by the softmax
+/// (`SOFTMAX_WEIGHT`), two of which may round to one number. With a
+/// `block` equal logits come as `moe_sorted_top` has them.
 template <bool BIAS>
 static inline void moe_topk_softmax_impl(
     device const float* logits,
@@ -668,7 +670,9 @@ static inline void moe_topk_softmax_impl(
     uint n_tokens,
     uint tg,
     uint lane,
-    threadgroup float* probs
+    threadgroup float* probs,
+    uint block,
+    threadgroup uint* order
 ) {
     const uint t = tg;
     if (t >= n_tokens) {
@@ -683,6 +687,16 @@ static inline void moe_topk_softmax_impl(
             probs[i] = row[i] + bias[i];
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (block != 0u) {
+            moe_sorted_top(probs, order, n, k, block, lane, ids + (size_t)t * k);
+        } else {
+            uint gone = 0u;
+            for (uint j = 0u; j < k; ++j) {
+                const uint best = moe_take_best(probs, n, lane, gone).x;
+                if (lane == 0u) ids[(size_t)t * k + j] = int(best);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
     }
     auto logit = [&](uint i) { return BIAS ? probs[i] : row[i]; };
 
@@ -707,6 +721,10 @@ static inline void moe_topk_softmax_impl(
 
     uint taken = 0u;
     for (uint j = 0u; j < k; ++j) {
+        if (BIAS) {
+            if (lane == 0u) weights[(size_t)t * k + j] = probs[ids[(size_t)t * k + j]];
+            continue;
+        }
         const uint2 best = moe_take_best(probs, n, lane, taken);
         if (lane == 0u) {
             ids[(size_t)t * k + j] = int(best.x);
@@ -741,7 +759,7 @@ kernel void moe_topk_softmax_batch(
     threadgroup float* probs [[threadgroup(0)]]
 ) {
     moe_topk_softmax_impl<false>(
-        logits, logits, ids, weights, n, k, renormalize, n_tokens, tg, lane, probs);
+        logits, logits, ids, weights, n, k, renormalize, n_tokens, tg, lane, probs, 0u, nullptr);
 }
 
 kernel void moe_topk_softmax_bias_batch(
@@ -753,12 +771,14 @@ kernel void moe_topk_softmax_bias_batch(
     constant uint& renormalize [[buffer(5)]],
     constant uint& n_tokens [[buffer(6)]],
     device const float* bias [[buffer(7)]],
+    constant uint& block [[buffer(8)]],
     uint tg [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]],
-    threadgroup float* probs [[threadgroup(0)]]
+    threadgroup float* probs [[threadgroup(0)]],
+    threadgroup uint* order [[threadgroup(1)]]
 ) {
     moe_topk_softmax_impl<true>(
-        logits, bias, ids, weights, n, k, renormalize, n_tokens, tg, lane, probs);
+        logits, bias, ids, weights, n, k, renormalize, n_tokens, tg, lane, probs, block, order);
 }
 
 // `expert_gating_func` 2, a sigmoid, or 4, the root of a softplus; 1, a
@@ -788,9 +808,11 @@ kernel void moe_topk_score_batch(
     constant float2& norm [[buffer(9)]],
     constant uint& func [[buffer(10)]],
     constant uint& given [[buffer(11)]],
+    constant uint& block [[buffer(12)]],
     uint t [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]],
-    threadgroup float* scores [[threadgroup(0)]]
+    threadgroup float* scores [[threadgroup(0)]],
+    threadgroup uint* order [[threadgroup(1)]]
 ) {
     if (t >= n_tokens) return;
     device const float* row = logits + (size_t)t * n;
@@ -814,14 +836,20 @@ kernel void moe_topk_score_batch(
         scores[i] = has_bias != 0u ? p + bias[i] : p;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    const bool sorted = given == 0u && block != 0u;
+    if (sorted) {
+        moe_sorted_top(scores, order, n, k, block, lane, id);
+        threadgroup_barrier(mem_flags::mem_device);
+    }
+    const bool known = given != 0u || sorted;
     uint taken = 0u;
     float sum = 0.0f;
     for (uint j = 0u; j < k; ++j) {
-        const uint sel = given != 0u ? uint(id[j]) : moe_take_best(scores, n, lane, taken).x;
+        const uint sel = known ? uint(id[j]) : moe_take_best(scores, n, lane, taken).x;
         const float p = score(sel);
         sum += p;
         if (lane == 0u) {
-            if (given == 0u) id[j] = int(sel);
+            if (!known) id[j] = int(sel);
             w[j] = p;
         }
     }

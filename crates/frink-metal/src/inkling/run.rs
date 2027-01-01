@@ -613,6 +613,7 @@ impl<'d> InklingRun<'d> {
             spec.n_expert,
             k,
             spec.expert_weights_scale,
+            l.ties,
             rows,
         )?;
         let e = &l.experts;

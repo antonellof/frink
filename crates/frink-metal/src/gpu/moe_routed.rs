@@ -94,13 +94,17 @@ pub(crate) fn encode_route(
             moe.renormalize || oai.is_some(),
             n_tokens as u32,
             // gpt-oss: `ffn_gate_inp.bias` on every token's logits.
-            oai.map(|o| &*o.router_bias.buffer),
+            oai.map(|o| {
+                let ties = crate::score_order::argsort_ties(device);
+                (&*o.router_bias.buffer, ties)
+            }),
         )?,
         RouteGate::Scored {
             func,
             selection_bias,
             sum,
             scale,
+            ties,
             given,
         } => encode_moe_topk_score_batch(
             enc,
@@ -115,6 +119,7 @@ pub(crate) fn encode_route(
             scale,
             func,
             given.is_some(),
+            ties,
         )?,
     }
     pass.mrs.end_op(&[logits], &written);

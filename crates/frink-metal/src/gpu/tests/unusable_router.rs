@@ -4,6 +4,7 @@
 use super::*;
 use crate::attn::{alloc_u32_buffer, upload_f32};
 use crate::moe_ids::IdsBinding;
+use frink_quant::tie_order::TieOrder;
 
 const N: usize = 40;
 const K: usize = 4;
@@ -38,7 +39,19 @@ fn routed(
             };
             let sum = ScoreSum::Off;
             encode_moe_topk_score_batch(
-                &enc, device, &logits, routes, n, k, t, None, sum, 1.0, func, false,
+                &enc,
+                device,
+                &logits,
+                routes,
+                n,
+                k,
+                t,
+                None,
+                sum,
+                1.0,
+                func,
+                false,
+                TieOrder::LowestIndex,
             )
         }
     };

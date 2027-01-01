@@ -14,10 +14,10 @@ pub mod dense_bias;
 pub mod glu_act;
 pub mod selection;
 
-pub use selection::SelectionRule;
+pub use selection::{RankedOn, SelectionRule};
 
 use frink_core::weight_matrix::WeightMatrix;
-use selection::descending;
+use selection::{descending, Ranked, TieOrder};
 use std::sync::Arc;
 
 /// Where a given expert's weights currently live. `GpuDevice`-placed
@@ -232,15 +232,19 @@ fn combine_weights(mut weights: Vec<f32>, norm: WeightNorm, w_scale: f32) -> Vec
 /// or sqrt-softplus scoring per `gating`. See `GatingFunction`'s doc
 /// comment for why this distinction is real and evidence-backed, not a
 /// stylistic choice.
+///
+/// `on` is where the run ranks, here and in every router below: it decides
+/// which of two equal scores is taken ([`RankedOn::ties`]).
 pub fn route_top_k(
     logits: &[f32],
     k: usize,
     gating: GatingFunction,
     norm_topk_prob: bool,
+    on: RankedOn,
 ) -> RoutingDecision {
     match gating {
-        GatingFunction::Softmax => route_top_k_softmax(logits, k, norm_topk_prob),
-        GatingFunction::Sigmoid => route_top_k_sigmoid(logits, k, norm_topk_prob),
+        GatingFunction::Softmax => route_top_k_softmax(logits, k, norm_topk_prob, on),
+        GatingFunction::Sigmoid => route_top_k_sigmoid(logits, k, norm_topk_prob, on),
         GatingFunction::SqrtSoftplus => route_top_k_grouped_biased(
             logits,
             None,
@@ -251,6 +255,7 @@ pub fn route_top_k(
             gating,
             norm_topk_prob,
             1.0,
+            on,
         ),
     }
 }
@@ -282,6 +287,7 @@ pub fn route_top_k(
 /// group, i.e. no group filter at all -- the two share one body so that
 /// a checkpoint carrying `exp_probs_b` *and* expert groups cannot end up
 /// routed by a second, differently-behaving copy of the same rule.
+#[allow(clippy::too_many_arguments)]
 pub fn route_top_k_biased(
     logits: &[f32],
     bias: Option<&[f32]>,
@@ -290,8 +296,9 @@ pub fn route_top_k_biased(
     gating: GatingFunction,
     norm_w: impl Into<WeightNorm>,
     w_scale: f32,
+    on: RankedOn,
 ) -> RoutingDecision {
-    route_top_k_grouped_biased(logits, bias, rule, 1, 1, k, gating, norm_w, w_scale)
+    route_top_k_grouped_biased(logits, bias, rule, 1, 1, k, gating, norm_w, w_scale, on)
 }
 
 /// Scores each expert group as the **sum of its top two** member
@@ -324,24 +331,25 @@ pub fn route_top_k_biased(
 /// Groups smaller than two experts sum whatever the group has (the
 /// reference cannot express this case at all -- `topk(2)` on a
 /// one-element group raises -- and no real checkpoint ships it).
-fn mask_unselected_groups(selection: &mut [f32], n_groups: usize, topk_group: usize) {
+fn mask_unselected_groups(
+    selection: &mut [f32],
+    n_groups: usize,
+    topk_group: usize,
+    ties: TieOrder,
+) {
     let group_size = selection.len() / n_groups;
     let topk_group = topk_group.clamp(1, n_groups);
 
-    let mut group_scores: Vec<(usize, f32)> = (0..n_groups)
+    let group_scores: Vec<f32> = (0..n_groups)
         .map(|g| {
             let mut members: Vec<f32> = selection[g * group_size..(g + 1) * group_size].to_vec();
             members.sort_unstable_by(|&a, &b| descending(a, b));
-            (g, members.iter().take(2).sum::<f32>())
+            members.iter().take(2).sum::<f32>()
         })
         .collect();
-    // Descending by score, ties broken by group index so the choice is
-    // reproducible run to run (`torch.topk(..., sorted=False)` makes no
-    // ordering promise, but a router must not be nondeterministic).
-    group_scores.sort_unstable_by(|a, b| descending(a.1, b.1).then(a.0.cmp(&b.0)));
 
     let mut keep = vec![false; n_groups];
-    for &(g, _) in group_scores.iter().take(topk_group) {
+    for g in ties.top_k(&group_scores, topk_group) {
         keep[g] = true;
     }
     for (g, kept) in keep.iter().enumerate() {
@@ -401,6 +409,7 @@ pub fn route_top_k_grouped_biased(
     gating: GatingFunction,
     norm_w: impl Into<WeightNorm>,
     w_scale: f32,
+    on: RankedOn,
 ) -> RoutingDecision {
     let probs: Vec<f32> = match gating {
         GatingFunction::Softmax => softmax(logits),
@@ -409,22 +418,23 @@ pub fn route_top_k_grouped_biased(
     };
 
     let mut selection = rule.selection_scores(logits, &probs, bias);
+    let mut ranked = rule.ranked(gating, bias.is_some());
 
     if rule.masks_groups()
         && n_groups > 1
         && !selection.is_empty()
         && selection.len().is_multiple_of(n_groups)
     {
-        mask_unselected_groups(&mut selection, n_groups, topk_group);
+        ranked = Ranked::Other;
+        mask_unselected_groups(
+            &mut selection,
+            n_groups,
+            topk_group,
+            on.ties(ranked, n_groups),
+        );
     }
 
-    let mut idx: Vec<usize> = (0..selection.len()).collect();
-    // Ties break by expert index: without the group filter exact ties
-    // essentially never happen, but every masked-out expert is exactly
-    // `-inf`, so a `k` larger than the surviving population would
-    // otherwise pick arbitrary losers in unspecified order.
-    idx.sort_unstable_by(|&a, &b| descending(selection[a], selection[b]).then(a.cmp(&b)));
-    let top = &idx[..k.min(idx.len())];
+    let top = on.ties(ranked, selection.len()).top_k(&selection, k);
 
     RoutingDecision {
         expert_ids: top.to_vec(),
@@ -458,9 +468,10 @@ pub fn route_top_k_grouped(
     total_k: usize,
     gating: GatingFunction,
     norm_topk_prob: bool,
+    on: RankedOn,
 ) -> RoutingDecision {
     if n_groups <= 1 || !logits.len().is_multiple_of(n_groups) {
-        return route_top_k(logits, total_k, gating, norm_topk_prob);
+        return route_top_k(logits, total_k, gating, norm_topk_prob, on);
     }
     route_top_k_grouped_biased(
         logits,
@@ -472,6 +483,7 @@ pub fn route_top_k_grouped(
         gating,
         norm_topk_prob,
         1.0,
+        on,
     )
 }
 
@@ -509,12 +521,23 @@ pub fn route_hash(
 /// document otherwise (Mixtral does this), but it is a real per-model
 /// choice: see `MoeLayerConfig::norm_topk_prob`'s doc comment for why
 /// OLMoE specifically needs `false`.
-pub fn route_top_k_softmax(logits: &[f32], k: usize, norm_topk_prob: bool) -> RoutingDecision {
+pub fn route_top_k_softmax(
+    logits: &[f32],
+    k: usize,
+    norm_topk_prob: bool,
+    on: RankedOn,
+) -> RoutingDecision {
     let probs = softmax(logits);
 
-    let mut idx: Vec<usize> = (0..probs.len()).collect();
-    idx.sort_unstable_by(|&a, &b| descending(probs[a], probs[b]));
-    let top = &idx[..k.min(idx.len())];
+    let top = on
+        .ties(
+            Ranked::Gated {
+                gating: GatingFunction::Softmax,
+                biased: false,
+            },
+            probs.len(),
+        )
+        .top_k(&probs, k);
 
     let scores = top.iter().map(|&i| probs[i]).collect();
     RoutingDecision {
@@ -533,31 +556,27 @@ pub fn route_top_k_softmax(logits: &[f32], k: usize, norm_topk_prob: bool) -> Ro
 /// beside its SIGMOID literal, and until it did this body renormalised
 /// UNCONDITIONALLY: every sigmoid row that had reached it declared the
 /// key true, so the ignored argument had never changed an answer.
-pub fn route_top_k_sigmoid(logits: &[f32], k: usize, norm_topk_prob: bool) -> RoutingDecision {
+///
+/// A sigmoid has no total, so two selected scores can add up to less than
+/// the clamp of [`WeightNorm::ClampedSum`], which a softmax's largest cannot.
+pub fn route_top_k_sigmoid(
+    logits: &[f32],
+    k: usize,
+    norm_topk_prob: bool,
+    on: RankedOn,
+) -> RoutingDecision {
     let scores: Vec<f32> = logits.iter().map(|&l| sigmoid(l)).collect();
 
-    let mut idx: Vec<usize> = (0..scores.len()).collect();
-    idx.sort_unstable_by(|&a, &b| descending(scores[a], scores[b]));
-    let top = &idx[..k.min(idx.len())];
+    let ranked = Ranked::Gated {
+        gating: GatingFunction::Sigmoid,
+        biased: false,
+    };
+    let top = on.ties(ranked, scores.len()).top_k(&scores, k);
 
-    let mut weights: Vec<f32> = top.iter().map(|&i| scores[i]).collect();
-    if norm_topk_prob {
-        let sum: f32 = weights.iter().sum();
-        if sum > 0.0 {
-            for w in weights.iter_mut() {
-                *w /= sum;
-            }
-        } else {
-            // Degenerate case (all selected scores are exactly zero,
-            // essentially never in practice for a real trained router):
-            // fall back to a uniform split rather than dividing by zero.
-            weights = vec![1.0 / top.len() as f32; top.len()];
-        }
-    }
-
+    let weights = top.iter().map(|&i| scores[i]).collect();
     RoutingDecision {
-        expert_ids: top.to_vec(),
-        weights,
+        expert_ids: top,
+        weights: combine_weights(weights, norm_topk_prob.into(), 1.0),
     }
 }
 
@@ -581,14 +600,17 @@ pub fn route_top_k_sigmoid_with_bias(
     k: usize,
     renormalize: bool,
     scaling_factor: f32,
+    on: RankedOn,
 ) -> RoutingDecision {
     assert_eq!(logits.len(), bias.len());
     let scores: Vec<f32> = logits.iter().map(|&l| sigmoid(l)).collect();
     let scores_for_choice: Vec<f32> = scores.iter().zip(bias.iter()).map(|(s, b)| s + b).collect();
 
-    let mut idx: Vec<usize> = (0..scores.len()).collect();
-    idx.sort_unstable_by(|&a, &b| descending(scores_for_choice[a], scores_for_choice[b]));
-    let top = &idx[..k.min(idx.len())];
+    let ranked = Ranked::Gated {
+        gating: GatingFunction::Sigmoid,
+        biased: true,
+    };
+    let top = on.ties(ranked, scores.len()).top_k(&scores_for_choice, k);
 
     let mut weights: Vec<f32> = top.iter().map(|&i| scores[i]).collect();
     if k > 1 && renormalize {
@@ -940,10 +962,8 @@ pub fn swiglu_oai(gate: &[f32], up: &[f32], alpha: f32, limit: f32) -> Vec<f32> 
 /// happens after selection, so the `k` weights sum to exactly one.
 /// Feeding a gpt-oss checkpoint through the ordinary softmax gating
 /// picks the same experts but weights them wrong.
-pub fn route_top_k_softmax_weight(logits: &[f32], k: usize) -> RoutingDecision {
-    let mut idx: Vec<usize> = (0..logits.len()).collect();
-    idx.sort_unstable_by(|&a, &b| descending(logits[a], logits[b]));
-    let top = &idx[..k.min(idx.len())];
+pub fn route_top_k_softmax_weight(logits: &[f32], k: usize, on: RankedOn) -> RoutingDecision {
+    let top = on.ties(Ranked::Other, logits.len()).top_k(logits, k);
 
     let selected: Vec<f32> = top.iter().map(|&i| logits[i]).collect();
     RoutingDecision {
@@ -1190,6 +1210,21 @@ pub fn combine_expert_outputs(
     out
 }
 
+/// A router without a bias clamps the sum too: these scores are 4.5e-5 and
+/// 2.3e-5, 3.1e-7 and 1.1e-7 (`ffn_moe_weights_sum_clamped`).
+///
+/// Sabotage: divide by the plain sum in `route_top_k_sigmoid`; red.
+#[test]
+fn a_sigmoid_routers_tiny_sum_is_clamped() {
+    for logits in [[-10.0f32, -10.7, -30.0], [-15.0, -16.0, -30.0]] {
+        let d = route_top_k(&logits, 2, GatingFunction::Sigmoid, true, RankedOn::Host);
+        let p = [sigmoid(logits[0]), sigmoid(logits[1])];
+        let by = (p[0] + p[1]).max(6.103_515_6e-5);
+        assert_eq!(d.expert_ids, [0, 1]);
+        assert_eq!(d.weights, [p[0] / by, p[1] / by]);
+    }
+}
+
 /// `deepseek41` divides by `sum + 1e-20` where every other graph
 /// clamps the sum at the smallest normal f16: scores too small for the
 /// clamp still add up to one.
@@ -1289,7 +1324,7 @@ mod tests {
     #[test]
     fn top_k_selects_highest_scoring_experts() {
         let logits = vec![0.1, 5.0, 0.2, 3.0, -1.0];
-        let decision = route_top_k(&logits, 2, GatingFunction::Softmax, true);
+        let decision = route_top_k(&logits, 2, GatingFunction::Softmax, true, RankedOn::Host);
         assert_eq!(decision.expert_ids, vec![1, 3]);
         let sum: f32 = decision.weights.iter().sum();
         assert!((sum - 1.0).abs() < 1e-5);
@@ -1300,7 +1335,7 @@ mod tests {
     fn top_k_weights_always_sum_to_one_regardless_of_k() {
         let logits = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
         for k in 1..=8 {
-            let decision = route_top_k(&logits, k, GatingFunction::Softmax, true);
+            let decision = route_top_k(&logits, k, GatingFunction::Softmax, true, RankedOn::Host);
             let sum: f32 = decision.weights.iter().sum();
             assert!((sum - 1.0).abs() < 1e-5, "k={k} sum={sum}");
         }
@@ -1324,22 +1359,32 @@ mod tests {
             let probs = soft(&logits);
             let sum: f32 = logits.iter().map(|l| l.exp()).sum();
             naive_differs |= logits.iter().zip(&probs).any(|(l, p)| l.exp() / sum != *p);
-            let flat = route_top_k(&logits, 2, GatingFunction::Softmax, false);
+            let flat = route_top_k(&logits, 2, GatingFunction::Softmax, false, RankedOn::Host);
             let rule = SelectionRule::BiasAfterGating;
             let gating = GatingFunction::Softmax;
-            let grouped =
-                route_top_k_grouped_biased(&logits, None, rule, 3, 2, 2, gating, false, 1.0);
+            let grouped = route_top_k_grouped_biased(
+                &logits,
+                None,
+                rule,
+                3,
+                2,
+                2,
+                gating,
+                false,
+                1.0,
+                RankedOn::Host,
+            );
             for d in [flat, grouped] {
                 for (e, w) in d.expert_ids.iter().zip(&d.weights) {
                     assert_eq!(w.to_bits(), probs[*e].to_bits(), "seed {seed}");
                 }
             }
-            let normed = route_top_k(&logits, 2, GatingFunction::Softmax, true);
+            let normed = route_top_k(&logits, 2, GatingFunction::Softmax, true, RankedOn::Host);
             let picked: Vec<f32> = normed.expert_ids.iter().map(|&e| probs[e]).collect();
             let total = frink_core::ggml_f32::vec_sum(&picked);
             let want: Vec<f32> = picked.iter().map(|p| p / total).collect();
             assert_eq!(normed.weights, want, "seed {seed}");
-            let after = route_top_k_softmax_weight(&logits, 5);
+            let after = route_top_k_softmax_weight(&logits, 5, RankedOn::Host);
             let winners: Vec<f32> = after.expert_ids.iter().map(|&e| logits[e]).collect();
             assert_eq!(after.weights, soft(&winners), "seed {seed}");
         }
@@ -1359,7 +1404,7 @@ mod tests {
     #[test]
     fn norm_topk_prob_false_uses_raw_full_softmax_probability_not_renormalized() {
         let logits = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
-        let decision = route_top_k(&logits, 3, GatingFunction::Softmax, false);
+        let decision = route_top_k(&logits, 3, GatingFunction::Softmax, false, RankedOn::Host);
 
         assert_eq!(decision.expert_ids, vec![7, 6, 5]);
 
@@ -1378,7 +1423,7 @@ mod tests {
         // renormalize to the exact same values divided by that sum --
         // proving the two modes agree on *which* experts fire and differ
         // only in the final weight scaling.
-        let normalized = route_top_k(&logits, 3, GatingFunction::Softmax, true);
+        let normalized = route_top_k(&logits, 3, GatingFunction::Softmax, true, RankedOn::Host);
         assert_eq!(normalized.expert_ids, decision.expert_ids);
         for (raw, norm) in decision.weights.iter().zip(normalized.weights.iter()) {
             assert!(
@@ -1395,8 +1440,10 @@ mod tests {
         // expert ids as top-k-by-raw-logit (sigmoid just changes the
         // *weights*, not which experts are chosen).
         let logits = vec![0.1, 5.0, 0.2, 3.0, -1.0];
-        let softmax_decision = route_top_k(&logits, 2, GatingFunction::Softmax, true);
-        let sigmoid_decision = route_top_k(&logits, 2, GatingFunction::Sigmoid, true);
+        let softmax_decision =
+            route_top_k(&logits, 2, GatingFunction::Softmax, true, RankedOn::Host);
+        let sigmoid_decision =
+            route_top_k(&logits, 2, GatingFunction::Sigmoid, true, RankedOn::Host);
         assert_eq!(softmax_decision.expert_ids, sigmoid_decision.expert_ids);
     }
 
@@ -1404,7 +1451,7 @@ mod tests {
     fn sigmoid_gating_weights_sum_to_one() {
         let logits = vec![-2.0, 0.5, 3.0, 1.2, -0.3, 4.0, 0.0, -1.5];
         for k in 1..=8 {
-            let decision = route_top_k(&logits, k, GatingFunction::Sigmoid, true);
+            let decision = route_top_k(&logits, k, GatingFunction::Sigmoid, true, RankedOn::Host);
             let sum: f32 = decision.weights.iter().sum();
             assert!((sum - 1.0).abs() < 1e-5, "k={k} sum={sum}");
         }
@@ -1416,10 +1463,10 @@ mod tests {
     #[test]
     fn sigmoid_gating_without_renormalisation_keeps_the_raw_scores() {
         let logits = vec![-2.0, 0.5, 3.0, 1.2, -0.3, 4.0, 0.0, -1.5];
-        let decision = route_top_k(&logits, 2, GatingFunction::Sigmoid, false);
+        let decision = route_top_k(&logits, 2, GatingFunction::Sigmoid, false, RankedOn::Host);
         assert_eq!(decision.expert_ids, vec![5, 2]);
         assert_eq!(decision.weights, vec![sigmoid(4.0), sigmoid(3.0)]);
-        let one = route_top_k(&logits, 1, GatingFunction::Sigmoid, false);
+        let one = route_top_k(&logits, 1, GatingFunction::Sigmoid, false, RankedOn::Host);
         assert_eq!(one.weights, vec![sigmoid(4.0)], "top-1 is NOT 1.0");
     }
 
@@ -1432,7 +1479,7 @@ mod tests {
         // barely-selected expert dominate the combine.
         let logits = vec![0.1, 2.0];
         let bias = vec![10.0, 0.0];
-        let decision = route_top_k_sigmoid_with_bias(&logits, &bias, 1, true, 1.0);
+        let decision = route_top_k_sigmoid_with_bias(&logits, &bias, 1, true, 1.0, RankedOn::Host);
         assert_eq!(decision.expert_ids, vec![0]);
         // k=1 -> renormalization is a no-op (single weight / itself = 1,
         // scaled by 1.0), so the weight is just sigmoid(0.1), not 1.0.
@@ -1443,8 +1490,9 @@ mod tests {
     fn without_bias_selection_falls_back_to_plain_sigmoid_top_k() {
         let logits = vec![-2.0, 0.5, 3.0, 1.2, -0.3, 4.0, 0.0, -1.5];
         let zero_bias = vec![0.0; logits.len()];
-        let biased = route_top_k_sigmoid_with_bias(&logits, &zero_bias, 3, true, 1.0);
-        let plain = route_top_k(&logits, 3, GatingFunction::Sigmoid, true);
+        let biased =
+            route_top_k_sigmoid_with_bias(&logits, &zero_bias, 3, true, 1.0, RankedOn::Host);
+        let plain = route_top_k(&logits, 3, GatingFunction::Sigmoid, true, RankedOn::Host);
         assert_eq!(biased.expert_ids, plain.expert_ids);
         for (a, b) in biased.weights.iter().zip(plain.weights.iter()) {
             assert!((a - b).abs() < 1e-6);
@@ -1455,8 +1503,8 @@ mod tests {
     fn scaling_factor_multiplies_every_weight() {
         let logits = vec![1.0, 2.0, 3.0];
         let bias = vec![0.0; 3];
-        let unscaled = route_top_k_sigmoid_with_bias(&logits, &bias, 2, true, 1.0);
-        let scaled = route_top_k_sigmoid_with_bias(&logits, &bias, 2, true, 2.5);
+        let unscaled = route_top_k_sigmoid_with_bias(&logits, &bias, 2, true, 1.0, RankedOn::Host);
+        let scaled = route_top_k_sigmoid_with_bias(&logits, &bias, 2, true, 2.5, RankedOn::Host);
         for (u, s) in unscaled.weights.iter().zip(scaled.weights.iter()) {
             assert!((u * 2.5 - s).abs() < 1e-5);
         }
@@ -1472,8 +1520,10 @@ mod tests {
         // identical, something has collapsed the sigmoid path back
         // into softmax.
         let logits = vec![3.0, 1.0, -2.0, 0.5];
-        let softmax_decision = route_top_k(&logits, 2, GatingFunction::Softmax, true);
-        let sigmoid_decision = route_top_k(&logits, 2, GatingFunction::Sigmoid, true);
+        let softmax_decision =
+            route_top_k(&logits, 2, GatingFunction::Softmax, true, RankedOn::Host);
+        let sigmoid_decision =
+            route_top_k(&logits, 2, GatingFunction::Sigmoid, true, RankedOn::Host);
         assert!(
             (softmax_decision.weights[0] - sigmoid_decision.weights[0]).abs() > 1e-3,
             "softmax and sigmoid gating should generally produce different weight splits for the same logits"
@@ -1508,7 +1558,15 @@ mod tests {
     fn group_limited_routing_concentrates_into_the_surviving_groups() {
         // 4 experts, 2 groups of 2. Group 0 holds the two best scores.
         let logits = vec![5.0, 4.5, 0.2, 0.1];
-        let d = route_top_k_grouped(&logits, 2, 1, 2, GatingFunction::Softmax, true);
+        let d = route_top_k_grouped(
+            &logits,
+            2,
+            1,
+            2,
+            GatingFunction::Softmax,
+            true,
+            RankedOn::Host,
+        );
         assert_eq!(d.expert_ids.len(), 2);
         let mut ids = d.expert_ids.clone();
         ids.sort_unstable();
@@ -1528,7 +1586,15 @@ mod tests {
         // its own. Scoring by best member picks group 0; scoring by
         // top-2 sum picks group 1, which is the reference rule.
         let logits = vec![1.0, -20.0, 0.7, 0.5];
-        let d = route_top_k_grouped(&logits, 2, 1, 2, GatingFunction::Softmax, true);
+        let d = route_top_k_grouped(
+            &logits,
+            2,
+            1,
+            2,
+            GatingFunction::Softmax,
+            true,
+            RankedOn::Host,
+        );
         let mut ids = d.expert_ids.clone();
         ids.sort_unstable();
         assert_eq!(ids, vec![2, 3], "the two-strong-members group wins");
@@ -1541,8 +1607,15 @@ mod tests {
         // raw logit on *which* experts fire, same reasoning as the
         // sigmoid monotonicity test above.
         let logits = vec![0.1, 5.0, 0.2, 3.0, -1.0];
-        let softmax_decision = route_top_k(&logits, 2, GatingFunction::Softmax, true);
-        let sqrtsoftplus_decision = route_top_k(&logits, 2, GatingFunction::SqrtSoftplus, true);
+        let softmax_decision =
+            route_top_k(&logits, 2, GatingFunction::Softmax, true, RankedOn::Host);
+        let sqrtsoftplus_decision = route_top_k(
+            &logits,
+            2,
+            GatingFunction::SqrtSoftplus,
+            true,
+            RankedOn::Host,
+        );
         assert_eq!(
             softmax_decision.expert_ids,
             sqrtsoftplus_decision.expert_ids
@@ -1574,7 +1647,13 @@ mod tests {
     fn sqrtsoftplus_weights_sum_to_one_when_normalized() {
         let logits = vec![-2.0, 0.5, 3.0, 1.2, -0.3, 4.0, 0.0, -1.5];
         for k in 1..=8 {
-            let decision = route_top_k(&logits, k, GatingFunction::SqrtSoftplus, true);
+            let decision = route_top_k(
+                &logits,
+                k,
+                GatingFunction::SqrtSoftplus,
+                true,
+                RankedOn::Host,
+            );
             let sum: f32 = decision.weights.iter().sum();
             assert!((sum - 1.0).abs() < 1e-4, "k={k} sum={sum}");
         }
@@ -1595,6 +1674,7 @@ mod tests {
             GatingFunction::SqrtSoftplus,
             false,
             1.0,
+            RankedOn::Host,
         );
         assert_eq!(decision.expert_ids, vec![0]);
         assert!((decision.weights[0] - sqrt_softplus(0.1)).abs() < 1e-5);
@@ -1610,7 +1690,7 @@ mod tests {
         let want = sqrt_softplus(-40.0) / 6.103_515_6e-5;
         assert!(want < 0.1, "the clamp must bind, or this pins nothing");
         assert_eq!(route_hash(&[0, 1], &tiny, true, 1.0).weights, [want; 2]);
-        let scored = route_top_k(&tiny, 2, GatingFunction::SqrtSoftplus, true);
+        let scored = route_top_k(&tiny, 2, GatingFunction::SqrtSoftplus, true, RankedOn::Host);
         assert_eq!(scored.weights, [want; 2]);
     }
 
@@ -2051,11 +2131,9 @@ mod tests {
 /// by the caller from the scaled state -- see
 /// [`gemma4_router_logits`]).
 pub fn route_gemma4_moe(logits: &[f32], k: usize, per_expert_scale: &[f32]) -> RoutingDecision {
-    let mut idx: Vec<usize> = (0..logits.len()).collect();
     // Top-k by RAW logit, ties toward the lower expert id so a cached
     // prefix cannot disagree with the run that produced it.
-    idx.sort_unstable_by(|&a, &b| logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
-    let top = &idx[..k.min(idx.len())];
+    let top = TieOrder::LowestIndex.top_k(logits, k);
 
     let selected: Vec<f32> = top.iter().map(|&i| logits[i]).collect();
     let max = selected.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -2146,7 +2224,7 @@ mod gemma4_router_tests {
     fn the_softmax_runs_over_the_selected_experts_only() {
         let logits = vec![3.0, 1.0, 2.0, 0.0];
         let gemma = route_gemma4_moe(&logits, 2, &[1.0; 4]);
-        let sliced = route_top_k_softmax(&logits, 2, false);
+        let sliced = route_top_k_softmax(&logits, 2, false, RankedOn::Host);
         assert_eq!(gemma.expert_ids, sliced.expert_ids);
         let gemma_sum: f32 = gemma.weights.iter().sum();
         let sliced_sum: f32 = sliced.weights.iter().sum();

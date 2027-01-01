@@ -298,6 +298,7 @@ fn route_selects_on_the_biased_probs_and_weighs_the_plain_ones() {
             n,
             k,
             scale,
+            frink_quant::tie_order::TieOrder::LowestIndex,
             rows,
         )
         .unwrap()
@@ -329,7 +330,20 @@ fn the_router_takes_a_nan() {
     let (ids, w) = (buf(dev, &[0.0; 16]), buf(dev, &[0.0; 16]));
     run(|enc, dev| {
         let [l, i, w] = [&logits, &ids, &w].map(|b| At::of(b));
-        kernels::encode_route(enc, dev, l, None, i, w, n, k, 1.0, 4).unwrap()
+        kernels::encode_route(
+            enc,
+            dev,
+            l,
+            None,
+            i,
+            w,
+            n,
+            k,
+            1.0,
+            frink_quant::tie_order::TieOrder::LowestIndex,
+            4,
+        )
+        .unwrap()
     });
     let ids = crate::host_copy::read::<u32>(&ids, 16);
     // 7e mod 40 is 39, 38, 37 and 36 at these.

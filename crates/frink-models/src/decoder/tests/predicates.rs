@@ -126,6 +126,7 @@ fn the_gpu_router_predicate_admits_only_routing_it_reproduces() {
             cfg.moe.n_experts_active,
             cfg.moe.gating,
             cfg.moe.norm_topk_prob,
+            frink_moe::RankedOn::Host,
         );
         host.expert_ids == gpu.expert_ids
             && host.weights.len() == gpu.weights.len()

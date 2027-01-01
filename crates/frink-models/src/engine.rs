@@ -263,6 +263,7 @@ impl MlaEngine {
             moe.gating,
             moe.norm_topk_prob,
             moe.expert_weights_scale,
+            frink_moe::RankedOn::this_run(),
         );
         ffn.routed.observe_if_watched(&decision.expert_ids);
         let routed: Vec<(Vec<f32>, f32)> = decision

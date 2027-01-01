@@ -14,11 +14,11 @@
 //! - `down` gets its expert's bias before the weighted sum
 //!   ([`encode_add_id`], `ggml_add_id`).
 //!
-//! The routing itself needs nothing new: llama's `SOFTMAX_WEIGHT` gating
-//! (top-k on the raw logits, softmax over the winners) picks and weighs
-//! exactly what a softmax over all experts followed by top-k and
-//! renormalization does, which is `moe_topk_softmax_batch` with
-//! `renormalize`.
+//! The routing is llama's `SOFTMAX_WEIGHT` gating: top-k on the raw logits,
+//! then a softmax over the winners, which weighs them as a softmax over all
+//! experts renormalised does. It is `moe_topk_softmax_bias_batch` with
+//! `renormalize`. ggml-metal does not fuse it, so equal logits come in its
+//! argsort's order (#1193).
 
 use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, resident_f32_shared, MetalError, ResidentF32Buffer};

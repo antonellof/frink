@@ -2,7 +2,7 @@
 //! prefill experts, and the host-routed decode's expert phase. Streamed
 //! layers reach the packed ones through `super::metal_moe_slab`.
 
-use frink_moe::{route_top_k, ExpertWeights};
+use frink_moe::ExpertWeights;
 
 use crate::config::ModelConfig;
 
@@ -102,10 +102,8 @@ impl Decoder {
         if batch_size == 0
             || !frink_core::metal_dense_enabled()
             || !acts.routed.is_swiglu()
-            // The GPU router kernels take router weights and nothing
-            // else: no `exp_probs_b` input, no `expert_weights_scale`
-            // uniform, no groups. See `gpu_router_matches_host_routing`.
-            || !Self::routing_is_plain_top_k(layer, config)
+            // No `exp_probs_b`, no `expert_weights_scale` and no groups.
+            || !Self::weighs_by_plain_softmax(layer, config)
         {
             return None;
         }
@@ -130,7 +128,7 @@ impl Decoder {
         let mut route = Vec::with_capacity(batch_size * top_k);
         for b in 0..batch_size {
             let logits = &router_logits_batch[b * n_experts..(b + 1) * n_experts];
-            let decision = route_top_k(logits, top_k, config.moe.gating, config.moe.norm_topk_prob);
+            let decision = Self::route_for_layer(layer, logits, config);
             layer.moe.record_activations(&decision.expert_ids);
             if decision.expert_ids.len() != top_k {
                 return None;

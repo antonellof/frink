@@ -70,6 +70,7 @@ impl Ffn {
                     GatingFunction::Softmax,
                     true,
                     1.0,
+                    frink_moe::RankedOn::this_run(),
                 )
             })
             .collect();

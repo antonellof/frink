@@ -34,7 +34,7 @@
 //! the ops only this graph has are [`kernels`].
 
 mod attend;
-mod kernels;
+pub(crate) mod kernels;
 mod pool;
 mod run;
 #[cfg(test)]
@@ -170,6 +170,8 @@ pub struct InklingLayerMetal<'a> {
     /// `ffn_gate_inp`, F32.
     pub router: MulMmSgLaunch<'a>,
     pub exp_probs_b: Option<&'a [f32]>,
+    /// Which of equal scores the router takes.
+    pub ties: frink_quant::tie_order::TieOrder,
     pub experts: InklingExperts<'a>,
     pub top_k: usize,
     /// Where the layer's choices go when somebody wants them

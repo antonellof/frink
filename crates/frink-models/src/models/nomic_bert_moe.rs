@@ -103,7 +103,9 @@ impl ExpertFfn {
         let logits = self.router.apply_batch(x, n);
         let choices: Vec<_> = logits
             .chunks_exact(self.up.len())
-            .map(|row| route_top_k_softmax(row, self.n_used, false))
+            .map(|row| {
+                route_top_k_softmax(row, self.n_used, false, frink_moe::RankedOn::this_run())
+            })
             .collect();
         // One answer for each row and rank.
         let mut answers = vec![0.0; n * self.n_used * d];

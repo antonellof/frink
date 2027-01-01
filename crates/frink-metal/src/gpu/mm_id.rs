@@ -1,6 +1,7 @@
 //! `mul_mm_id`: a batch through the experts its rows were routed to.
 
 use super::*;
+use frink_quant::tie_order::TieOrder;
 
 /// MoE indexed simdgroup GEMM (`kernel_mul_mm_id_*`).
 pub fn mul_mm_id_meta(kind: &str) -> Option<(&'static str, usize, usize)> {
@@ -244,8 +245,10 @@ pub(crate) fn encode_moe_topk_softmax_batch(
     k: u32,
     renormalize: bool,
     n_tokens: u32,
-    // gpt-oss's router bias, `[n]`, added to every token's logits.
-    bias: Option<&ProtocolObject<dyn MTLBuffer>>,
+    // gpt-oss's router bias, `[n]`, added to every token's logits, which
+    // then rank the experts, equal ones in this order. A plain softmax is
+    // fused by ggml-metal and takes the lowest index.
+    bias: Option<(&ProtocolObject<dyn MTLBuffer>, TieOrder)>,
 ) -> Result<(), MetalError> {
     topk_fits(n as usize, k as usize)?;
     let name = if bias.is_some() {
@@ -260,8 +263,9 @@ pub(crate) fn encode_moe_topk_softmax_batch(
         enc.setBuffer_offset_atIndex(Some(logits), 0, 0);
         enc.setBuffer_offset_atIndex(Some(ids.buf), ids.offset, 1);
         enc.setBuffer_offset_atIndex(Some(weights), 0, 2);
-        if let Some(b) = bias {
+        if let Some((b, ties)) = bias {
             enc.setBuffer_offset_atIndex(Some(b), 0, 7);
+            crate::score_order::bind_ties(enc, ties, n as usize, 8)?;
         }
         for (idx, mut v) in [
             (3usize, n),
@@ -311,6 +315,7 @@ pub(crate) fn encode_moe_topk_score_batch(
     scale: f32,
     func: ScoreFunc,
     given: bool,
+    ties: TieOrder,
 ) -> Result<(), MetalError> {
     use crate::bind::{bind, size, u, At};
     if !given {
@@ -351,6 +356,8 @@ pub(crate) fn encode_moe_topk_score_batch(
         }
         enc.setThreadgroupMemoryLength_atIndex((n * 4).next_multiple_of(16), 0);
     }
+    let ties = if given { TieOrder::LowestIndex } else { ties };
+    crate::score_order::bind_ties(enc, ties, n, 12)?;
     dispatch_counted(enc, size(n_tokens, 1), size(32, 1));
     Ok(())
 }

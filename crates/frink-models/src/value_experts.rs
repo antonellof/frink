@@ -194,11 +194,12 @@ impl ValueExperts {
         let routing = frink_moe::route_top_k_biased(
             &logits,
             self.router_bias.as_deref(),
-            SelectionRule::BiasAfterGating,
+            SelectionRule::ValueRouter,
             self.used,
             moe.gating,
             moe.norm_topk_prob,
             moe.expert_weights_scale,
+            frink_moe::RankedOn::this_run(),
         );
         let mut out: Option<Vec<f32>> = None;
         for (&e, &w) in routing.expert_ids.iter().zip(routing.weights.iter()) {

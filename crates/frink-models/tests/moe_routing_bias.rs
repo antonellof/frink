@@ -201,6 +201,7 @@ fn the_bias_reorders_the_selection_on_this_fixture() {
         decoder.config.moe.gating,
         decoder.config.moe.norm_topk_prob,
         decoder.config.moe.expert_weights_scale,
+        frink_moe::RankedOn::Host,
     );
     let biased = frink_moe::route_top_k_biased(
         &logits,
@@ -210,6 +211,7 @@ fn the_bias_reorders_the_selection_on_this_fixture() {
         decoder.config.moe.gating,
         decoder.config.moe.norm_topk_prob,
         decoder.config.moe.expert_weights_scale,
+        frink_moe::RankedOn::Host,
     );
     assert_ne!(
         unbiased.expert_ids, biased.expert_ids,
@@ -255,6 +257,7 @@ fn routing_bias_golden_is_not_vacuous() {
             frink_moe::GatingFunction::Sigmoid,
             true,
             1.0,
+            frink_moe::RankedOn::Host,
         );
         let biased_logits: Vec<f32> = logits.iter().zip(&bias).map(|(l, b)| l + b).collect();
         let wrong = frink_moe::route_top_k_biased(
@@ -265,6 +268,7 @@ fn routing_bias_golden_is_not_vacuous() {
             frink_moe::GatingFunction::Sigmoid,
             true,
             1.0,
+            frink_moe::RankedOn::Host,
         );
         assert_ne!(
             correct.weights, wrong.weights,

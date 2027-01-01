@@ -813,7 +813,11 @@ impl Decoder {
         for (x, b) in router_logits.iter_mut().zip(oai.router_bias.iter()) {
             *x += b;
         }
-        frink_moe::route_top_k_softmax_weight(&router_logits, config.moe.n_experts_active)
+        frink_moe::route_top_k_softmax_weight(
+            &router_logits,
+            config.moe.n_experts_active,
+            frink_moe::RankedOn::this_run(),
+        )
     }
 
     /// `forward_token`'s MoE FFN block for one position: the dense

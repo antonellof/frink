@@ -19,6 +19,7 @@
 //! | `ink_control`   | `control` (`:262-273`) after its three products           |
 //! | `ink_add`       | the residual `add` (`:397-403`, `:436`)                   |
 
+use frink_quant::tie_order::TieOrder;
 use std::ptr::NonNull;
 
 use objc2::runtime::ProtocolObject;
@@ -254,10 +255,11 @@ kernel void ink_rel_table(
 
 // The router after its product (`build_moe_ffn`, sigmoid gating): the
 // probabilities `sigmoid(logits)`, the selection `probs + exp_probs_b`,
-// its top `k` (ties to the lower expert, as a stable descending sort
-// leaves them, and a NaN before all, so that it reaches the logits), the selected probabilities normalised by their sum plus
-// `1e-20` and scaled by `w_scale` unless it is 0 or 1. One thread a token:
-// 128 experts by 8 is a thousand compares.
+// its top `k` (of equals the lower expert, or with a `block` the one
+// `moe_sorted_top` has first, and a NaN before all, so that it reaches the
+// logits), the selected probabilities normalised by their sum plus `1e-20`
+// and scaled by `w_scale` unless it is 0 or 1. One thread a token but for
+// the sort: 128 experts by 8 is a thousand compares.
 kernel void ink_route(
     device const float* all_logits [[buffer(0)]],
     device const float* bias [[buffer(1)]],
@@ -267,14 +269,29 @@ kernel void ink_route(
     constant uint& k [[buffer(5)]],
     constant uint& has_bias [[buffer(6)]],
     constant float& w_scale [[buffer(7)]],
+    constant uint& block [[buffer(8)]],
     uint t [[threadgroup_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]]
+    uint tid [[thread_index_in_threadgroup]],
+    threadgroup float* scores [[threadgroup(0)]],
+    threadgroup uint* order [[threadgroup(1)]]
 ) {
-    if (tid != 0u) return;
     device const float* logits = all_logits + (size_t)t * n;
     device int* ids = all_ids + (size_t)t * k;
     device float* w = all_w + (size_t)t * k;
+    if (block != 0u) {
+        for (uint e = tid; e < n; e += 32u) {
+            const float p = 1.0f / (1.0f + exp(-logits[e]));
+            scores[e] = has_bias != 0u ? p + bias[e] : p;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        moe_sorted_top(scores, order, n, k, block, tid, ids);
+    }
+    if (tid != 0u) return;
     for (uint j = 0u; j < k; ++j) {
+        if (block != 0u) {
+            w[j] = 1.0f / (1.0f + exp(-logits[ids[j]]));
+            continue;
+        }
         int best_e = -1;
         uint best = 0u;
         for (uint e = 0u; e < n; ++e) {
@@ -572,6 +589,7 @@ pub(crate) fn encode_route(
     n: usize,
     k: usize,
     w_scale: f32,
+    ties: TieOrder,
     rows: usize,
 ) -> Result<(), MetalError> {
     if k == 0 || k > MAX_TOP_K || k > n {
@@ -583,6 +601,13 @@ pub(crate) fn encode_route(
         &[logits, bias.unwrap_or(logits), ids, w],
         &[u(n), u(k), u(usize::from(bias.is_some())), f(w_scale)],
     );
+    crate::score_order::bind_ties(enc, ties, n, 8)?;
+    let staged = match ties {
+        TieOrder::LowestIndex => 4,
+        TieOrder::MetalSort { .. } => n,
+    };
+    // SAFETY: the scores of a token, which only the sort stages.
+    unsafe { enc.setThreadgroupMemoryLength_atIndex((staged * 4).next_multiple_of(16), 0) };
     dispatch_counted(enc, size(rows, 1), size(32, 1));
     Ok(())
 }

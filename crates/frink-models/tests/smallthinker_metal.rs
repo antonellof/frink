@@ -1,5 +1,6 @@
 //! SmallThinker on Metal, held to libllama's own Metal build at the pin over
-//! the same files: `-ngl 99`, an f16 cache and flash attention on auto
+//! the same files: `-ngl 99`, an f16 cache and flash attention on auto, which
+//! libllama turns off for heads this narrow
 //! (`fixtures/decode_steps/smallthinker{,_swa2}_metal_*.txt`,
 //! `tools/oracle/goldens.tsv`), with tensor units and without.
 //!

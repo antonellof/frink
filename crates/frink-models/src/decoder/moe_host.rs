@@ -276,7 +276,8 @@ impl Decoder {
     /// groups; the biased/scaled port when the layer carries
     /// `exp_probs_b` or the model carries a non-unit
     /// `expert_weights_scale` (the bias added where `config.moe.selection`
-    /// says, `frink_moe::SelectionRule`); otherwise the plain top-k this decoder has
+    /// says, `frink_moe::SelectionRule`), or ranks something else than its
+    /// gated scores (the same rule); otherwise the plain top-k this decoder has
     /// always used. The last arm is kept rather than folded into
     /// `route_top_k_biased` so that every checkpoint without those two
     /// features routes through byte-identical code to before.
@@ -300,9 +301,13 @@ impl Decoder {
                     config.moe.n_experts_active,
                     config.moe.gating,
                     config.moe.norm_topk_prob,
+                    frink_moe::RankedOn::this_run(),
                 )
             }
-            _ if layer.moe.exp_probs_bias.is_some() || config.moe.expert_weights_scale != 1.0 => {
+            _ if layer.moe.exp_probs_bias.is_some()
+                || config.moe.expert_weights_scale != 1.0
+                || config.moe.selection != frink_moe::SelectionRule::BiasAfterGating =>
+            {
                 frink_moe::route_top_k_biased(
                     router_logits,
                     layer.moe.exp_probs_bias.as_deref(),
@@ -311,6 +316,7 @@ impl Decoder {
                     config.moe.gating,
                     config.moe.norm_topk_prob,
                     config.moe.expert_weights_scale,
+                    frink_moe::RankedOn::this_run(),
                 )
             }
             _ => route_top_k(
@@ -318,6 +324,7 @@ impl Decoder {
                 config.moe.n_experts_active,
                 config.moe.gating,
                 config.moe.norm_topk_prob,
+                frink_moe::RankedOn::this_run(),
             ),
         }
     }

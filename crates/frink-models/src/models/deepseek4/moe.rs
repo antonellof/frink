@@ -84,6 +84,7 @@ impl Moe {
                 gating,
                 weight_norm,
                 scale,
+                frink_moe::RankedOn::this_run(),
             ),
             Selection::ByToken(table) => {
                 let ids: Vec<usize> = table[token * k..(token + 1) * k]

@@ -102,12 +102,12 @@ pub use matmul::{
 pub use tensor::Tensor;
 #[cfg(any(feature = "cuda", feature = "rocm"))]
 pub use weight_matrix::cuda_dense_enabled;
-#[cfg(feature = "metal")]
-pub use weight_matrix::metal_dense_enabled;
 pub use weight_matrix::{
     active_backend, cpu_int_dot_kind_supported, cuda_matvec_kind_supported, metal_matvec_kind_name,
     metal_mul_mm_kind_supported, BatchActs, QuantKind, WeightMatrix,
 };
+#[cfg(feature = "metal")]
+pub use weight_matrix::{metal_dense_enabled, metal_group_threads};
 
 #[cfg(all(test, feature = "vulkan"))]
 mod vulkan_ops_seam;

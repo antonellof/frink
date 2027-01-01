@@ -14,8 +14,8 @@
 //!   `expert_weights_norm`, `expert_weights_scale`, `expert_shared_count`
 //!   or `leading_dense_block_count`, and every layer routes. Upstream
 //!   ranks the experts by the sigmoid of their logits and weighs them by
-//!   the softmax: both rise with the logit, so the choice is the same
-//!   unless two sigmoids round to one number.
+//!   the softmax ([`frink_moe::SelectionRule::SecondSigmoid`]). Both rise
+//!   with the logit, and differ where two sigmoids round to one number.
 //! - **Per-head Q and K norms before RoPE**, both REQUIRED (`:43-44,
 //!   102-110`); the key, value and rotary widths are one (`:74-75`
 //!   assert it).
@@ -52,6 +52,7 @@ pub const FACTS: ArchFacts = ArchFacts {
         leading_dense_key_is_inert: true,
         shared_expert_count_literal: Some((0, "src/models/grovemoe.cpp:48-61")),
         chunk_experts: Some("src/models/grovemoe.cpp:51-61,133-170"),
+        selection: frink_moe::SelectionRule::SecondSigmoid,
         ..ArchFacts::DEFAULT.moe
     },
     rules: HparamRules {
