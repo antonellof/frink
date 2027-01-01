@@ -17,7 +17,8 @@ mod common;
 use std::sync::atomic::Ordering::Relaxed;
 
 use common::engine_golden::{
-    aperiodic_prompt, cut, forced, greedy, greedy_of, median_row, read_golden, worst_rows, STEPS,
+    aperiodic_prompt, assert_growing_keeps_the_rows, cut, forced, greedy_of, median_row,
+    read_golden, worst_rows, STEPS,
 };
 use common::{argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
@@ -206,19 +207,19 @@ fn sequences_do_not_meet() {
     check(&engine, "glm5_next", &[6], 2e-2);
 }
 
-/// A sequence decodes across every growth of its stores: 600 tokens, whose
-/// rows a narrower cut gives too.
+/// Across every growth of its stores, to the bit.
+///
+/// Sabotage: keep a row less in `RowStore::reserve_from`.
 #[test]
 #[ignore = "needs Metal"]
 fn a_growing_store_keeps_its_rows() {
     let _alone = alone();
     let engine = load("glm5_next_open");
-    let prompt: Vec<usize> = aperiodic_prompt().into_iter().cycle().take(600).collect();
-    let end = |batches: &[usize]| greedy(&engine, &prompt, batches, 4);
-    let (eights, fives) = (end(&cut(&prompt, 8)), end(&cut(&prompt, 5)));
-    let worst = worst_rows(&eights, &fives);
-    eprintln!("600 tokens by 8 and by 5: {worst:e}");
-    assert!(worst < 2e-2, "{worst:e}");
+    assert_growing_keeps_the_rows(&engine, |tokens| {
+        let mut state = engine.new_state();
+        state.reserve_on_device(tokens);
+        state
+    });
 }
 
 /// A batch the device did not finish ends its own sequence, by name, and

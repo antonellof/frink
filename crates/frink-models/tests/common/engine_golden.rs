@@ -141,6 +141,50 @@ pub fn greedy_of<E: Engine>(
     out
 }
 
+/// The bits of every row of `prompt` in `batches` and of `steps` tokens after
+/// it, from `state`.
+pub fn bits_from<E: Engine>(
+    engine: &E,
+    mut state: E::State,
+    prompt: &[usize],
+    batches: &[usize],
+    steps: usize,
+) -> Vec<Vec<u32>> {
+    let (mut at, mut out) = (0, Vec::new());
+    let mut next = 0;
+    for &b in batches.iter().chain(&vec![1; steps]) {
+        let row = match prompt.get(at..at + b) {
+            Some(batch) => engine.prefill(batch, at, &mut state),
+            None => engine.forward_token(next, at, &mut state),
+        };
+        at += b;
+        let row = sound(row, engine, &state, "a sequence", at);
+        next = argmax(&row);
+        out.push(row.iter().map(|x| x.to_bits()).collect());
+    }
+    out
+}
+
+/// A store that grows keeps its rows: `engine`'s answers to prompts of 600
+/// tokens, a row a batch, are the same bits from stores that grow on the way
+/// and from stores that `roomy` made long enough at the start. The batches are
+/// the same, and so are the kernels.
+pub fn assert_growing_keeps_the_rows<E: Engine>(engine: &E, roomy: impl Fn(usize) -> E::State) {
+    const TOKENS: usize = 600;
+    let stream = aperiodic_prompt_of(4 * TOKENS);
+    for (p, prompt) in stream.chunks_exact(TOKENS).enumerate() {
+        for rows in [5, 8, 40] {
+            let of = |state| bits_from(engine, state, prompt, &cut(prompt, rows), 4);
+            let (grown, whole) = (of(engine.new_state()), of(roomy(TOKENS + 4)));
+            let parts = grown.iter().zip(&whole).position(|(a, b)| a != b);
+            assert_eq!(
+                parts, None,
+                "prompt {p} by {rows}: the first batch to differ"
+            );
+        }
+    }
+}
+
 /// `prompt` in batches of at most `rows`.
 pub fn cut(prompt: &[usize], rows: usize) -> Vec<usize> {
     prompt.chunks(rows).map(<[usize]>::len).collect()
