@@ -41,7 +41,6 @@ use crate::moe_slot_map::upload_u32;
 use crate::norm::encode_rms_norm_batch;
 use crate::rope::{encode_rope_batch, MetalRope, MetalRopeLayout};
 use crate::rope_positions::EncodedPositions;
-use half::f16;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{

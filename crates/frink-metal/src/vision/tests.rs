@@ -4,6 +4,7 @@
 //! where it is.
 
 use super::*;
+use half::f16;
 
 /// A deterministic spread of values in `[-scale, scale)`.
 fn values(n: usize, seed: u32, scale: f32) -> Vec<f32> {
