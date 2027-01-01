@@ -37,6 +37,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   streams, with a memory of the token's way through the layers that the router of the experts
   reads too. Held to libllama on synthetic files; no real checkpoint has been run. Its experts
   stream under `FRINK_EXPERT_CACHE_BYTES`, and any `-ngl` above 0 is refused (#1212).
+- RWKV-7 (`rwkv7`, `arwkv7`) runs on the CPU, on an engine of its own, with RWKV's tokenizer: no
+  attention, and a state that does not grow with the history. Held to libllama on synthetic files;
+  no real checkpoint has been run. Nothing shares, saves or takes back its state, and any `-ngl`
+  above 0 is refused. RWKV-6 is still refused by name (#1242).
 - Quark (`quark`) runs, text only, on the CPU and whole on Metal, where the host waits once for a
   prompt batch or a token; several sequences in one batch run on the host. Held to libllama on
   synthetic files; no real checkpoint has been run. It gets no prefix-cache reuse,

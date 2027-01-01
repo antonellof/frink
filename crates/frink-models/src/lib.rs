@@ -6,7 +6,7 @@
 //! actually runs: `docs/MODELS.md`. Presets `glm_5_2` / `deepseek_v4_pro`
 //! / `kimi_k3` are sketches for synthetic tests — not real-checkpoint
 //! support. Dedicated engines live in `mla_dsa`, `kimi_*` and
-//! `models::{deepseek4, glm5_next, inkling2, metis16, nemochonk, qwen4exp, zaya1}`.
+//! `models::{deepseek4, glm5_next, inkling2, metis16, nemochonk, qwen4exp, rwkv, zaya1}`.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
@@ -83,7 +83,6 @@ mod host_attention;
 pub mod hrm;
 #[cfg(feature = "hub")]
 pub mod hub;
-pub mod hybrid_engine;
 pub mod kda;
 pub mod kimi_decoder;
 pub mod kimi_generate;
@@ -147,7 +146,6 @@ pub mod proj_bias;
 pub mod qk_layer_norm;
 pub mod qkv_fused;
 pub mod rank_head;
-pub mod recurrent_engine;
 pub mod required_tensors;
 pub mod rerank_pooler;
 pub mod residency_report;
@@ -223,9 +221,9 @@ pub use engine_factory::{
     ensure_generic_decoder, is_host_only_arch, load_deepseek4_engine_from_path,
     load_gemma4_engine_from_path, load_glm5_next_engine_from_path, load_inkling2_engine_from_path,
     load_metis16_engine_from_path, load_mla_dsa_engine_from_path, load_mla_engine_from_path,
-    load_nemochonk_engine_from_path, load_qwen4exp_engine_from_path, load_t5_engine_from_path,
-    load_zaya1_engine_from_path, metal_only_engine_issue, select_engine_kind, EngineSelectError,
-    SelectedEngineKind, ServedEngine,
+    load_nemochonk_engine_from_path, load_qwen4exp_engine_from_path, load_rwkv_engine_from_path,
+    load_t5_engine_from_path, load_zaya1_engine_from_path, metal_only_engine_issue,
+    select_engine_kind, EngineSelectError, SelectedEngineKind, ServedEngine,
 };
 pub use gemma4_engine::{Gemma4Engine, Gemma4Hparams, GEMMA4_ARCHES};
 pub use gemma4_sequence::Gemma4Sequence;
@@ -252,6 +250,7 @@ pub use models::nemochonk::{NemochonkEngine, NemochonkHparams, NEMOCHONK_ARCH};
 pub use models::qwen4exp::{
     Qwen4expDrafter, Qwen4expEngine, Qwen4expHead, Qwen4expHparams, Qwen4expSequence, QWEN4EXP_ARCH,
 };
+pub use models::rwkv::{RwkvEngine, RwkvHparams, RWKV_ARCHES};
 pub use models::t5::T5Engine;
 pub use models::zaya1::{Zaya1Engine, Zaya1Hparams, ZAYA1_ARCH};
 pub use norm::NormOp;
@@ -270,8 +269,8 @@ pub use speculative::{
 };
 pub use tensor_role::TensorRole;
 pub use tokenizer::{
-    ByteTokenizer, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer, GgufUnigramTokenizer,
-    GgufWordPieceTokenizer, NormalizerOptions, TokenizerLoadError,
+    ByteTokenizer, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufRwkvTokenizer, GgufSpmTokenizer,
+    GgufUnigramTokenizer, GgufWordPieceTokenizer, NormalizerOptions, TokenizerLoadError,
 };
 
 #[cfg(feature = "metal")]

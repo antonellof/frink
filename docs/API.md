@@ -1285,7 +1285,7 @@ Differences from llama.cpp:
   integer) and echoed.
 - `save` takes a `prompt` to prefill (tokenized with BOS as a completion
   would be), instead of saving what the slot last served.
-- A model with a recurrent state (Mamba's, a delta net's, a short
+- A model with a recurrent state (Mamba's, a delta net's, RWKV's, a short
   convolution's beside attention) is refused as `unsupported_feature`: the
   file holds K and V rows only.
 - A prompt with images (`multimodal_data`) is a `400`: a slot file holds
@@ -2042,7 +2042,7 @@ for [images](#image-input)) · `n_predict` (or `max_completion_tokens`, or
   `"<|begin_of_text|>Hello, world"`. An entry the vocabulary types
   UNUSED or UNDEFINED and does not make special spells nothing, as in
   llama.cpp's `token_to_piece`, here, in `/detokenize` and in generated
-  text (PLaMo-2 excepted, whose upstream piece ignores the type). One
+  text (PLaMo-2 and RWKV excepted, whose upstream pieces ignore the type). One
   difference remains: a prompt
   whose text already opens with the BOS is prefilled with one BOS where
   llama.cpp pushes a second, so its echo has one `<s>` where upstream's

@@ -103,6 +103,8 @@ fn a_host_only_engine_refuses_an_offload_and_answers_the_same_without_one() {
         "deepseek41_mxfp4_tiny",
         "nemochonk_mxfp4_tiny",
         "metis16_q8_tiny",
+        "rwkv7_q8_tiny",
+        "arwkv7_q8_tiny",
     ] {
         for flags in [&["-ngl", "1"][..], &["-ngl", "99"], &["-ngl", "all"]] {
             refuses(fixture, flags, "Pass -ngl 0");
