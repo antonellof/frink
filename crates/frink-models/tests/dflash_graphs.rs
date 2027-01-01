@@ -73,7 +73,7 @@ fn replay(target: &Decoder, drafter: &mut DFlashDrafter<&Decoder>, rounds: usize
     let mut committed = prompt.len();
     let mut out = Vec::new();
     for _ in 0..rounds {
-        let block = drafter.draft_block(anchor, usize::MAX);
+        let block = drafter.draft_block(anchor, usize::MAX).unwrap();
         let draft: Vec<usize> = block.iter().map(|&(t, _)| t).collect();
         out.push(Round {
             anchor,
@@ -333,7 +333,8 @@ fn plain_and_speculative(
             sampling: SamplingParams::default(),
             seed: 0,
         },
-    );
+    )
+    .unwrap();
     (plain, result.generated_tokens, result.accepted_tokens)
 }
 

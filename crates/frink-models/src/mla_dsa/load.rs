@@ -6,7 +6,7 @@ use frink_gguf::ShardedGguf;
 
 use super::attn::{LatentAttn, LatentShape, QueryLatent, RowMaker};
 use super::gain::HeadGain;
-use super::index::{hadamard, BlockPool, Indexer};
+use super::index::{hadamard, BlockPool, Indexer, Projected};
 use super::HeadRope;
 use crate::loader::required::check_shape;
 use crate::loader::{split_expert_tensor, LoadError};
@@ -14,7 +14,7 @@ use crate::models::deepseek4::load::Reader;
 
 /// The tensors of an indexer, by the names a layer without one may carry
 /// them under too.
-pub(crate) const INDEXER_TENSORS: [&str; 7] = [
+pub(crate) const INDEXER_TENSORS: [&str; 9] = [
     "indexer.k_norm.weight",
     "indexer.k_norm.bias",
     "indexer.proj.weight",
@@ -22,6 +22,8 @@ pub(crate) const INDEXER_TENSORS: [&str; 7] = [
     "indexer.attn_q_b.weight",
     "indexer_compressor_gate.weight",
     "indexer_compressor_ape.weight",
+    "indexer_compressor_value.weight",
+    "indexer_compressor_norm.weight",
 ];
 
 /// What an `attn_gate` has a value for.
@@ -63,16 +65,27 @@ pub struct AttnDims {
 pub struct IndexDims {
     pub heads: usize,
     pub head_dim: usize,
-    /// The keys a token keeps.
+    /// The keys a token keeps of those it scores.
     pub kept: usize,
     pub k_norm_eps: f32,
+    /// Whether `indexer.k_norm` has a bias, and is then a LayerNorm.
+    pub k_norm_bias: bool,
     pub rope: Option<HeadRope>,
     /// The first channel that `rope` turns.
     pub rope_from: usize,
     /// Whether keys are cached under a Hadamard rotation (`lid_k_hdmd`).
     pub rotated: bool,
-    /// The positions a key stands for, where it is pooled.
-    pub block: Option<usize>,
+    /// Where a key stands for a block of positions.
+    pub pool: Option<PoolDims>,
+}
+
+/// What a header says of the blocks a key stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoolDims {
+    /// `attention.indexer.kpool`.
+    pub block: usize,
+    /// See [`Projected`].
+    pub projected: bool,
 }
 
 impl IndexDims {
@@ -177,13 +190,22 @@ fn head_gain(r: &Reader<'_>, name: &str, heads: usize) -> Result<HeadGain, LoadE
 
 fn load_indexer(r: &Reader<'_>, of: &AttnDims, ix: &IndexDims) -> Result<Indexer, LoadError> {
     let (d, dim) = (of.n_embd, ix.head_dim);
-    let pool = |block| -> Result<BlockPool, LoadError> {
-        Ok(BlockPool {
-            block,
-            gate: r.mat("indexer_compressor_gate", &[d, dim])?,
-            ape: r.vec("indexer_compressor_ape", &[dim, block])?.into(),
+    let projected = || -> Result<_, LoadError> {
+        Ok(Projected {
+            value: r.mat("indexer_compressor_value", &[dim, dim])?,
+            norm: r.vec("indexer_compressor_norm", &[dim])?.into(),
         })
     };
+    let pool = |of: PoolDims| -> Result<BlockPool, LoadError> {
+        let gate_of = if of.projected { dim } else { d };
+        Ok(BlockPool {
+            block: of.block,
+            gate: r.mat("indexer_compressor_gate", &[gate_of, dim])?,
+            ape: r.vec("indexer_compressor_ape", &[dim, of.block])?.into(),
+            projected: of.projected.then(projected).transpose()?,
+        })
+    };
+    let k_norm_bias = || r.named("indexer.k_norm.bias", &[dim]);
     let q_norm = || -> Result<_, LoadError> {
         let weight = r.vec("indexer.q_norm", &[d])?.into();
         Ok((weight, r.named("indexer.q_norm.bias", &[d])?.into()))
@@ -202,12 +224,16 @@ fn load_indexer(r: &Reader<'_>, of: &AttnDims, ix: &IndexDims) -> Result<Indexer
             .transpose()?,
         k: r.mat("indexer.attn_k", &[d, dim])?,
         k_norm: r.vec("indexer.k_norm", &[dim])?.into(),
-        k_norm_bias: r.named("indexer.k_norm.bias", &[dim])?.into(),
+        k_norm_bias: ix
+            .k_norm_bias
+            .then(k_norm_bias)
+            .transpose()?
+            .map(Into::into),
         k_norm_eps: ix.k_norm_eps,
         proj: r.mat("indexer.proj", &[d, ix.heads])?,
         rope: ix.rope.clone(),
         rope_from: ix.rope_from,
         rotation: ix.rotated.then(|| hadamard(dim)),
-        pool: ix.block.map(pool).transpose()?,
+        pool: ix.pool.map(pool).transpose()?,
     })
 }

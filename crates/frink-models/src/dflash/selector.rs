@@ -3,6 +3,7 @@
 //! and the greedy lattice walk in `speculative.cpp:1346-1420`), and
 //! the plain DFlash read-out (`speculative.cpp:1430-1460`).
 
+use crate::sampling::usable_row::UnusableRow;
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::forward::BlockOutput;
@@ -53,11 +54,18 @@ impl Selector {
     /// row, and the walk reads one of them per position.
     ///
     /// Returns each drafted token with the score it was chosen on.
-    pub(super) fn walk(&self, out: &BlockOutput, anchor: usize, p_min: f32) -> Vec<(usize, f32)> {
+    pub(super) fn walk(
+        &self,
+        out: &BlockOutput,
+        (anchor, anchor_pos): (usize, usize),
+        p_min: f32,
+    ) -> Result<Vec<(usize, f32)>, UnusableRow> {
         let n_block = out.logits.len();
         let mut drafted = Vec::with_capacity(n_block.saturating_sub(1));
         let mut predecessor = anchor;
         for i in 1..n_block {
+            let position = anchor_pos + drafted.len();
+            UnusableRow::check(&out.logits[i], position, true)?;
             let cands = top_k(&out.logits[i], self.top_k);
             let gate = self.hidden.apply(&out.hidden[i]);
             let cond: Vec<f32> = self
@@ -76,6 +84,8 @@ impl Selector {
                     self.softcap.map_or(score, |cap| (score / cap).tanh() * cap)
                 })
                 .collect();
+            // The pair term can leave its range where the row did not.
+            UnusableRow::check(&scores, position, true)?;
             let best = argmax(&scores);
             if p_min > 0.0 && top_prob(&scores, best) < p_min {
                 break;
@@ -83,7 +93,7 @@ impl Selector {
             predecessor = cands[best];
             drafted.push((predecessor, scores[best]));
         }
-        drafted
+        Ok(drafted)
     }
 }
 
@@ -91,9 +101,14 @@ impl Selector {
 /// probability among the top 10 falls below `p_min` (the draft's
 /// `top_k = 10` sampler, `speculative.cpp:1114-1121`), with the logit
 /// each was chosen on.
-pub(super) fn read_out(out: &BlockOutput, p_min: f32) -> Vec<(usize, f32)> {
+pub(super) fn read_out(
+    out: &BlockOutput,
+    anchor_pos: usize,
+    p_min: f32,
+) -> Result<Vec<(usize, f32)>, UnusableRow> {
     let mut drafted = Vec::new();
     for row in &out.logits[1..] {
+        UnusableRow::check(row, anchor_pos + drafted.len(), true)?;
         let cands = top_k(row, 10);
         let best = cands[0];
         if p_min > 0.0 {
@@ -104,12 +119,69 @@ pub(super) fn read_out(out: &BlockOutput, p_min: f32) -> Vec<(usize, f32)> {
         }
         drafted.push((best, row[best]));
     }
-    drafted
+    Ok(drafted)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::markov::MarkovHead;
     use super::*;
+
+    fn matrix(data: Vec<f32>, rows: usize, cols: usize) -> WeightMatrix {
+        WeightMatrix::F32(frink_core::tensor::Tensor::new(data, vec![rows, cols]))
+    }
+
+    fn block(row: [f32; 3]) -> BlockOutput {
+        BlockOutput {
+            logits: vec![vec![0.0; 3], vec![0.0, 1.0, 0.0], row.to_vec()],
+            hidden: vec![vec![1.0]; 3],
+        }
+    }
+
+    /// Plain DFlash, DFlash2 and DSpark each read a block in a loop of
+    /// their own, and each names the position of the row it cannot read.
+    ///
+    /// Sabotage: drop the check from `read_out`, from either place in
+    /// `Selector::walk`, or from `MarkovHead::walk`; red each time.
+    #[test]
+    fn an_unusable_row_of_a_block_is_named() {
+        let selector = |pair: f32| Selector {
+            hidden: matrix(vec![1.0], 1, 1),
+            prev: matrix(vec![pair; 3], 3, 1),
+            next: matrix(vec![1.0; 3], 3, 1),
+            top_k: 2,
+            softcap: None,
+        };
+        let markov = MarkovHead {
+            w1: matrix(vec![1.0; 3], 3, 1),
+            w2: matrix(vec![0.0; 3], 3, 1),
+            bias: None,
+            confidence: None,
+        };
+        let ways = |row| {
+            let out = block(row);
+            [
+                read_out(&out, 10, 0.0),
+                selector(0.0).walk(&out, (0, 10), 0.0),
+                markov.walk(&out, 1, (0, 10), None, 0.0),
+            ]
+        };
+        for (i, drafted) in ways([0.0, 0.0, 2.0]).into_iter().enumerate() {
+            let tokens: Vec<usize> = drafted.unwrap().iter().map(|d| d.0).collect();
+            assert_eq!(tokens, [1, 2], "way {i}");
+        }
+        // By `total_cmp` one sign of NaN is the best candidate and the other
+        // the last, which no check of the candidates sees.
+        for nan in [f32::NAN, -f32::NAN] {
+            for (i, drafted) in ways([0.0, nan, 2.0]).into_iter().enumerate() {
+                let why = drafted.expect_err("a NaN");
+                assert!(why.drafter && why.position == 11, "way {i}: {why}");
+            }
+        }
+        // The pair term alone.
+        let pair = selector(f32::NAN).walk(&block([0.0; 3]), (0, 10), 0.0);
+        assert_eq!(pair.expect_err("a NaN").position, 10);
+    }
 
     #[test]
     fn top_k_returns_the_largest_indices_largest_first() {

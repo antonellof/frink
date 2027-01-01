@@ -24,7 +24,11 @@ pub struct Golden {
 }
 
 pub fn golden(name: &str) -> Golden {
-    let text = std::fs::read_to_string(fixture(&format!("mtmd_decode/{name}.txt"))).unwrap();
+    golden_in("mtmd_decode", name)
+}
+
+pub fn golden_in(dir: &str, name: &str) -> Golden {
+    let text = std::fs::read_to_string(fixture(&format!("{dir}/{name}.txt"))).unwrap();
     let mut g = Golden {
         prompt: String::new(),
         n_batch: 0,

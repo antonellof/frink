@@ -688,7 +688,7 @@ changed.
 - `partial` is set once some choices went uncounted. The paths that route a
   whole batch on the device report their choices only while a stream is open:
   Metal prompt processing, batches of requests on Metal, greedy steps chosen
-  on the device, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, DeepSeek-V3.2, dots3-note and Mistral Large 4 on Metal, and the Inkling 2, Kimi
+  on the device, Qwen4, GLM-5.3-Flash, GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, DeepSeek-V3.2, dots3-note and Mistral Large 4 on Metal, and the Inkling 2, Kimi
   and DeepSeek-V2 family engines everywhere. K2-Horizon's value experts,
   a second router, are not reported at all. What CUDA, ROCm and Vulkan report was not checked.
 - A stream is not a request to the server's statistics, and does not keep a
@@ -923,6 +923,13 @@ Two ceilings do not move with load. Hitting one is a `400`, never a
 `estimated_bytes` and `limit_bytes` are the KV cost of the request and
 of the ceiling, priced as `frink inspect-plan` prints. The per-request
 ceiling is checked first.
+
+A model whose numbers leave their range is a `500`: its scores hold a NaN or
++infinity, or nothing finite, or a vector or score for a text is not finite.
+The message names the position and the backend, and says so where the scores
+are a drafter's, in which case the server works without that drafter. A
+stream ends with an error event after the text already sent. Under
+continuous batching only that request ends.
 
 Momentary pressure is a `503` with `Retry-After`, counted separately in
 `/metrics`. Every `503` carries `Retry-After: 1` unless the handler set

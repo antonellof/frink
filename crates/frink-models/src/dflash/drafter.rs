@@ -1,5 +1,6 @@
 //! [`DFlashDrafter`]: a DFlash draft behind [`crate::speculative::Drafter`].
 
+use crate::sampling::usable_row::UnusableRow;
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -108,7 +109,11 @@ impl<T: Deref<Target = Decoder>> DFlashDrafter<T> {
     /// (the lattice score for DFlash2, the logit for DFlash, the biased
     /// one for DSpark). Public for
     /// the reference test, which pins both against libllama's.
-    pub fn draft_block(&self, anchor: usize, max_len: usize) -> Vec<(usize, f32)> {
+    pub fn draft_block(
+        &self,
+        anchor: usize,
+        max_len: usize,
+    ) -> Result<Vec<(usize, f32)>, UnusableRow> {
         self.draft_after(anchor, self.ctx_len, max_len)
     }
 
@@ -123,33 +128,42 @@ impl<T: Deref<Target = Decoder>> DFlashDrafter<T> {
         anchor: usize,
         anchor_pos: usize,
         max_len: usize,
-    ) -> Vec<(usize, f32)> {
+    ) -> Result<Vec<(usize, f32)>, UnusableRow> {
         let n_draft = self.n_max.min(max_len);
         if n_draft == 0 || self.gapped || anchor_pos == 0 || anchor_pos > self.ctx_len {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let d = &self.draft;
         let first = d.cfg.first_draft_row();
         let out = d.block_forward(&self.target, anchor, n_draft + first, anchor_pos, &self.ctx);
         if let Some(markov) = &d.markov {
-            return markov.walk(&out, first, anchor, d.d2t.as_ref(), self.p_min);
+            return markov.walk(
+                &out,
+                first,
+                (anchor, anchor_pos),
+                d.d2t.as_ref(),
+                self.p_min,
+            );
         }
         match &d.selector {
-            Some(sel) => sel.walk(&out, anchor, self.p_min),
-            None => read_out(&out, self.p_min),
+            Some(sel) => sel.walk(&out, (anchor, anchor_pos), self.p_min),
+            None => read_out(&out, anchor_pos, self.p_min),
         }
     }
 }
 
 impl<T: Deref<Target = Decoder>> Drafter for DFlashDrafter<T> {
-    fn propose(&mut self, history: &[usize], _target_hidden: &[f32], max_len: usize) -> Vec<usize> {
+    fn propose(
+        &mut self,
+        history: &[usize],
+        _target_hidden: &[f32],
+        max_len: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
         let Some(&anchor) = history.last() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        self.draft_block(anchor, max_len)
-            .into_iter()
-            .map(|(t, _)| t)
-            .collect()
+        let block = self.draft_block(anchor, max_len)?;
+        Ok(block.into_iter().map(|(t, _)| t).collect())
     }
 
     fn target_layers(&self) -> &[usize] {

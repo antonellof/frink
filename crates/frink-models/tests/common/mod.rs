@@ -591,6 +591,7 @@ fn assert_prompt_matches(
     prompt: &[usize],
     run: &dyn Fn(&Decoder) -> Vec<Vec<f32>>,
 ) {
+    backend();
     let want = run(resident);
     let n = prompt.len();
     // A quarter of the routed-expert bytes: small enough that the slot

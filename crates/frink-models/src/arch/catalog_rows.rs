@@ -226,11 +226,9 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ),
     ArchProfile::dedicated(
         "hy_v4_flash",
-        "Hy4's streams, gates and sinks run here (`crate::mla_dsa`, `hy_v4`), and so do a \
-         sliding window and a latent MoE. Missing: an indexer over pooled positions with \
-         projections and a norm of its own (src/models/hy-v4-flash.cpp:766-862), a norm after \
-         each sublayer (`:959,1099`), and the Engram n-gram memory some files carry \
-         (`:348-391,508-563`)",
+        "runs on frink_models::mla_dsa (Hy4 with layers that read a window beside layers with an \
+         indexer over blocks, and in some files the Engram n-gram memory), not on the generic GQA \
+         Decoder",
     ),
     ArchProfile::dedicated(
         "kimi-k31",

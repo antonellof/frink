@@ -5,6 +5,9 @@
 //! There the attention and the indexer ran on the CPU: ggml-metal has no
 //! kernel for rows and keys as narrow as these files'. Frink's run on the
 //! GPU, so this holds them to ggml's CPU ones (`docs/plans/mla-dsa.md`).
+//! That is with flash attention asked for, as these goldens were recorded. A
+//! default run turns it off for such rows and computes the attention on the
+//! GPU, as plain products and a softmax.
 //! In `mistral_large4_wide` and `glm_loop` they ran on the GPU in libllama too.
 //!
 //! The long golden's prompt is cut in batches of 7. Up to 8 rows every
@@ -161,7 +164,8 @@ fn a_failed_batch_ends_its_own_sequence() {
 }
 
 /// What the device does not take whole is named, and runs as it did before
-/// there was a whole run: on the host, its larger products on the device.
+/// there was a whole run: on the host, its products of
+/// quantized matrices on the device.
 #[test]
 #[ignore = "needs Metal"]
 fn what_the_device_does_not_take_whole_runs_on_the_host_and_says_why() {
@@ -173,6 +177,8 @@ fn what_the_device_does_not_take_whole_runs_on_the_host_and_says_why() {
     assert!(f32_cache.device_refusal().expect("refused").contains(why));
     let notes = f32_cache.notes();
     assert!(notes[0].contains(why), "{notes:?}");
+    let on_device = "but the products of quantized matrices, which go to the device";
+    assert!(notes[0].contains(on_device), "{notes:?}");
     assert!(!f32_cache.new_state().on_device());
     let golden = read_golden("glm_dsa_topk");
     let got = f32_cache.prefill(&GRAPH_PROMPT, 0, &mut f32_cache.new_state());

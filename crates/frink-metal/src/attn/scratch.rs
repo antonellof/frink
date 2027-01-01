@@ -19,7 +19,7 @@ pub(crate) struct DecodeScratch {
     pub(crate) down: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(crate) logits: Option<Retained<ProtocolObject<dyn MTLBuffer>>>,
     /// Single u32 slot for greedy argmax-in-stack (always resident; 4 bytes).
-    pub(crate) argmax_idx: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) chosen: crate::argmax::Choices,
     /// What `x` currently holds, when the dense stack has said so.
     ///
     /// Lives HERE, inside the thing the mutex protects, so the claim
@@ -52,9 +52,10 @@ pub(super) struct PrefillScratch {
     pub(super) gate: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) up: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(super) down: Retained<ProtocolObject<dyn MTLBuffer>>,
-    /// Reused f16 activation plane for `mul_mm_sg_f16` (max of hidden/q/gate).
-    pub(super) half_act: Retained<ProtocolObject<dyn MTLBuffer>>,
-    half_act_cap: usize,
+    /// The activation plane ([`ActPlane`]), as wide as the widest of
+    /// hidden, q and gate.
+    pub(super) act: Retained<ProtocolObject<dyn MTLBuffer>>,
+    act_bytes: usize,
     batch_cap: usize,
     hidden_cap: usize,
     max_q_cap: usize,
@@ -198,7 +199,9 @@ impl MetalGraph {
             // The exact-tile (`bc_out=false`) siblings: compiled here too,
             // so a prefill whose rows/batch happen to tile exactly does not
             // pay a pipeline build inside its first command buffer.
-            let twin = crate::gpu::mul_mm_sg_f16_fn(launch.fn_name);
+            // The half twin only where a batch is ever staged as half.
+            let twin = crate::gpu::mul_mm_sg_f16_fn(launch.fn_name)
+                .filter(|_| crate::few_row::gemm_rounds_activations());
             for base in [Some(launch.fn_name), twin].into_iter().flatten() {
                 warm_mul_mm_sg_pipeline(device, base)?;
                 mark(base);
@@ -283,8 +286,8 @@ pub(super) struct PrefillScratchCaps {
     pub(super) max_q: usize,
     pub(super) max_kv: usize,
     pub(super) max_gate: usize,
-    /// `ActPlane::new`'s.
-    pub(super) twins: bool,
+    /// What the activation plane holds.
+    pub(super) act: ActElem,
 }
 
 /// The decode scratch, if no one else is using it right now.
@@ -342,7 +345,7 @@ pub(crate) fn borrow_decode_scratch(
             act: alloc_f32_buffer(device, caps.max_gate)?,
             down: alloc_f32_buffer(device, caps.hidden)?,
             logits,
-            argmax_idx: alloc_u32_buffer(device, 1)?,
+            chosen: crate::argmax::Choices::alloc(device, 1)?,
             resident: None,
             hidden_cap: caps.hidden,
             max_q_cap: caps.max_q,
@@ -355,10 +358,10 @@ pub(crate) fn borrow_decode_scratch(
     Ok(guard)
 }
 
-/// Halves the activation plane between two matmuls needs.
-fn half_act_halves(caps: &PrefillScratchCaps) -> usize {
+/// Bytes of the activation plane between two matmuls.
+fn act_bytes(caps: &PrefillScratchCaps) -> usize {
     let width = caps.hidden.max(caps.max_q).max(caps.max_gate);
-    ActPlane::halves(caps.batch, width, caps.twins)
+    caps.act.bytes(caps.batch * width)
 }
 
 impl PrefillScratch {
@@ -368,7 +371,7 @@ impl PrefillScratch {
             && self.max_q_cap >= caps.max_q
             && self.max_kv_cap >= caps.max_kv
             && self.max_gate_cap >= caps.max_gate
-            && self.half_act_cap >= half_act_halves(caps)
+            && self.act_bytes >= act_bytes(caps)
     }
 
     pub(super) fn alloc(
@@ -376,7 +379,7 @@ impl PrefillScratch {
         caps: &PrefillScratchCaps,
     ) -> Result<Self, MetalError> {
         let bh = caps.batch * caps.hidden;
-        let half_cap = half_act_halves(caps);
+        let act_bytes = act_bytes(caps);
         Ok(PrefillScratch {
             h: alloc_f32_buffer(device, bh)?,
             x2: alloc_f32_buffer(device, bh)?,
@@ -388,11 +391,13 @@ impl PrefillScratch {
             gate: alloc_f32_buffer(device, caps.batch * caps.max_gate)?,
             up: alloc_f32_buffer(device, caps.batch * caps.max_gate)?,
             // No f32 `act` plane: SwiGLU/GeGLU writes straight into
-            // `half_act` for the down matmul, which also saves
+            // the plane for the down matmul, which also saves
             // `batch * max_gate * 4` bytes of scratch.
             down: alloc_f32_buffer(device, bh)?,
-            half_act: alloc_half_buffer(device, half_cap)?,
-            half_act_cap: half_cap,
+            act: device
+                .newBufferWithLength_options(act_bytes, MTLResourceOptions::StorageModeShared)
+                .ok_or(MetalError::BufferAllocFailed)?,
+            act_bytes,
             batch_cap: caps.batch,
             hidden_cap: caps.hidden,
             max_q_cap: caps.max_q,

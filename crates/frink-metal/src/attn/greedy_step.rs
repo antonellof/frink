@@ -18,6 +18,7 @@
 //! filled from the host.
 
 use super::*;
+use crate::argmax::Choices;
 use crate::embd::EmbdKind;
 use crate::gpu::{with_moe_prefill_scratch, MoePrefillScratch};
 use crate::kernel_timing::SpanClock;
@@ -63,8 +64,9 @@ pub struct GreedyLayers<'a> {
 
 /// What a step chose.
 pub struct GreedyChoice {
-    /// A token a row.
-    pub tokens: Vec<u32>,
+    /// A token a row, `None` for one whose scores hold a NaN or +infinity,
+    /// or nothing finite.
+    pub tokens: Vec<Option<u32>>,
     /// The experts of each layer that was to report them.
     pub routed: Vec<Routed>,
 }
@@ -72,7 +74,7 @@ pub struct GreedyChoice {
 /// A launched step. Dropping it waits for the device.
 pub struct GreedyStep {
     cmd_buf: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
-    ids: Retained<ProtocolObject<dyn MTLBuffer>>,
+    ids: Choices,
     rows: usize,
     routed: Vec<Pending>,
     spans: Option<SpanClock>,
@@ -102,7 +104,7 @@ impl GreedyStep {
             return Err(MetalError::NotCompleted(why));
         }
         Ok(GreedyChoice {
-            tokens: crate::host_copy::read::<u32>(&self.ids, self.rows),
+            tokens: self.ids.read(self.rows),
             routed: self.routed.iter().map(Pending::read).collect(),
         })
     }
@@ -193,10 +195,10 @@ pub unsafe fn launch_greedy_step(
         }
         GreedyFeed::Chosen(step) => {
             assert_eq!(step.rows, batch, "a token a row");
-            step.ids.clone()
+            step.ids.buffer().clone()
         }
     };
-    let ids = alloc_u32_buffer(device, batch)?;
+    let ids = Choices::alloc(device, batch)?;
     let positions = run.prepare(device, lanes[0].kvs, positions)?;
 
     let mut guard = STEP_SCRATCH.lock().unwrap_or_else(|p| p.into_inner());
@@ -274,9 +276,9 @@ pub unsafe fn launch_greedy_step(
         mrs.end_op(&[act.buf], &[logits]);
 
         spans.span(&cmd_buf, &mut encoder, "argmax")?;
-        mrs.begin_op(&encoder, &[logits], &[&ids]);
+        mrs.begin_op(&encoder, &[logits], &[ids.buffer()]);
         encode_argmax(&encoder, device, logits, &ids, vocab, batch)?;
-        mrs.end_op(&[logits], &[&ids]);
+        mrs.end_op(&[logits], &[ids.buffer()]);
         Ok(())
     })();
     // An encoder must be ended before it is let go, committed or not.

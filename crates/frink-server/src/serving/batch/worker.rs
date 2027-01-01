@@ -560,7 +560,7 @@ pub(super) fn worker_loop(
             && (waiting.is_empty() || config.preempt_after_ticks.is_none())
             && ahead::serves(&rows, &active)
         {
-            let stepped = |rows: &Rows, chosen: &mut Result<Vec<usize>, StepFailed>| {
+            let stepped = |rows: &Rows, chosen: &mut Result<Vec<Option<usize>>, StepFailed>| {
                 let step = 1 + counters.decode_steps.fetch_add(1, Ordering::Relaxed);
                 #[cfg(test)]
                 if config.fail_step == Some(step) {
@@ -601,14 +601,28 @@ pub(super) fn worker_loop(
         if !active.is_empty() {
             // Each row's speculative block after its newest token, empty
             // for a row that does not draft (`super::speculate`).
-            let drafts: Vec<Vec<usize>> = active
-                .iter()
-                .map(|&uid| {
-                    let slot = rows.get_mut(uid).expect("active row exists");
-                    let capacity = slot.capacity(&budget);
-                    super::speculate::draft_block(slot, &decoder, capacity)
-                })
-                .collect();
+            let mut drafts: Vec<Vec<usize>> = Vec::with_capacity(active.len());
+            active.retain(|&uid| {
+                let slot = rows.get_mut(uid).expect("active row exists");
+                let capacity = slot.capacity(&budget);
+                match super::speculate::draft_block(slot, &decoder, capacity) {
+                    Ok(draft) => drafts.push(draft),
+                    // This row's failure alone: it is not fed again, and the
+                    // text of the token it has drawn still goes out.
+                    Err(why) => {
+                        if let Some(i) = untold.iter().position(|(of, _)| *of == uid) {
+                            tell(slot, untold.remove(i).1, &decode);
+                        }
+                        slot.fail(why.into());
+                        return false;
+                    }
+                }
+                true
+            });
+            if active.is_empty() {
+                rows.flush_finished(&budget);
+                continue;
+            }
             let mut checkpoints: Vec<_> = active
                 .iter()
                 .zip(&drafts)

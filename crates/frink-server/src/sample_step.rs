@@ -168,7 +168,7 @@ pub(crate) fn sample_next(
         let (id, probs) =
             state
                 .sampler
-                .sample_reporting(logits, &params.sampling, window, None, from_sampler);
+                .sample_reporting(logits, &params.sampling, window, None, from_sampler)?;
         return Ok(Step::token(id, params.reports, logits, probs));
     }
     // A backend that folded lm_head+argmax onto the device returns one
@@ -275,27 +275,23 @@ pub(crate) fn sample_next(
                 window,
                 Some(&mut before),
                 from_sampler,
-            );
+            )?;
             Draw::Token { id, probs }
         }
         // The grammar, and where the gate puts it, is asked after the
         // draw, as `common_sampler_sample` asks it.
-        Some(grammar) => sampler
-            .sample_constrained(
-                logits,
-                &params.sampling,
-                window,
-                &mut before,
-                &Gated {
-                    grammar,
-                    gate: &gate,
-                    lead_extras: &lead_extras,
-                },
-                from_sampler,
-            )
-            .map_err(|e| DecodeError::GrammarConstraint {
-                detail: e.to_string(),
-            })?,
+        Some(grammar) => sampler.sample_constrained(
+            logits,
+            &params.sampling,
+            window,
+            &mut before,
+            &Gated {
+                grammar,
+                gate: &gate,
+                lead_extras: &lead_extras,
+            },
+            from_sampler,
+        )?,
     };
     let Draw::Token {
         id: next,

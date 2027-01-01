@@ -62,12 +62,22 @@ pub fn takes_batch(rows: usize) -> bool {
     rows >= 2
 }
 
+/// Whether the GEMM of a plain matrix rounds its activations to `half`: on
+/// simdgroups it does, in its tile. The tensor units' reads them in place
+/// (`kernel_mul_mm_tensor`), and its relaxed precision cuts them to eleven
+/// significant bits: rounding them first gives another product. The routed
+/// experts' GEMM is another kernel, which rounds on both (`kernel_mul_mm_id`'s
+/// two arms).
+pub(crate) fn gemm_rounds_activations() -> bool {
+    !crate::gpu::f32_tiles::on() && !crate::tensor_mm::has_tensor()
+}
+
 /// Whether a batch of `rows` can be staged as `half`: only where every
-/// matmul over it is the GEMM, whose half tile rounds it in any case. A
-/// GEMM with bfloat tiles has no entry for one
-/// ([`crate::act_plane::ActPlane::new`]).
+/// matmul over it is the GEMM and it rounds them in any case
+/// ([`gemm_rounds_activations`]). A GEMM with bfloat tiles has no entry for
+/// half ([`crate::act_plane::ActElem::of_batch`]).
 pub(crate) fn stages_half(rows: usize) -> bool {
-    rows > ROWS_MAX && !crate::gpu::f32_tiles::on()
+    rows > ROWS_MAX && gemm_rounds_activations()
 }
 
 /// The kernel a batch of activation rows takes.
@@ -155,7 +165,9 @@ fn rows_min(name: &str) -> Option<usize> {
         "F32" => Some(6),
         "TQ2_0" => Some(5),
         "BF16" => Some(4),
-        "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" | "NVFP4" => Some(3),
+        "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" | "NVFP4" | "F16" => {
+            Some(3)
+        }
         "Q4_0" | "Q4_1" | "Q8_0" | "Q5_K" | "Q6_K" | "Q3_K" | "IQ2_XXS" | "IQ2_XS" | "IQ2_S"
         | "IQ3_XXS" | "IQ3_S" | "IQ1_S" | "IQ1_M" | "IQ4_XS" | "Q1_0" => Some(2),
         _ => None,

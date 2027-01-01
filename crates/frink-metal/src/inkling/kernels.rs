@@ -15,6 +15,7 @@
 //! | `ink_route`     | `build_moe_ffn`'s sigmoid gating, `exp_probs_b`, `argsort_top_k`, `sum_rows`, `div`, `scale` |
 //! | `ink_situ`      | `LLM_FFN_SITU` (`llama-graph.cpp:2683-2697`) on the merged gate/up |
 //! | `ink_moe_sum`   | the weighted experts summed in selection order            |
+//! | `ink_pair`      | `concat` of `cur` and the message, `control`'s input     |
 //! | `ink_control`   | `control` (`:262-273`) after its three products           |
 //! | `ink_add`       | the residual `add` (`:397-403`, `:436`)                   |
 
@@ -40,6 +41,7 @@ pub(crate) const MAX_TOP_K: usize = 64;
 
 pub(crate) const INKLING_KERNEL_SRC: &str = concat!(
     situ_msl!(),
+    crate::score_order::score_key_msl!(),
     r#"
 #define INK_MAX_STATES 64
 #define INK_MAX_CONV 64
@@ -58,8 +60,8 @@ static inline float ink_tg_sum(float v, threadgroup float* red, uint lane, uint 
     return t;
 }
 
-// `mix`: query `q` (one threadgroup each) against the states, each a row
-// of `pool` named by `rows` in the graph's order `[b_n-1, ..., b_0,
+// `mix`: query `at.x` of token `at.y` (one threadgroup each) against the
+// states, each an activation of `pool` (`[n_tok][n]`) named by `rows` in the graph's order `[b_n-1, ..., b_0,
 // cur]`. Each state is RMS-normed with no weight (`ggml_rms_norm`:
 // `x * 1/sqrt(sum(x^2)/n + eps)`), scored against the query, the scores
 // softmaxed under `scale` (`ggml_soft_max_ext`), and the normed states
@@ -73,9 +75,12 @@ kernel void ink_mix(
     constant uint& n_s [[buffer(5)]],
     constant float& scale [[buffer(6)]],
     constant float& eps [[buffer(7)]],
-    uint q [[threadgroup_position_in_grid]],
-    uint tid [[thread_position_in_threadgroup]],
-    uint tg [[threads_per_threadgroup]],
+    constant uint& n_tok [[buffer(8)]],
+    constant uint& first [[buffer(9)]],
+    uint2 at [[threadgroup_position_in_grid]],
+    uint2 grid [[threadgroups_per_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint2 threads [[threads_per_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint n_sg [[simdgroups_per_threadgroup]]
@@ -83,9 +88,11 @@ kernel void ink_mix(
     threadgroup float red[32];
     threadgroup float inv[INK_MAX_STATES];
     threadgroup float p[INK_MAX_STATES];
-    device const float* qv = query + (size_t)q * n;
+    device const float* qv = query + (size_t)at.x * n;
+    const uint tg = threads.x;
+    const uint t = first + at.y;
     for (uint s = 0u; s < n_s; ++s) {
-        device const float* x = pool + (size_t)rows[s] * n;
+        device const float* x = pool + ((size_t)rows[s] * n_tok + t) * n;
         float ss = 0.0f;
         for (uint i = tid; i < n; i += tg) {
             ss += x[i] * x[i];
@@ -119,11 +126,11 @@ kernel void ink_mix(
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    device float* o = out + (size_t)q * n;
+    device float* o = out + ((size_t)at.x * grid.y + at.y) * n;
     for (uint i = tid; i < n; i += tg) {
         float acc = 0.0f;
         for (uint s = 0u; s < n_s; ++s) {
-            acc += p[s] * (pool[(size_t)rows[s] * n + i] * inv[s]);
+            acc += p[s] * (pool[((size_t)rows[s] * n_tok + t) * n + i] * inv[s]);
         }
         o[i] = acc;
     }
@@ -133,8 +140,8 @@ kernel void ink_mix(
 // `n_conv - 1` inputs in `hist`, oldest first, then `cur`), on a full
 // layer the input-dependent taps of the channel's head one `add` per
 // lag in lag order (lag 0 the current input), the residual, and the
-// scale. The state keeps the last `n_conv - 1` inputs. `cur` and `out`
-// may be the same buffer: each thread reads its channel before writing it.
+// scale. The state keeps the last `n_conv - 1` inputs. A thread takes its
+// channel through the `rows` tokens in order, carrying the window.
 kernel void ink_conv(
     device const float* cur [[buffer(0)]],
     device const float* w [[buffer(1)]],
@@ -145,6 +152,7 @@ kernel void ink_conv(
     constant uint& n_conv [[buffer(6)]],
     constant uint& per_head [[buffer(7)]],
     constant float& scale [[buffer(8)]],
+    constant uint& rows [[buffer(9)]],
     uint c [[thread_position_in_grid]]
 ) {
     if (c >= c_len) return;
@@ -153,25 +161,31 @@ kernel void ink_conv(
     for (uint i = 0u; i < h; ++i) {
         x[i] = hist[i * c_len + c];
     }
-    const float xc = cur[c];
-    x[h] = xc;
-    float acc = 0.0f;
-    for (uint i = 0u; i < n_conv; ++i) {
-        acc += x[i] * w[c * n_conv + i];
-    }
-    if (per_head != 0u) {
-        device const float* taps = dyn + (c / per_head) * n_conv;
-        for (uint lag = 0u; lag < n_conv; ++lag) {
-            acc += x[h - lag] * taps[lag];
+    const uint n_taps = per_head != 0u ? (c_len / per_head) * n_conv : 0u;
+    for (uint t = 0u; t < rows; ++t) {
+        const float xc = cur[(size_t)t * c_len + c];
+        x[h] = xc;
+        float acc = 0.0f;
+        for (uint i = 0u; i < n_conv; ++i) {
+            acc += x[i] * w[c * n_conv + i];
         }
+        if (per_head != 0u) {
+            device const float* taps = dyn + (size_t)t * n_taps + (c / per_head) * n_conv;
+            for (uint lag = 0u; lag < n_conv; ++lag) {
+                acc += x[h - lag] * taps[lag];
+            }
+        }
+        for (uint i = 0u; i < h; ++i) {
+            x[i] = x[i + 1u];
+        }
+        out[(size_t)t * c_len + c] = (xc + acc) * scale;
     }
     for (uint i = 0u; i < h; ++i) {
-        hist[i * c_len + c] = x[i + 1u];
+        hist[i * c_len + c] = x[i];
     }
-    out[c] = (xc + acc) * scale;
 }
 
-// `clip`, one threadgroup a row of `width`: the optional per-channel
+// `clip`, one threadgroup a row of `width`, `heads` of them a token: the optional per-channel
 // scale (`ggml_mul`), `ggml_l2_norm` with eps `t` (`x / max(|x|, t)`),
 // `ggml_scale` by `t`, then the log position scale `tau` (1 where the
 // layer takes none: `x * 1` is `x`).
@@ -181,7 +195,8 @@ kernel void ink_clip(
     constant uint& width [[buffer(2)]],
     constant uint& has_s [[buffer(3)]],
     constant float& t [[buffer(4)]],
-    constant float& tau [[buffer(5)]],
+    constant uint& heads [[buffer(5)]],
+    constant float* taus [[buffer(6)]],
     uint r [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint tg [[threads_per_threadgroup]],
@@ -191,7 +206,8 @@ kernel void ink_clip(
 ) {
     threadgroup float red[32];
     device float* xr = x + (size_t)r * width;
-    device const float* sr = s + (size_t)r * width;
+    device const float* sr = s + (size_t)(r % heads) * width;
+    const float tau = taus[r / heads];
     float ss = 0.0f;
     for (uint i = tid; i < width; i += tg) {
         const float v = has_s != 0u ? xr[i] * sr[i] : xr[i];
@@ -208,7 +224,8 @@ kernel void ink_clip(
 // The relative-bias table of every head, `[n_head, extent + 1]`: row
 // `b < extent` is `attn_rel_bias[b] . r_h`, the padded row `extent` is
 // zero (`ggml_pad`), and the sink logit of the head comes off every row
-// (`bias - sinks`). Thread (b, h).
+// (`bias - sinks`). Thread (b, h), the heads of every token in turn. Where
+// ggml-metal multiplies in the GEMM, `rows` is that product, `[h][extent]`.
 kernel void ink_rel_table(
     device const float* rows [[buffer(0)]],
     device const float* r [[buffer(1)]],
@@ -216,13 +233,16 @@ kernel void ink_rel_table(
     device float* table [[buffer(3)]],
     constant uint& extent [[buffer(4)]],
     constant uint& n_rel [[buffer(5)]],
+    constant uint& multiplied [[buffer(6)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
     const uint b = gid.x;
     const uint h = gid.y;
     if (b > extent) return;
     float acc = 0.0f;
-    if (b < extent) {
+    if (b < extent && multiplied != 0u) {
+        acc = rows[(size_t)h * extent + b];
+    } else if (b < extent) {
         device const float* row = rows + (size_t)b * n_rel;
         device const float* rh = r + (size_t)h * n_rel;
         for (uint j = 0u; j < n_rel; ++j) {
@@ -235,24 +255,28 @@ kernel void ink_rel_table(
 // The router after its product (`build_moe_ffn`, sigmoid gating): the
 // probabilities `sigmoid(logits)`, the selection `probs + exp_probs_b`,
 // its top `k` (ties to the lower expert, as a stable descending sort
-// leaves them), the selected probabilities normalised by their sum plus
-// `1e-20` and scaled by `w_scale` unless it is 0 or 1. One thread: 128
-// experts by 8 is a thousand compares.
+// leaves them, and a NaN before all, so that it reaches the logits), the selected probabilities normalised by their sum plus
+// `1e-20` and scaled by `w_scale` unless it is 0 or 1. One thread a token:
+// 128 experts by 8 is a thousand compares.
 kernel void ink_route(
-    device const float* logits [[buffer(0)]],
+    device const float* all_logits [[buffer(0)]],
     device const float* bias [[buffer(1)]],
-    device int* ids [[buffer(2)]],
-    device float* w [[buffer(3)]],
+    device int* all_ids [[buffer(2)]],
+    device float* all_w [[buffer(3)]],
     constant uint& n [[buffer(4)]],
     constant uint& k [[buffer(5)]],
     constant uint& has_bias [[buffer(6)]],
     constant float& w_scale [[buffer(7)]],
-    uint tid [[thread_position_in_grid]]
+    uint t [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]
 ) {
     if (tid != 0u) return;
+    device const float* logits = all_logits + (size_t)t * n;
+    device int* ids = all_ids + (size_t)t * k;
+    device float* w = all_w + (size_t)t * k;
     for (uint j = 0u; j < k; ++j) {
         int best_e = -1;
-        float best = 0.0f;
+        uint best = 0u;
         for (uint e = 0u; e < n; ++e) {
             bool taken = false;
             for (uint i = 0u; i < j; ++i) {
@@ -261,8 +285,9 @@ kernel void ink_route(
             if (taken) continue;
             const float p = 1.0f / (1.0f + exp(-logits[e]));
             const float v = has_bias != 0u ? p + bias[e] : p;
-            if (best_e < 0 || v > best) {
-                best = v;
+            const uint key = moe_score_key(as_type<uint>(v));
+            if (key > best) {
+                best = key;
                 best_e = int(e);
             }
         }
@@ -302,20 +327,23 @@ kernel void ink_situ(
     act[i] = situ(gu[at], gu[at + n_ff], betas);
 }
 
-// The selected experts' outputs `[k, n]` weighted and summed in
-// selection order.
+// The selected experts' outputs `[k, n]` of each token weighted and
+// summed in selection order.
 kernel void ink_moe_sum(
     device const float* eo [[buffer(0)]],
     device const float* w [[buffer(1)]],
     device float* out [[buffer(2)]],
     constant uint& n [[buffer(3)]],
     constant uint& k [[buffer(4)]],
+    constant uint& total [[buffer(5)]],
     uint i [[thread_position_in_grid]]
 ) {
-    if (i >= n) return;
-    float acc = eo[i] * w[0];
+    if (i >= total) return;
+    const size_t slot = (size_t)(i / n) * k;
+    const uint c = i % n;
+    float acc = eo[slot * n + c] * w[slot];
     for (uint j = 1u; j < k; ++j) {
-        acc += eo[(size_t)j * n + i] * w[j];
+        acc += eo[(slot + j) * n + c] * w[slot + j];
     }
     out[i] = acc;
 }
@@ -333,6 +361,22 @@ kernel void ink_control(
     if (i >= n) return;
     const float c = cur[i];
     out[i] = (c - precise::tanh(forget[i]) * c) + precise::tanh(gain[i]) * msg[i];
+}
+
+// `control`'s input: a token's `cur` and its message as two rows of one
+// `rms_norm`, `[token][2][n]`.
+kernel void ink_pair(
+    device const float* cur [[buffer(0)]],
+    device const float* msg [[buffer(1)]],
+    device float* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    constant uint& total [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i >= total) return;
+    const size_t at = (size_t)(i / n) * 2u * n + i % n;
+    out[at] = cur[i];
+    out[at + n] = msg[i];
 }
 
 // `out = a + b`, or `out = b` when the layer starts a new residual block.
@@ -359,7 +403,16 @@ fn pipe(enc: &Enc, dev: &Dev, name: &'static str) -> Result<(), MetalError> {
     Ok(())
 }
 
-/// `ink_mix`: `n_q` queries `[n_q, n]` against the `rows` of `pool`.
+/// The tokens a depth mix writes, of the `of` an activation holds.
+#[derive(Clone, Copy)]
+pub(crate) struct Tokens {
+    pub(crate) first: usize,
+    pub(crate) n: usize,
+    pub(crate) of: usize,
+}
+
+/// `ink_mix`: `n_q` queries `[n_q, n]` against the activations `rows` of
+/// `pool`, into `[n_q, tokens, n]`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_mix(
     enc: &Enc,
@@ -371,6 +424,7 @@ pub(crate) fn encode_mix(
     n: usize,
     n_q: usize,
     eps: f32,
+    tokens: Tokens,
 ) -> Result<(), MetalError> {
     if rows.is_empty() || rows.len() > MAX_MIX_STATES || n_q == 0 {
         return Err(MetalError::Unsupported("inkling depth mix state count"));
@@ -388,19 +442,27 @@ pub(crate) fn encode_mix(
         );
         enc.setBuffer_offset_atIndex(Some(query.buf), query.off, 2);
         enc.setBuffer_offset_atIndex(Some(out.buf), out.off, 3);
-        for (i, c) in [u(n), u(rows.len()), f(1.0 / (n as f32).sqrt()), f(eps)]
-            .iter()
-            .enumerate()
+        for (i, c) in [
+            u(n),
+            u(rows.len()),
+            f(1.0 / (n as f32).sqrt()),
+            f(eps),
+            u(tokens.of),
+            u(tokens.first),
+        ]
+        .iter()
+        .enumerate()
         {
             enc.setBytes_length_atIndex(NonNull::new(c.as_ptr() as *mut _).unwrap(), 4, 4 + i);
         }
     }
-    dispatch_counted(enc, size(n_q, 1), size(row_threads(n).min(1024), 1));
+    dispatch_counted(enc, size(n_q, tokens.n), size(row_threads(n).min(1024), 1));
     Ok(())
 }
 
-/// `ink_conv` over `c_len` channels. `dynamic` is the per-head taps
-/// `[c_len / per_head, n_conv]` of a full layer.
+/// `ink_conv` over `rows` tokens of `c_len` channels. `dynamic` is the
+/// per-head taps `[c_len / per_head, n_conv]` of a full layer, a token's
+/// after the one before.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_conv(
     enc: &Enc,
@@ -412,6 +474,7 @@ pub(crate) fn encode_conv(
     out: At<'_>,
     c_len: usize,
     n_conv: usize,
+    rows: usize,
 ) -> Result<(), MetalError> {
     if !(2..=MAX_CONV).contains(&n_conv) {
         return Err(MetalError::Unsupported("inkling conv width"));
@@ -423,24 +486,29 @@ pub(crate) fn encode_conv(
     bind(
         enc,
         &[cur, weight, hist, dyn_at, out],
-        &[u(c_len), u(n_conv), u(per_head), f(scale)],
+        &[u(c_len), u(n_conv), u(per_head), f(scale), u(rows)],
     );
     elementwise(enc, c_len);
     Ok(())
 }
 
-/// `ink_clip` over `rows` rows of `width`, in place.
+/// `ink_clip` over a token's `heads` rows of `width`, in place, for as many
+/// tokens as there are `taus`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_clip(
     enc: &Enc,
     dev: &Dev,
     x: At<'_>,
     scale: Option<At<'_>>,
-    rows: usize,
+    heads: usize,
     width: usize,
     threshold: f32,
-    tau: f32,
+    taus: &[f32],
 ) -> Result<(), MetalError> {
+    // `setBytes` takes 4 KiB.
+    if taus.is_empty() || taus.len() > 1024 {
+        return Err(MetalError::Unsupported("inkling batch over 1024 tokens"));
+    }
     pipe(enc, dev, "ink_clip")?;
     bind(
         enc,
@@ -449,14 +517,28 @@ pub(crate) fn encode_clip(
             u(width),
             u(usize::from(scale.is_some())),
             f(threshold),
-            f(tau),
+            u(heads),
         ],
     );
-    dispatch_counted(enc, size(rows, 1), size(row_threads(width).min(256), 1));
+    // SAFETY: a live slice of at most 4 KiB that `setBytes` copies before
+    // returning.
+    unsafe {
+        enc.setBytes_length_atIndex(
+            NonNull::new(taus.as_ptr() as *mut _).unwrap(),
+            std::mem::size_of_val(taus),
+            6,
+        );
+    }
+    dispatch_counted(
+        enc,
+        size(heads * taus.len(), 1),
+        size(row_threads(width).min(256), 1),
+    );
     Ok(())
 }
 
-/// `ink_rel_table`: `[n_head, extent + 1]` into `table`.
+/// `ink_rel_table`: `[heads, extent + 1]` into `table`, `heads` counting
+/// every token's. `multiplied` says that `rows` is the GEMM's product.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_rel_table(
     enc: &Enc,
@@ -465,17 +547,20 @@ pub(crate) fn encode_rel_table(
     r: At<'_>,
     sinks: At<'_>,
     table: At<'_>,
-    n_head: usize,
+    heads: usize,
     extent: usize,
     n_rel: usize,
+    multiplied: bool,
 ) -> Result<(), MetalError> {
     pipe(enc, dev, "ink_rel_table")?;
-    bind(enc, &[rows, r, sinks, table], &[u(extent), u(n_rel)]);
-    dispatch_counted(enc, size((extent + 1).div_ceil(256), n_head), size(256, 1));
+    let consts = [u(extent), u(n_rel), u(usize::from(multiplied))];
+    bind(enc, &[rows, r, sinks, table], &consts);
+    dispatch_counted(enc, size((extent + 1).div_ceil(256), heads), size(256, 1));
     Ok(())
 }
 
-/// `ink_route`: the top `k` of `n` router logits into `ids` and `w`.
+/// `ink_route`: the top `k` of each token's `n` router logits into `ids`
+/// and `w`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_route(
     enc: &Enc,
@@ -487,6 +572,7 @@ pub(crate) fn encode_route(
     n: usize,
     k: usize,
     w_scale: f32,
+    rows: usize,
 ) -> Result<(), MetalError> {
     if k == 0 || k > MAX_TOP_K || k > n {
         return Err(MetalError::Unsupported("inkling top-k"));
@@ -497,7 +583,7 @@ pub(crate) fn encode_route(
         &[logits, bias.unwrap_or(logits), ids, w],
         &[u(n), u(k), u(usize::from(bias.is_some())), f(w_scale)],
     );
-    dispatch_counted(enc, size(1, 1), size(32, 1));
+    dispatch_counted(enc, size(rows, 1), size(32, 1));
     Ok(())
 }
 
@@ -524,7 +610,7 @@ pub(crate) fn encode_situ(
     Ok(())
 }
 
-/// `ink_moe_sum`: `out = sum_j w[j] * eo[j]`.
+/// `ink_moe_sum`: `out = sum_j w[j] * eo[j]`, a token at a time.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_moe_sum(
     enc: &Enc,
@@ -534,10 +620,25 @@ pub(crate) fn encode_moe_sum(
     out: At<'_>,
     n: usize,
     k: usize,
+    rows: usize,
 ) -> Result<(), MetalError> {
     pipe(enc, dev, "ink_moe_sum")?;
-    bind(enc, &[eo, w, out], &[u(n), u(k)]);
-    elementwise(enc, n);
+    bind(enc, &[eo, w, out], &[u(n), u(k), u(rows * n)]);
+    elementwise(enc, rows * n);
+    Ok(())
+}
+
+/// `ink_pair` over `rows` tokens of `n` channels.
+pub(crate) fn encode_pair(
+    enc: &Enc,
+    dev: &Dev,
+    [cur, msg, out]: [At<'_>; 3],
+    n: usize,
+    rows: usize,
+) -> Result<(), MetalError> {
+    pipe(enc, dev, "ink_pair")?;
+    bind(enc, &[cur, msg, out], &[u(n), u(rows * n)]);
+    elementwise(enc, rows * n);
     Ok(())
 }
 

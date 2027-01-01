@@ -92,7 +92,7 @@ fn every_form_of_the_index_is_visible() {
             ix.k_norm_eps = if ix.k_norm_eps == 1e-5 { 1e-3 } else { 1e-5 }
         }),
         ("the bias of the keys' norm", |ix| {
-            ix.k_norm_bias = vec![0.0; ix.k_norm_bias.len()].into()
+            ix.k_norm_bias = Some(vec![0.0; ix.k_norm.len()].into())
         }),
     ];
     for (name, _) in FILES {

@@ -6,7 +6,7 @@ use frink_moe::{GatingFunction, GluAct};
 
 use super::attn::LatentShape;
 use super::engine::{Header, MlaDsaHparams};
-use super::load::{AttnDims, IndexDims};
+use super::load::{AttnDims, IndexDims, INDEXER_TENSORS};
 use super::mixer::DeltaLayers;
 use super::{HeadRope, Pairing};
 use crate::layer_shapes::{read_u64_per_layer, read_u64_trunk_layers};
@@ -15,6 +15,7 @@ use crate::loader::{load_f32_vec, LoadError};
 use crate::mla_yarn::{kq_scale, resolve_mla_yarn, PeScaling, YarnLogMul};
 use crate::models::deepseek4::moe::Routing;
 use crate::mtp_blocks::{trunk_layers, TrunkLayers};
+use crate::swa_layers::get_arr_layer_flags;
 
 /// Where `hparams.f_norm_eps` comes from, of the indexer's LayerNorms.
 #[derive(Debug, Clone, Copy)]
@@ -112,6 +113,39 @@ impl Layers {
         }
         Ok(Self {
             attn: vec![trunk.attn.clone(); trunk.n_layer],
+            own_indexer,
+            delta: None,
+        })
+    }
+
+    /// Of a graph whose layers have either a window, where `slides` says,
+    /// or an indexer of their own. The first reads as `windowed`, the
+    /// second as `full`, each with its own number of heads.
+    pub fn windowed_or_indexed(
+        of: Family,
+        trunk: &Trunk,
+        [full, windowed]: [AttnDims; 2],
+        slides: &[bool],
+        own_indexer: Vec<bool>,
+    ) -> Result<Self, LoadError> {
+        if let Some(il) = (0..trunk.n_layer).find(|&il| slides[il] == own_indexer[il]) {
+            return Err(of.no(format!(
+                "layer {il} {}: the graph gives an indexer to the layers without a window and \
+                 to no other ({})",
+                match slides[il] {
+                    true => "has a window and an indexer",
+                    false => "has neither a window nor an indexer",
+                },
+                of.source
+            )));
+        }
+        let attn = slides.iter().zip(&trunk.heads).map(|(&slides, &n_head)| {
+            let mut attn = if slides { &windowed } else { &full }.clone();
+            attn.shape.n_head = n_head;
+            attn
+        });
+        Ok(Self {
+            attn: attn.collect(),
             own_indexer,
             delta: None,
         })
@@ -236,6 +270,70 @@ impl Family {
         }))
     }
 
+    /// An array of a flag a layer, which has to be there. A layer past its
+    /// end is false, and what it says past the trunk is not read.
+    pub fn flag_array(
+        &self,
+        file: &impl TensorSource,
+        name: &str,
+        n_layer: usize,
+    ) -> Result<Vec<bool>, LoadError> {
+        let name = self.key(name);
+        match file.metadata(&name) {
+            None => Err(LoadError::MissingHparam(name)),
+            Some(GgufValue::Array(items)) => {
+                Ok(get_arr_layer_flags(self.arch, &name, items, n_layer, false)?.to_vec())
+            }
+            Some(other) => Err(self.no(format!(
+                "`{name}` is {other:?}: llama.cpp reads an array, a flag a layer"
+            ))),
+        }
+    }
+
+    /// The attention of a layer with a window, whose widths are `of`'s: its
+    /// own rotation and how far it reads. Its cache's row is as wide as two
+    /// more keys say (`llama-hparams.cpp:144`), which have to agree.
+    pub fn windowed(&self, file: &impl TensorSource, of: AttnDims) -> Result<AttnDims, LoadError> {
+        let n_rot = of.shape.rope.as_ref().map_or(0, |r| r.n_rot);
+        for (name, width) in [
+            ("rope.dimension_count_swa", n_rot),
+            ("attention.key_length_swa", of.kv_lora + n_rot),
+        ] {
+            let name = self.key(name);
+            if let Some(said) = file.metadata_u64(&name).filter(|&s| s != width as u64) {
+                return Err(self.no(format!(
+                    "`{name}` = {said}, where the tensors of a layer with a window have {width}"
+                )));
+            }
+        }
+        let theta = req_f32(file, &self.key("rope.freq_base_swa"))?;
+        let mut of = of;
+        of.shape.kq_scale = 1.0 / (of.k_head as f32).sqrt();
+        of.shape.rope = Some(HeadRope::new(n_rot, theta, Pairing::Norm, None));
+        of.shape.window = Some(self.count(file, "attention.sliding_window")?);
+        Ok(of)
+    }
+
+    /// That no layer carries the tensors of an indexer that `own` does not
+    /// give it: llama.cpp creates none for it, and refuses a file with
+    /// tensors it did not create. `by` names what decides.
+    pub fn no_stray_indexer(
+        &self,
+        file: &impl TensorSource,
+        own: &[bool],
+        by: &str,
+    ) -> Result<(), LoadError> {
+        for il in (0..own.len()).filter(|&il| !own[il]) {
+            let names = INDEXER_TENSORS.map(|t| format!("blk.{il}.{t}"));
+            if let Some(name) = names.iter().find(|n| file.find_tensor(n).is_some()) {
+                return Err(self.no(format!(
+                    "`{name}`: layer {il} has no indexer of its own by {by}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// The attention's widths and its rotation.
     fn attention(
         &self,
@@ -357,7 +455,8 @@ impl Family {
                 Turned::Last => head_dim - n_rot,
             },
             rotated: kind.hadamard,
-            block: None,
+            k_norm_bias: true,
+            pool: None,
         };
         match index.unrotatable() {
             Some(why) => Err(self.no(why)),
@@ -475,6 +574,8 @@ impl Family {
             streams: None,
             bias_optional: self.bias_optional,
             looped: None,
+            post_norms: false,
+            engram: None,
         })
     }
 }

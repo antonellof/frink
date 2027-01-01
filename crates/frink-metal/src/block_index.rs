@@ -11,46 +11,57 @@
 use crate::bind::{bind, elementwise, f, size, u, At, Dev, Enc};
 use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, MetalError};
+use crate::row_store::RowStore;
 use objc2_metal::MTLComputeCommandEncoder;
 
 const BLOCK_INDEX_SRC: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
 
-// Each token's score of each block finished at or before it: the sum over
+// Each token's score of each of its first `(seen + t) / block` blocks: the sum over
 // the heads of `max(q . k, 0)` times the head's weight, one for all of them
 // or one a token and head. `x` counts blocks, `y` tokens. `rounded` takes
-// the query as half, which a key is already.
+// the query and the key as half.
+template <typename T>
 kernel void block_score(
     device const float* q [[buffer(0)]],
-    device const half* keys [[buffer(1)]],
+    device const T* keys [[buffer(1)]],
     device float* scores [[buffer(2)]],
     device const float* weights [[buffer(3)]],
     constant uint& stride [[buffer(4)]],
     constant uint& heads [[buffer(5)]],
     constant uint& dim [[buffer(6)]],
-    constant uint& start [[buffer(7)]],
+    constant uint& seen [[buffer(7)]],
     constant uint& block [[buffer(8)]],
     constant float& weight [[buffer(9)]],
     constant uint& weighted [[buffer(10)]],
     constant uint& rounded [[buffer(11)]],
     uint2 at [[thread_position_in_grid]]
 ) {
-    if (at.x >= (start + at.y + 1u) / block) return;
-    device const half* k = keys + (size_t)at.x * dim;
+    if (at.x >= (seen + at.y) / block) return;
+    device const T* k = keys + (size_t)at.x * dim;
     float sum = 0.0f;
     for (uint h = 0u; h < heads; ++h) {
         device const float* qh = q + ((size_t)at.y * heads + h) * dim;
         float dot = 0.0f;
         for (uint i = 0u; i < dim; ++i) {
-            dot += (rounded != 0u ? float(half(qh[i])) : qh[i]) * float(k[i]);
+            dot += rounded != 0u ? float(half(qh[i])) * float(half(k[i])) : qh[i] * float(k[i]);
         }
         sum += max(dot, 0.0f) * (weighted != 0u ? weights[(size_t)at.y * heads + h] : weight);
     }
     scores[(size_t)at.y * stride + at.x] = sum;
 }
 
-// One threadgroup a token: the `kept` best of its finished blocks,
+template [[host_name("block_score_half")]] kernel void block_score<half>(
+    device const float*, device const half*, device float*, device const float*,
+    constant uint&, constant uint&, constant uint&, constant uint&, constant uint&,
+    constant float&, constant uint&, constant uint&, uint2);
+template [[host_name("block_score_f32")]] kernel void block_score<float>(
+    device const float*, device const float*, device float*, device const float*,
+    constant uint&, constant uint&, constant uint&, constant uint&, constant uint&,
+    constant float&, constant uint&, constant uint&, uint2);
+
+// One threadgroup a token: the `kept` best of the blocks it scores,
 // ascending, a tie keeping the lower one. A token with no more than
 // `kept` reads every key (`AttnMask::blocks`) and writes nothing.
 //
@@ -67,7 +78,7 @@ kernel void block_top(
     device const uint* scores [[buffer(0)]],
     device uint* ids [[buffer(1)]],
     constant uint& stride [[buffer(2)]],
-    constant uint& start [[buffer(3)]],
+    constant uint& seen [[buffer(3)]],
     constant uint& block [[buffer(4)]],
     constant uint& kept [[buffer(5)]],
     uint t [[threadgroup_position_in_grid]],
@@ -78,7 +89,7 @@ kernel void block_top(
     threadgroup atomic_uint reached[32];
     threadgroup uint above[256];
     threadgroup uint equal[256];
-    const uint finished = (start + t + 1u) / block;
+    const uint finished = (seen + t) / block;
     if (finished <= kept) return;
     device const uint* s = scores + (size_t)t * stride;
     device uint* out = ids + (size_t)t * kept;
@@ -166,11 +177,40 @@ pub(crate) struct Blocks {
     pub kept: usize,
     pub heads: usize,
     pub dim: usize,
+    /// Whether a token reads the block it finishes whatever it scores, and
+    /// so does not score it. The host twin is
+    /// `frink_models::pooled_index::Own`.
+    pub own_read: bool,
+}
+
+impl Blocks {
+    /// The blocks scored by a token that sees `seen` positions, itself
+    /// among them.
+    pub(crate) fn scored(&self, seen: usize) -> usize {
+        (seen - usize::from(self.own_read)) / self.block
+    }
+}
+
+/// The blocks' keys.
+#[derive(Clone, Copy)]
+pub(crate) enum BlockKeys<'a> {
+    Half(At<'a>),
+    F32(At<'a>),
+}
+
+impl<'a> BlockKeys<'a> {
+    pub(crate) fn of(keys: &'a RowStore) -> Self {
+        match keys.is_half() {
+            true => Self::Half(At::of(&keys.buf)),
+            false => Self::F32(At::of(&keys.buf)),
+        }
+    }
 }
 
 /// The one width of key `kernel_lightning_indexer` takes
 /// (`OP_LIGHTNING_INDEXER_DK`, `ggml-metal-impl.h`). For another libllama
-/// scores on its CPU, which rounds no query.
+/// scores on its CPU, which rounds nothing. The kernel rounds the queries
+/// and the keys, whatever they are cached as.
 const LIGHTNING_INDEXER_DIM: usize = 128;
 
 /// What a head's match with a block's key counts for in its score.
@@ -204,6 +244,7 @@ pub(crate) fn encode_select(
     ix: Blocks,
 ) -> Result<(), MetalError> {
     let one = HeadWeights::One(1.0 / (ix.dim as f32).sqrt());
+    let keys = BlockKeys::Half(keys);
     encode_select_weighted(enc, dev, q, keys, scores, ids, stride, n, start, ix, one)
 }
 
@@ -214,7 +255,7 @@ pub(crate) fn encode_select_weighted(
     enc: &Enc,
     dev: &Dev,
     q: At<'_>,
-    keys: At<'_>,
+    keys: BlockKeys<'_>,
     scores: At<'_>,
     ids: At<'_>,
     stride: usize,
@@ -223,8 +264,14 @@ pub(crate) fn encode_select_weighted(
     ix: Blocks,
     weights: HeadWeights<'_>,
 ) -> Result<(), MetalError> {
-    let finished = (start + n) / ix.block;
-    pipe(enc, dev, "block_score")?;
+    let scored = ix.scored(start + n);
+    // What the first token sees of the positions whose blocks it scores.
+    let seen = start + 1 - usize::from(ix.own_read);
+    let (kernel, keys) = match keys {
+        BlockKeys::Half(keys) => ("block_score_half", keys),
+        BlockKeys::F32(keys) => ("block_score_f32", keys),
+    };
+    pipe(enc, dev, kernel)?;
     let (per_token, one) = match weights {
         HeadWeights::One(w) => (None, w),
         HeadWeights::PerToken(w) => (Some(w), 0.0),
@@ -237,19 +284,19 @@ pub(crate) fn encode_select_weighted(
             u(stride),
             u(ix.heads),
             u(ix.dim),
-            u(start),
+            u(seen),
             u(ix.block),
             f(one),
             u(usize::from(per_token.is_some())),
             u(usize::from(ix.dim == LIGHTNING_INDEXER_DIM)),
         ],
     );
-    dispatch_counted(enc, size(finished.div_ceil(64), n), size(64, 1));
+    dispatch_counted(enc, size(scored.div_ceil(64), n), size(64, 1));
     pipe(enc, dev, "block_top")?;
     bind(
         enc,
         &[scores, ids],
-        &[u(stride), u(start), u(ix.block), u(ix.kept)],
+        &[u(stride), u(seen), u(ix.block), u(ix.kept)],
     );
     dispatch_counted(enc, size(n, 1), size(TOP_THREADS, 1));
     Ok(())
@@ -275,22 +322,33 @@ mod tests {
     use crate::bind::testing::{buf, read, run};
 
     /// `1 + 2^-12` is 1 in half. ggml-metal's indexer rounds the queries so
-    /// at the one width it takes, however the heads are weighed.
+    /// at the one width it takes, however the heads are weighed, and the
+    /// keys too where they are f32.
     #[test]
     #[ignore = "needs Metal"]
-    fn a_query_is_rounded_to_half_only_where_ggml_metal_scores() {
+    fn a_score_is_of_halves_only_where_ggml_metal_makes_it() {
         let x = 1.0 + 1.0 / 4096.0;
-        for (dim, per_token, each) in [(128, true, 1.0), (128, false, 1.0), (64, true, x)] {
+        for (dim, per_token, key, each) in [
+            (128, true, None, 1.0),
+            (128, false, None, 1.0),
+            (64, true, None, x),
+            (128, true, Some(x), 1.0),
+            (64, true, Some(x), x * x),
+        ] {
             let ix = Blocks {
                 block: 1,
                 kept: 1,
                 heads: 1,
                 dim,
+                own_read: false,
             };
             let mut got = Vec::new();
             run(|enc, dev| {
                 let ones = vec![half::f16::ONE; 2 * dim];
-                let keys = crate::attn::upload_f16(dev, &ones).unwrap();
+                let keys = match key {
+                    None => crate::attn::upload_f16(dev, &ones).unwrap(),
+                    Some(key) => buf(dev, &vec![key; 2 * dim]),
+                };
                 let (q, one) = (buf(dev, &vec![x; dim]), buf(dev, &[1.0]));
                 let (scores, ids) = (buf(dev, &[0.0; 2]), buf(dev, &[0.0]));
                 let [q, k, s, i] = [&q, &keys, &scores, &ids].map(|b| At::of(b));
@@ -298,15 +356,18 @@ mod tests {
                     true => HeadWeights::PerToken(At::of(&one)),
                     false => HeadWeights::One(1.0),
                 };
+                let k = match key {
+                    None => BlockKeys::Half(k),
+                    Some(_) => BlockKeys::F32(k),
+                };
                 encode_select_weighted(enc, dev, q, k, s, i, 2, 1, 1, ix, w).unwrap();
                 got = vec![scores];
             });
-            let want = vec![dim as f32 * each; 2];
-            assert_eq!(
-                read(&got[0], 2),
-                want,
-                "{dim} wide, a weight a token: {per_token}"
-            );
+            let want = dim as f32 * each;
+            for got in read(&got[0], 2) {
+                let what = format!("{dim} wide, a weight a token: {per_token}, key {key:?}");
+                assert!((got / want - 1.0).abs() < 1e-6, "{what}: {got}, not {want}");
+            }
         }
     }
 }

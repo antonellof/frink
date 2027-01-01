@@ -64,8 +64,7 @@ oracle makes each of these cheap to verify.
    what already matches), largest first: the CPU decode residual (#901), and FFNs of 2 or 3 tokens and of a continuous
    batch that run row by row (#928). Then the dot products not yet in
    ggml's order: Q2_K on AVX-512, x86 hosts with AVX and no AVX2, and
-   Q5_0 on ARM. On Metal, the vision tower's batches of up to 16 rows
-   and Inkling's routed experts.
+   Q5_0 on ARM. On Metal, the vision tower's batches of up to 16 rows.
 2. **Responses that differ from llama-server's**: tool calls left
    unconstrained under `tool_choice: "auto"` (#898).
 
@@ -109,7 +108,7 @@ without a rental.
    5 has run Nano on the CPU and still needs Flash and device kernels
    (#885, [`nemochonk.md`](nemochonk.md)); `qwen4exp`, on the CPU and
    Metal, has run none (#1086, [`qwen4exp.md`](qwen4exp.md)), nor has
-   `glm5-next` (#1100, [`glm5-next.md`](glm5-next.md)) or `glm-dsa`, `glm-loop`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `bailingmoe3`, `raon1`, `xing4_0`, `hy_v4`, `deepseek32`, `dots3note` and `mistral-large4` (#1152,
+   `glm5-next` (#1100, [`glm5-next.md`](glm5-next.md)) or `glm-dsa`, `glm-loop`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `bailingmoe3`, `raon1`, `xing4_0`, `hy_v4`, `hy_v4_flash`, `deepseek32`, `dots3note` and `mistral-large4` (#1152,
    [`mla-dsa.md`](mla-dsa.md)), on the same two; Inkling 2 has numeric and
    speed gaps on its reference checkpoint (#845).
 10. **Multimodal** (#407, [`multimodal.md`](multimodal.md)): the

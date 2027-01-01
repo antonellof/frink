@@ -5,6 +5,8 @@ mod matvec;
 mod moe;
 mod mul_mm;
 mod row_end;
+mod sliced;
+mod unusable_router;
 
 use k_quant::*;
 use matvec::*;

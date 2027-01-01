@@ -9,6 +9,7 @@
 //! XTC's -- has to come off this one stream in this one order.
 
 use super::penalties::chain_input_into;
+use super::usable_row::UnusableRow;
 use super::{filtered_distribution, greedy_choice, run_chain, SamplingParams};
 use crate::penalty_window::PenaltyWindow;
 use crate::sampler_chain::Candidates;
@@ -110,12 +111,15 @@ impl Sampler {
     /// A length-1 `logits` vector is treated as a precomputed greedy token
     /// id (`logits[0] as usize`) — used by the Metal dense-stack path that
     /// returns GPU argmax instead of downloading the full vocab.
+    ///
+    /// `Err` for a row nothing can be drawn from ([`super::usable_row`]),
+    /// and then no random number is taken either.
     pub fn sample(
         &mut self,
         logits: &[f32],
         params: &SamplingParams,
         history: PenaltyWindow<'_>,
-    ) -> usize {
+    ) -> Result<usize, UnusableRow> {
         self.sample_with_mask(logits, params, history, None)
     }
 
@@ -127,8 +131,9 @@ impl Sampler {
         params: &SamplingParams,
         history: PenaltyWindow<'_>,
         mask: Option<LogitMask<'_>>,
-    ) -> usize {
-        self.sample_inner(logits, params, history, mask, false).0
+    ) -> Result<usize, UnusableRow> {
+        let (id, _) = self.sample_inner(logits, params, history, mask, false)?;
+        Ok(id)
     }
 
     /// The token AND the distribution it was drawn from, normalised to
@@ -170,7 +175,7 @@ impl Sampler {
         history: PenaltyWindow<'_>,
         mask: Option<LogitMask<'_>>,
         want_probs: bool,
-    ) -> (usize, Option<Vec<f32>>) {
+    ) -> Result<(usize, Option<Vec<f32>>), UnusableRow> {
         self.sample_inner(logits, params, history, mask, want_probs)
     }
 
@@ -181,6 +186,9 @@ impl Sampler {
     /// chain that keeps the argmax builds the full distribution,
     /// because there is nothing to report otherwise. Unset, every path
     /// is exactly what it was.
+    ///
+    /// Every draw of a generation comes through here, which is why the row
+    /// is checked here and nowhere else.
     pub(super) fn sample_inner(
         &mut self,
         logits: &[f32],
@@ -188,12 +196,14 @@ impl Sampler {
         history: PenaltyWindow<'_>,
         mask: Option<LogitMask<'_>>,
         want_probs: bool,
-    ) -> (usize, Option<Vec<f32>>) {
+    ) -> Result<(usize, Option<Vec<f32>>), UnusableRow> {
+        // The row as the model gave it, before anything below changes it.
+        UnusableRow::check(logits, history.len().saturating_sub(1), false)?;
         // Out of `self` for the draw, which advances the generator.
         let mut scratch = std::mem::take(&mut self.scratch);
         let drawn = self.sample_in(&mut scratch, logits, params, history, mask, want_probs);
         self.scratch = scratch;
-        drawn
+        Ok(drawn)
     }
 
     fn sample_in(
@@ -319,8 +329,10 @@ mod tests {
             let mut whole = Sampler::new(11);
             let mut seen = std::collections::HashSet::new();
             for step in 0..400 {
-                let (want, _) = whole.sample_reporting(&logits, &params, window(), None, true);
-                let got = few.sample(&logits, &params, window());
+                let (want, _) = whole
+                    .sample_reporting(&logits, &params, window(), None, true)
+                    .unwrap();
+                let got = few.sample(&logits, &params, window()).unwrap();
                 assert_eq!(got, want, "top-k {top_k}, draw {step}");
                 seen.insert(got);
             }
@@ -362,15 +374,15 @@ mod tests {
             let mut sampler = Sampler::new(5);
             let mut fresh = Sampler::new(5);
             let window = || PenaltyWindow::new(&[], &[]);
-            sampler.sample(&logits, &params, window());
-            fresh.sample(&logits, &params, window());
+            sampler.sample(&logits, &params, window()).unwrap();
+            fresh.sample(&logits, &params, window()).unwrap();
             let warm = buffers(&sampler);
             assert!(sampler.scratch.scores.capacity() >= logits.len());
             for step in 0..20 {
                 // A sampler whose buffers are always new draws the same.
                 fresh.scratch = Scratch::default();
-                let want = fresh.sample(&logits, &params, window());
-                assert_eq!(sampler.sample(&logits, &params, window()), want);
+                let want = fresh.sample(&logits, &params, window()).unwrap();
+                assert_eq!(sampler.sample(&logits, &params, window()).unwrap(), want);
                 assert_eq!(buffers(&sampler), warm, "{fills}, draw {step}");
             }
         }
@@ -399,7 +411,9 @@ mod tests {
         let mut sampled_by_chain = Sampler::new(99);
         let mut by_hand = Sampler::new(99);
         for step in 0..16 {
-            let sampled = sampled_by_chain.sample(&logits, &params, PenaltyWindow::new(&[], &[]));
+            let sampled = sampled_by_chain
+                .sample(&logits, &params, PenaltyWindow::new(&[], &[]))
+                .unwrap();
             let probs = sampling_distribution(&logits, &params, PenaltyWindow::new(&[], &[]), None);
             assert_eq!(
                 sampled,
@@ -436,14 +450,12 @@ mod tests {
             ..SamplingParams::default()
         };
 
-        let quiet = Sampler::new(7).sample(&logits, &params, PenaltyWindow::new(&[], &[]));
-        let (loud, probs) = Sampler::new(7).sample_reporting(
-            &logits,
-            &params,
-            PenaltyWindow::new(&[], &[]),
-            None,
-            true,
-        );
+        let quiet = Sampler::new(7)
+            .sample(&logits, &params, PenaltyWindow::new(&[], &[]))
+            .unwrap();
+        let (loud, probs) = Sampler::new(7)
+            .sample_reporting(&logits, &params, PenaltyWindow::new(&[], &[]), None, true)
+            .unwrap();
         assert_eq!(
             quiet, loud,
             "asking for the probabilities changed which token was drawn"
@@ -477,13 +489,9 @@ mod tests {
         let params = SamplingParams::default();
         assert!(params.temperature <= 0.0, "default is greedy");
 
-        let (chosen, probs) = Sampler::new(1).sample_reporting(
-            &logits,
-            &params,
-            PenaltyWindow::new(&[], &[]),
-            None,
-            true,
-        );
+        let (chosen, probs) = Sampler::new(1)
+            .sample_reporting(&logits, &params, PenaltyWindow::new(&[], &[]), None, true)
+            .unwrap();
         let probs = probs.expect("a real vocabulary reports a distribution");
         assert_eq!(chosen, 1, "the largest logit wins");
         let best = probs
@@ -495,7 +503,9 @@ mod tests {
         assert_eq!(chosen, best, "the answer is not the argmax of the report");
         // And it agrees with the plain entry point.
         assert_eq!(
-            Sampler::new(1).sample(&logits, &params, PenaltyWindow::new(&[], &[])),
+            Sampler::new(1)
+                .sample(&logits, &params, PenaltyWindow::new(&[], &[]))
+                .unwrap(),
             chosen
         );
     }
@@ -514,13 +524,15 @@ mod tests {
         let logits = [0.5f32, 3.0, 1.0, 3.0, 3.0];
         for params in [SamplingParams::default(), xtc] {
             for want_probs in [false, true] {
-                let (id, _) = Sampler::new(1).sample_reporting(
-                    &logits,
-                    &params,
-                    PenaltyWindow::new(&[], &[]),
-                    None,
-                    want_probs,
-                );
+                let (id, _) = Sampler::new(1)
+                    .sample_reporting(
+                        &logits,
+                        &params,
+                        PenaltyWindow::new(&[], &[]),
+                        None,
+                        want_probs,
+                    )
+                    .unwrap();
                 assert_eq!(id, 1, "want_probs {want_probs}");
             }
         }
@@ -549,8 +561,9 @@ mod tests {
         );
         assert_eq!(probs[0], probs[1], "the premise: the probabilities tie");
         for want_probs in [false, true] {
-            let (id, _) =
-                Sampler::new(1).sample_reporting(&logits, &params, window(), None, want_probs);
+            let (id, _) = Sampler::new(1)
+                .sample_reporting(&logits, &params, window(), None, want_probs)
+                .unwrap();
             assert_eq!(id, 1, "want_probs {want_probs}");
         }
     }
@@ -562,13 +575,9 @@ mod tests {
     #[test]
     fn a_device_folded_argmax_reports_no_distribution() {
         let params = SamplingParams::default();
-        let (chosen, probs) = Sampler::new(1).sample_reporting(
-            &[42.0],
-            &params,
-            PenaltyWindow::new(&[], &[]),
-            None,
-            true,
-        );
+        let (chosen, probs) = Sampler::new(1)
+            .sample_reporting(&[42.0], &params, PenaltyWindow::new(&[], &[]), None, true)
+            .unwrap();
         assert_eq!(chosen, 42, "the singleton is the chosen id");
         assert!(
             probs.is_none(),
@@ -581,7 +590,9 @@ mod tests {
         let mut sampler = Sampler::new(1);
         let params = SamplingParams::default();
         assert_eq!(
-            sampler.sample(&[42.0], &params, PenaltyWindow::new(&[], &[])),
+            sampler
+                .sample(&[42.0], &params, PenaltyWindow::new(&[], &[]))
+                .unwrap(),
             42
         );
         // Non-greedy must not treat a singleton as a token id.
@@ -591,7 +602,9 @@ mod tests {
         };
         // Softmax of a single logit → only token 0 is eligible.
         assert_eq!(
-            sampler.sample(&[42.0], &sampled, PenaltyWindow::new(&[], &[])),
+            sampler
+                .sample(&[42.0], &sampled, PenaltyWindow::new(&[], &[]))
+                .unwrap(),
             0
         );
     }
@@ -602,12 +615,16 @@ mod tests {
         let params = SamplingParams::default();
         let mut sampler = Sampler::new(42);
         assert_eq!(
-            sampler.sample(&logits, &params, PenaltyWindow::new(&[], &[])),
+            sampler
+                .sample(&logits, &params, PenaltyWindow::new(&[], &[]))
+                .unwrap(),
             1
         );
         // Must be deterministic regardless of RNG state advancing.
         assert_eq!(
-            sampler.sample(&logits, &params, PenaltyWindow::new(&[], &[])),
+            sampler
+                .sample(&logits, &params, PenaltyWindow::new(&[], &[]))
+                .unwrap(),
             1
         );
     }
@@ -622,7 +639,11 @@ mod tests {
         let mut sampler = Sampler::new(7);
         let mut seen = std::collections::HashSet::new();
         for _ in 0..200 {
-            seen.insert(sampler.sample(&logits, &params, PenaltyWindow::new(&[], &[])));
+            seen.insert(
+                sampler
+                    .sample(&logits, &params, PenaltyWindow::new(&[], &[]))
+                    .unwrap(),
+            );
         }
         assert!(
             seen.len() > 1,
@@ -641,7 +662,9 @@ mod tests {
         let mut sampler = Sampler::new(123);
         for _ in 0..20 {
             assert_eq!(
-                sampler.sample(&logits, &params, PenaltyWindow::new(&[], &[])),
+                sampler
+                    .sample(&logits, &params, PenaltyWindow::new(&[], &[]))
+                    .unwrap(),
                 1
             );
         }
@@ -658,7 +681,9 @@ mod tests {
         let mut sampler = Sampler::new(9);
         for _ in 0..20 {
             assert_eq!(
-                sampler.sample(&logits, &params, PenaltyWindow::new(&[], &[])),
+                sampler
+                    .sample(&logits, &params, PenaltyWindow::new(&[], &[]))
+                    .unwrap(),
                 1
             );
         }
@@ -676,7 +701,9 @@ mod tests {
         let mut sampler = Sampler::new(1);
         let mut counts = [0usize; 3];
         for _ in 0..500 {
-            counts[sampler.sample(&logits, &params, PenaltyWindow::new(&[], &[1]))] += 1;
+            counts[sampler
+                .sample(&logits, &params, PenaltyWindow::new(&[], &[1]))
+                .unwrap()] += 1;
         }
         assert!(
             counts[1] < 250,
@@ -692,7 +719,9 @@ mod tests {
         let mut sampler = Sampler::new(2);
         counts = [0; 3];
         for _ in 0..500 {
-            counts[sampler.sample(&logits, &params, PenaltyWindow::new(&[], &[1, 1, 1]))] += 1;
+            counts[sampler
+                .sample(&logits, &params, PenaltyWindow::new(&[], &[1, 1, 1]))
+                .unwrap()] += 1;
         }
         assert!(
             counts[1] < 250,
@@ -711,7 +740,9 @@ mod tests {
         let mut sampler = Sampler::new(3);
         let mut counts = [0usize; 3];
         for _ in 0..500 {
-            counts[sampler.sample(&logits, &params, PenaltyWindow::new(&[], &[1]))] += 1;
+            counts[sampler
+                .sample(&logits, &params, PenaltyWindow::new(&[], &[1]))
+                .unwrap()] += 1;
         }
         assert!(
             counts[1] < 250,
@@ -737,7 +768,9 @@ mod tests {
         let seeds = 4_000u64;
         let mut counts = vec![0usize; vocab];
         for seed in 1..=seeds {
-            counts[Sampler::new(seed).sample(&logits, &params, PenaltyWindow::new(&[], &[]))] += 1;
+            counts[Sampler::new(seed)
+                .sample(&logits, &params, PenaltyWindow::new(&[], &[]))
+                .unwrap()] += 1;
         }
         let expected = seeds as f64 / vocab as f64;
         for (token, &c) in counts.iter().enumerate() {
@@ -774,7 +807,9 @@ mod tests {
         let mut counts = vec![0usize; logits.len()];
         let mut sampler = Sampler::new(0xC0FFEE);
         for _ in 0..draws {
-            counts[sampler.sample(&logits, &params, PenaltyWindow::new(&[], &history))] += 1;
+            counts[sampler
+                .sample(&logits, &params, PenaltyWindow::new(&[], &history))
+                .unwrap()] += 1;
         }
         for (i, &c) in counts.iter().enumerate() {
             let empirical = c as f64 / draws as f64;
@@ -801,7 +836,9 @@ mod tests {
         };
         let mut sampler = Sampler::new(1);
         assert_eq!(
-            sampler.sample(&logits, &params, PenaltyWindow::new(&[], &[])),
+            sampler
+                .sample(&logits, &params, PenaltyWindow::new(&[], &[]))
+                .unwrap(),
             1
         );
     }

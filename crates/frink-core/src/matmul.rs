@@ -17,6 +17,38 @@ use gated::{gelu_mul, silu_mul};
 /// exactly `n` elements long when `m == 1` and needs no layout
 /// transpose to do so.
 pub fn matmul_f32(a: &Tensor, b_t: &Tensor) -> Tensor {
+    matmul_summed_as(SumOrder::GgmlCpu, crate::ggml_f32::has_sgemm(), a, b_t)
+}
+
+/// [`matmul_f32`] for a product the host computes with Metal on, in place of
+/// one of ggml-metal's f32 kernels.
+pub(crate) fn matmul_f32_for_metal(a: &Tensor, b_t: &Tensor) -> Tensor {
+    matmul_summed_as(SumOrder::GgmlMetal, crate::ggml_f32::has_sgemm(), a, b_t)
+}
+
+/// Whose order an f32 product's cells are summed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SumOrder {
+    /// `ggml_mul_mat`'s on the CPU, which goes to `tinyBLAS` by the batch
+    /// where the host's build has one ([`crate::ggml_f32::takes_sgemm`]).
+    GgmlCpu,
+    /// ggml-metal's f32 kernels multiply each row by itself, so a row's
+    /// answer is the same in every batch: `vec_dot` always (#1184).
+    GgmlMetal,
+}
+
+impl SumOrder {
+    /// The dot of each cell of an `[k, m]` by `[k, n]` product, on a host
+    /// that has an F32 `tinyBLAS` or not.
+    fn dot(self, sgemm: bool, m: usize, n: usize, k: usize) -> fn(&[f32], &[f32]) -> f32 {
+        match self {
+            Self::GgmlCpu => crate::ggml_f32::mul_mat_dot_on(sgemm, m, n, k),
+            Self::GgmlMetal => crate::ggml_f32::vec_dot,
+        }
+    }
+}
+
+fn matmul_summed_as(order: SumOrder, sgemm: bool, a: &Tensor, b_t: &Tensor) -> Tensor {
     let m = a.rows();
     let k = a.cols();
     let n = b_t.rows();
@@ -33,7 +65,7 @@ pub fn matmul_f32(a: &Tensor, b_t: &Tensor) -> Tensor {
     // sums (#918), resolved once. Both are several lanes wide: a plain
     // loop was 12% of a Bonsai-2-27B decode step on two 48 x 5120 F32
     // projections per layer.
-    let dot = crate::ggml_f32::mul_mat_dot(n, m, k);
+    let dot = order.dot(sgemm, n, m, k);
     if m == 1 {
         let a_row = a.row(0);
         crate::par::items_mut(&mut out, 1, |col, out_val| {
@@ -397,6 +429,34 @@ mod tests {
         let identity = Tensor::new(vec![1.0, 0.0, 0.0, 1.0], vec![2, 2]);
         let out = matmul_f32(&a, &identity);
         assert_eq!(out.data, vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+    /// In place of ggml-metal's f32 kernels a row's answer does not depend
+    /// on the batch, on a host with an F32 `tinyBLAS` too (a CPU without
+    /// i8mm, as the M1), where ggml's CPU sums a batch otherwise.
+    ///
+    /// Sabotage: in `SumOrder::dot`, give `GgmlMetal` the CPU's arm; red on
+    /// every host.
+    #[test]
+    fn a_product_for_metal_is_each_row_alone() {
+        let (rows, cols, batch) = (8, 64, 8);
+        let values = |n: usize, by: f32| (0..n).map(|i| (i as f32 * by).sin()).collect();
+        let w = Tensor::new(values(rows * cols, 0.37), vec![rows, cols]);
+        let x = Tensor::new(values(batch * cols, 0.23), vec![batch, cols]);
+        for sgemm in [false, true] {
+            let run = |order| {
+                let whole = matmul_summed_as(order, sgemm, &x, &w).data;
+                let alone: Vec<f32> = (0..batch)
+                    .map(|b| Tensor::new(x.row(b).to_vec(), vec![1, cols]))
+                    .flat_map(|row| matmul_summed_as(order, sgemm, &row, &w).data)
+                    .collect();
+                (whole, alone)
+            };
+            let (whole, alone) = run(SumOrder::GgmlMetal);
+            assert_eq!(whole, alone);
+            let (whole, alone) = run(SumOrder::GgmlCpu);
+            assert_eq!(whole != alone, sgemm, "tinyBLAS {sgemm}");
+        }
     }
 
     #[test]

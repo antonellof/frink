@@ -14,6 +14,7 @@ use crate::kimi_decoder::{
 };
 use crate::kimi_tokenizer::KimiTokenizer;
 use crate::penalty_window::PenaltyWindow;
+use crate::sampling::usable_row::UnusableRow;
 use crate::sampling::{Sampler, SamplingParams};
 use crate::tokenizer::{SpecialTokens, StopTokens};
 
@@ -24,7 +25,7 @@ use crate::tokenizer::{SpecialTokens, StopTokens};
 /// newly generated text (not including the prompt) and the raw
 /// generated token ids, since a caller may want both (e.g. to report
 /// `finish_reason`/token counts the way `frink-server` does for its
-/// GGUF path).
+/// GGUF path). `Err` at a row no token can be drawn from.
 #[allow(clippy::too_many_arguments)]
 pub fn kimi_generate(
     weights: &KimiDecoderWeights,
@@ -37,7 +38,7 @@ pub fn kimi_generate(
     sampling: &SamplingParams,
     stops: &StopTokens,
     seed: u64,
-) -> (String, Vec<u32>) {
+) -> Result<(String, Vec<u32>), UnusableRow> {
     frink_core::par::on_workers(move || {
         generate_on_workers(
             weights,
@@ -80,7 +81,7 @@ fn generate_on_workers(
     sampling: &SamplingParams,
     stops: &StopTokens,
     seed: u64,
-) -> (String, Vec<u32>) {
+) -> Result<(String, Vec<u32>), UnusableRow> {
     // `AsText`: the prompt is user text, and `tokenization_kimi.py`
     // encodes that with `disallowed_special=()`. There is no template
     // in front of it here whose markers would need parsing.
@@ -105,7 +106,7 @@ fn generate_on_workers(
             &logits,
             sampling,
             PenaltyWindow::new(&prompt_history, &generated_history),
-        ) as u32;
+        )? as u32;
         if stops.contains(next as usize) {
             break;
         }
@@ -115,7 +116,7 @@ fn generate_on_workers(
     }
 
     let text = tokenizer.decode(&generated_ids);
-    (text, generated_ids)
+    Ok((text, generated_ids))
 }
 
 #[cfg(test)]
@@ -283,7 +284,8 @@ mod tests {
             &SamplingParams::default(),
             &StopTokens::from_special_tokens([]),
             42,
-        );
+        )
+        .unwrap();
 
         assert!(
             ids.len() <= 5,
@@ -341,7 +343,8 @@ mod tests {
                 &SamplingParams::default(),
                 &StopTokens::from_special_tokens([]),
                 42,
-            );
+            )
+            .unwrap();
         });
         let promoted = count(&|| {
             kimi_generate(
@@ -355,7 +358,8 @@ mod tests {
                 &SamplingParams::default(),
                 &StopTokens::from_special_tokens([]),
                 42,
-            );
+            )
+            .unwrap();
         });
         assert_eq!(
             promoted, 1,
@@ -483,7 +487,8 @@ mod tests {
             &SamplingParams::default(),
             &StopTokens::from_special_tokens([]).with_id(Some(WINNER_ID as usize)),
             1,
-        );
+        )
+        .unwrap();
         assert!(
             ids.is_empty(),
             "the stop {WINNER_ID} must be hit on the very first sampled token (its logit deterministically wins), got {ids:?}"

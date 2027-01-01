@@ -21,6 +21,20 @@
 //! `(0, 1)`, so a bias of a given size reorders far more experts after
 //! the gating than before it.
 
+/// The higher score first, for every ranking of scores on the host.
+///
+/// A NaN of either sign is ahead of them all. It means the model's numbers
+/// have left their range, and a generation ends by name once its logits
+/// show that (#1205), so the NaN has to reach them: refusing to compare it
+/// was a panic, which ends a whole batch, and ranking it last would leave
+/// its expert out and answer as if nothing had happened.
+pub fn descending(a: f32, b: f32) -> std::cmp::Ordering {
+    match b.partial_cmp(&a) {
+        Some(order) => order,
+        None => b.is_nan().cmp(&a.is_nan()),
+    }
+}
+
 /// Which ranking a biased router's top-k reads. An enum rather than a
 /// `bool`, so a call site names the rule it means and a new rule is a
 /// compile error at every `match`.
@@ -73,6 +87,7 @@ impl SelectionRule {
 
 #[cfg(test)]
 mod tests {
+    use super::descending;
     use super::SelectionRule::{BiasAfterGating, BiasBeforeGating};
     use crate::{route_top_k_biased, route_top_k_grouped_biased, GatingFunction};
 
@@ -86,6 +101,15 @@ mod tests {
     /// same bias leaves it at 1.5, under expert 0's 3.0.
     const LOGITS: [f32; 4] = [3.0, 0.0, -0.5, 0.5];
     const BIAS: [f32; 4] = [0.0, 0.0, 2.0, 0.25];
+
+    /// Sabotage: compare with `total_cmp`; red for the NaN with a sign.
+    #[test]
+    fn a_nan_is_ranked_first_and_all_else_by_size() {
+        let s = [0.5, -f32::NAN, f32::INFINITY, -0.0, 0.0, f32::NAN, -1.0];
+        let mut ids: Vec<usize> = (0..s.len()).collect();
+        ids.sort_unstable_by(|&a, &b| descending(s[a], s[b]).then(a.cmp(&b)));
+        assert_eq!(ids, [1, 5, 2, 0, 3, 4, 6]);
+    }
 
     #[test]
     fn the_two_rules_pick_different_experts() {

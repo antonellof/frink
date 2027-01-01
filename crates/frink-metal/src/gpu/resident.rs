@@ -75,6 +75,18 @@ impl ResidentWeightBuffer {
         }
     }
 
+    /// A computed tensor at `offset` of `buffer`, bound where a matrix is
+    /// for one submission. Never cached.
+    pub(crate) fn computed(buffer: Retained<ProtocolObject<dyn MTLBuffer>>, offset: usize) -> Self {
+        Self {
+            buffer,
+            weight_offset: offset,
+            nbytes: 0,
+            fingerprint: 0,
+            region: None,
+        }
+    }
+
     pub(super) fn is_alias(&self) -> bool {
         self.region.is_some()
     }

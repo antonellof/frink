@@ -80,6 +80,9 @@ pub(crate) struct KeptBlocks<'a> {
     pub ids: &'a ProtocolObject<dyn MTLBuffer>,
     pub kept: u32,
     pub block: u32,
+    /// Whether the block a query finishes counts as not finished: it is
+    /// read, and is none of the `kept` (`crate::block_index::Blocks`).
+    pub own_read: bool,
 }
 
 impl AttnMask<'_> {
@@ -94,10 +97,12 @@ impl AttnMask<'_> {
     ) {
         bind_sinks(encoder, self.sinks, dummy, 10, 11);
         bind_sinks(encoder, self.visible, dummy, 13, 14);
-        let mut blocks = self.blocks.map_or([0u32; 2], |b| [b.kept, b.block]);
+        // A `uint3` takes 16 bytes.
+        let mut blocks = self
+            .blocks
+            .map_or([0u32; 4], |b| [b.kept, b.block, u32::from(b.own_read), 0]);
         let picked = self.more.and_then(|m| m.kept);
         let ids = self.blocks.map(|b| b.ids).or(picked.map(|k| k.0));
-        // A `uint3` takes 16 bytes.
         let mut more = self.more.map_or([0u32; 4], |m| {
             [m.ratio, picked.map_or(0, |k| k.1), m.start, 0]
         });
@@ -118,7 +123,7 @@ impl AttnMask<'_> {
             );
             encoder.setBytes_length_atIndex(
                 NonNull::new(blocks.as_mut_ptr() as *mut _).unwrap(),
-                8,
+                16,
                 16,
             );
         }

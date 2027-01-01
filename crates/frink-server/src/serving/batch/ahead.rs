@@ -23,6 +23,7 @@
 use std::sync::Arc;
 
 use frink_core::cache::KvCache;
+use frink_models::sampling::usable_row::folded;
 use frink_models::{Decoder, StepFailed};
 
 use crate::answer_tokens::Untold;
@@ -68,7 +69,7 @@ pub(super) fn run(
     decoder: &Arc<Decoder>,
     decode: &DecodeFn,
     budget: &BlockBudget,
-    mut stepped: impl FnMut(&Rows, &mut Result<Vec<usize>, StepFailed>) -> bool,
+    mut stepped: impl FnMut(&Rows, &mut Result<Vec<Option<usize>>, StepFailed>) -> bool,
 ) -> Ran {
     let mut tokens = Vec::with_capacity(active.len());
     let mut positions = Vec::with_capacity(active.len());
@@ -120,8 +121,9 @@ pub(super) fn run(
                 continue;
             }
             // The sampler reads a lone value as the token already chosen,
-            // which is how the private loop takes the same fold.
-            let logits = vec![chosen[j] as f32];
+            // which is how the private loop takes the same fold, and ends
+            // this row alone where the device had none to choose.
+            let logits = folded(chosen[j]);
             if !more {
                 slot.logits = logits;
             } else if let Some(token) = choose(slot, &logits, decode) {

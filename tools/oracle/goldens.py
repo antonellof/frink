@@ -73,6 +73,8 @@ MACROS = {
     # For Metal goldens on which `prompt_margin.py` finds @APERIODIC a tie.
     "@APERIODIC_2": lambda: aperiodic_prompt(2),
     "@APERIODIC_9": lambda: aperiodic_prompt(9),
+    # Two ubatches, for inkling2_loop_wide.
+    "@APERIODIC3_600": lambda: aperiodic_prompt(3, 600),
     # 60 tokens, for mistral_large4_wide.
     "@APERIODIC_60_127": lambda: aperiodic_prompt(127, 60),
 }

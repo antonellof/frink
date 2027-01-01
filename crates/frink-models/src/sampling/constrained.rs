@@ -13,6 +13,7 @@
 //! random numbers advances twice: XTC's roll and the final draw here, as
 //! upstream's `xtc` and `dist`. At temperature 0 neither side draws.
 
+use super::usable_row::UnusableRow;
 use super::{Sampler, SamplingParams};
 use crate::grammar_sampler::{ConstraintError, GrammarSampler, MaskOutcome};
 use crate::penalty_window::PenaltyWindow;
@@ -55,6 +56,16 @@ pub enum Draw {
     Complete,
 }
 
+/// Why there is no token.
+#[derive(Debug, thiserror::Error)]
+pub enum DrawError {
+    /// The model's row, whatever the constraint.
+    #[error(transparent)]
+    Row(#[from] UnusableRow),
+    #[error(transparent)]
+    Constraint(#[from] ConstraintError),
+}
+
 impl Sampler {
     /// Draw one token that `constraint` admits.
     ///
@@ -68,13 +79,13 @@ impl Sampler {
         before: &mut dyn FnMut(&mut [f32]),
         constraint: &dyn Constraint,
         want_probs: bool,
-    ) -> Result<Draw, ConstraintError> {
+    ) -> Result<Draw, DrawError> {
         // A device-folded argmax holds a token id, not scores.
         if logits.len() != constraint.vocab_size() {
-            return Err(ConstraintError::VocabMismatch {
+            return Err(DrawError::Constraint(ConstraintError::VocabMismatch {
                 got: logits.len(),
                 expected: constraint.vocab_size(),
-            });
+            }));
         }
         // With every score at `-inf` the id is an artefact, not a draw:
         // the constraint's own mask then says whether the parse is
@@ -89,7 +100,7 @@ impl Sampler {
                 any = scores.iter().any(|s| *s != f32::NEG_INFINITY);
             }),
             want_probs,
-        );
+        )?;
         if any && constraint.admits(id)? {
             return Ok(Draw::Token { id, probs });
         }
@@ -106,7 +117,7 @@ impl Sampler {
                 outcome = constraint.mask(scores);
             }),
             want_probs,
-        );
+        )?;
         Ok(match outcome? {
             MaskOutcome::Allowed => Draw::Token { id, probs },
             MaskOutcome::Complete => Draw::Complete,

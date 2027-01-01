@@ -5,8 +5,9 @@
 //! only it serves is staged as `half` by the step that makes it (llama's
 //! `kernel_mul_mm_*_f16`) and converted once instead of once a matmul.
 //! A batch that can meet a few-row kernel or a matvec stays f32, which
-//! is what both read ([`crate::few_row::stages_half`] is the line), and
-//! so does one a GEMM with bfloat tiles reads.
+//! is what both read, and so does one a GEMM with bfloat tiles reads. On a
+//! GPU with tensor units every batch does: the GEMM there reads the
+//! activations in place and cuts them itself ([`crate::few_row::stages_half`]).
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -19,36 +20,64 @@ type Buf = ProtocolObject<dyn MTLBuffer>;
 type Enc = ProtocolObject<dyn MTLComputeCommandEncoder>;
 type Device = Retained<ProtocolObject<dyn MTLDevice>>;
 
+/// What a batch's activations are stored as between two products. The plane's
+/// bytes ([`Self::bytes`]), the steps that write it and the kernel that reads
+/// it ([`ActPlane::matmul`]) all come from this one value, so that they
+/// cannot disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActElem {
+    F32,
+    Half,
+}
+
+impl ActElem {
+    /// What a batch of `rows` is staged as. `twins` is whether every GEMM
+    /// that reads it has a half-activation entry
+    /// ([`crate::gpu::mul_mm_sg_f16_fn`]).
+    pub(crate) fn of_batch(rows: usize, twins: bool) -> Self {
+        Self::of_gemm(twins && crate::few_row::stages_half(rows))
+    }
+
+    /// What a product that is the GEMM at any batch reads: half where the
+    /// GEMM rounds to it anyway and has an entry for it (`twin`).
+    pub(crate) fn of_gemm(twin: bool) -> Self {
+        if twin && crate::few_row::gemm_rounds_activations() {
+            Self::Half
+        } else {
+            Self::F32
+        }
+    }
+
+    /// The bytes of `n` activations.
+    pub(crate) fn bytes(self, n: usize) -> usize {
+        n * match self {
+            Self::F32 => 4,
+            Self::Half => 2,
+        }
+    }
+}
+
 /// `rows` rows of activations in one scratch buffer.
 #[derive(Clone, Copy)]
 pub(crate) struct ActPlane<'a> {
     pub(crate) buf: &'a Buf,
     rows: usize,
-    half: bool,
+    elem: ActElem,
 }
 
 impl<'a> ActPlane<'a> {
-    /// `buf` must hold [`Self::halves`] halves for the widest step.
-    /// `twins` is whether every GEMM that reads the plane has a
-    /// half-activation entry ([`crate::gpu::mul_mm_sg_f16_fn`]).
-    pub(crate) fn new(buf: &'a Buf, rows: usize, twins: bool) -> Self {
-        let half = twins && crate::few_row::stages_half(rows);
-        Self { buf, rows, half }
-    }
-
-    /// The capacity in halves a plane of up to `rows` rows of `width`
-    /// needs: a shorter batch staged as f32 may reuse the same buffer, and
-    /// without `twins` every batch is f32.
-    pub(crate) fn halves(rows: usize, width: usize, twins: bool) -> usize {
-        if !twins {
-            return 2 * rows * width;
-        }
-        let halves = rows.max(2 * rows.min(crate::few_row::ROWS_MAX)) * width;
-        crate::gpu::f32_tiles::smem(halves)
+    pub(crate) fn new(buf: &'a Buf, rows: usize, elem: ActElem) -> Self {
+        Self { buf, rows, elem }
     }
 
     pub(crate) fn is_half(&self) -> bool {
-        self.half
+        self.elem == ActElem::Half
+    }
+
+    /// Panics where `n` activations do not fit in the buffer.
+    pub(crate) fn assert_holds(&self, n: usize) {
+        let (need, has) = (self.elem.bytes(n), self.buf.length());
+        assert!(need <= has, "{n} activations need {need} bytes of {has}");
     }
 
     /// `self = rms_norm(x)`, per row.
@@ -66,6 +95,7 @@ impl<'a> ActPlane<'a> {
         } else {
             crate::norm::encode_rms_norm_batch
         };
+        self.assert_holds(self.rows * width);
         let (n, rows) = (width as u32, self.rows as u32);
         encode(enc, device, x, weight, self.buf, n, rows, eps)
     }
@@ -87,6 +117,7 @@ impl<'a> ActPlane<'a> {
         } else {
             crate::norm::encode_add_rms_norm_batch
         };
+        self.assert_holds(self.rows * width);
         let (n, rows) = (width as u32, self.rows as u32);
         encode(enc, device, h, add, weight, self.buf, n, rows, eps)
     }
@@ -101,6 +132,7 @@ impl<'a> ActPlane<'a> {
         n: u32,
         gelu: bool,
     ) -> Result<(), MetalError> {
+        self.assert_holds(n as usize);
         if self.is_half() {
             crate::elem::encode_act_mul_f32_to_f16(enc, device, gate, up, self.buf, n, gelu)
         } else if gelu {
@@ -124,6 +156,7 @@ impl<'a> ActPlane<'a> {
             return Ok(src);
         }
         mrs.begin_op(enc, &[src], &[self.buf]);
+        self.assert_holds(self.rows * width);
         let n = (self.rows * width) as u32;
         crate::elem::encode_f32_to_f16(enc, device, src, self.buf, n)?;
         mrs.end_op(&[src], &[self.buf]);
@@ -148,3 +181,6 @@ impl<'a> ActPlane<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

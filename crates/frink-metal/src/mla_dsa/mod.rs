@@ -1,7 +1,7 @@
 //! A model that is latent attention, and on some layers delta attention,
 //! under plain pre-norm residual blocks (`glm-dsa`, `kimi-linear`), under
 //! attention over the residual (`kimi-k3`) or with several residual streams
-//! (`raon1`, `xing4_0`, `hy_v4`), whole on the device: every layer of a batch, a prompt's ubatch
+//! (`raon1`, `xing4_0`, `hy_v4`, `hy_v4_flash`), whole on the device: every layer of a batch, a prompt's ubatch
 //! or one decode token, in ONE command buffer with one wait. The host's body is `frink_models::mla_dsa::engine`.
 //!
 //! - [`MlaDsaMetal`] describes the model: `crate::latent_attn`'s layers,
@@ -22,6 +22,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::delta_attn::{KdaMetal, KdaStore};
+use crate::engram::EngramMetal;
 use crate::gdn_prefill::routed::PrefillRouted;
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
@@ -83,6 +84,8 @@ pub struct LayerMetal<'a> {
     pub mixer: MixerMetal<'a>,
     pub ffn_norm: &'a Arc<[f32]>,
     pub ffn: FfnMetal<'a>,
+    /// RMS norms of the two answers, before the residual takes them.
+    pub post: Option<[&'a Arc<[f32]>; 2]>,
 }
 
 /// The model as the run takes it.
@@ -102,6 +105,8 @@ pub struct MlaDsaMetal<'a> {
     pub residual: Option<ResidualMetal<'a>>,
     /// Where the residual is several streams.
     pub streams: Option<StreamsMetal<'a>>,
+    /// The n-gram memory that writes into the streams, where there is one.
+    pub engram: Option<EngramMetal<'a>>,
 }
 
 impl MlaDsaMetal<'_> {
@@ -130,7 +135,8 @@ impl MlaDsaMetal<'_> {
             false => Err(MetalError::Unsupported(why)),
         };
         for l in &self.layers {
-            let normed = l.attn_norm.len() == d && l.ffn_norm.len() == d;
+            let post = l.post.iter().flatten().all(|w| w.len() == d);
+            let normed = l.attn_norm.len() == d && l.ffn_norm.len() == d && post;
             ok(normed, "a layer's norms")?;
             ok(l.ffn.fits(d), "the feed-forward's shape")?;
         }
@@ -148,6 +154,11 @@ impl MlaDsaMetal<'_> {
             let alone = self.looped.is_none() && self.residual.is_none();
             let fits = alone && s.fits(d, self.layers.len());
             ok(fits, "the residual streams")?;
+        }
+        if let Some(e) = &self.engram {
+            let count = self.streams.as_ref().map(StreamsMetal::count);
+            let fits = count.is_some_and(|count| e.fits(self.layers.len(), count, d));
+            ok(fits, "the n-gram memory")?;
         }
         ok(
             self.output_norm.len() == d && cols_of(&self.output) == d,

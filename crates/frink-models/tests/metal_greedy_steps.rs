@@ -91,9 +91,10 @@ struct Beside<'a> {
 }
 
 impl Beside<'_> {
-    fn hold(&mut self, what: &str, chosen: &[usize]) {
+    fn hold(&mut self, what: &str, chosen: &[Option<usize>]) {
+        let chosen: Vec<usize> = chosen.iter().map(|id| id.expect("finite scores")).collect();
         let rows = self.d.forward_multi_seq(&self.fed, &self.at, &mut self.kv);
-        for (i, (row, &id)) in rows.iter().zip(chosen).enumerate() {
+        for (i, (row, &id)) in rows.iter().zip(&chosen).enumerate() {
             let want = argmax(row);
             let gap = row[want] - row[id];
             assert!(
@@ -101,7 +102,7 @@ impl Beside<'_> {
                 "{what}, sequence {i}: chose {id}, not {want}, {gap} below it"
             );
         }
-        self.fed = chosen.to_vec();
+        self.fed = chosen;
         self.at.iter_mut().for_each(|p| *p += 1);
     }
 }

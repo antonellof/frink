@@ -9,6 +9,7 @@ models mtmd pairs them with, and the test images.
     ... OUT.gguf --bf16                            # the same tower as --outtype bf16 writes it
     ... OUT.gguf --bf16 --head64                   # one head of 64, for libmtmd on Metal
     ... OUT.gguf --qwen25vl                        # the Qwen2.5-VL mmproj
+    ... OUT.gguf --qwen25vl --head64               # one head of 64, for libmtmd on Metal
     ... OUT.gguf --qwen3vl                         # the Qwen3-VL mmproj
     ... OUT.gguf --qwen3vl --plain                 # the same without deepstack, 32 wide:
                                                    # what the converter writes for Qwen4
@@ -268,7 +269,8 @@ N_LAYER_25 = 3
 N_WA_PATTERN = 2
 
 
-def write_qwen25vl(out_path):
+def write_qwen25vl(out_path, n_embd=N_EMBD, n_head=N_HEAD):
+    """`--head64` as in [`write_mmproj`]: one head of 64."""
     rnd = rng_for(0x525C)
     w = gguf.GGUFWriter(out_path, "clip")
     w.add_type(gguf.GGUFType.MMPROJ)
@@ -279,10 +281,10 @@ def write_qwen25vl(out_path):
     w.add_vision_projection_dim(N_EMBD_TEXT)
     w.add_vision_image_size(PATCH_25 * 8)
     w.add_vision_patch_size(PATCH_25)
-    w.add_vision_embedding_length(N_EMBD)
+    w.add_vision_embedding_length(n_embd)
     w.add_vision_feed_forward_length(N_FF)
     w.add_vision_block_count(N_LAYER_25)
-    w.add_vision_head_count(N_HEAD)
+    w.add_vision_head_count(n_head)
     w.add_vision_attention_layernorm_eps(EPS)
     w.add_vision_image_mean(IMAGE_MEAN)
     w.add_vision_image_std(IMAGE_STD)
@@ -290,34 +292,39 @@ def write_qwen25vl(out_path):
     w.add_vision_use_silu(True)
     w.add_vision_n_wa_pattern(N_WA_PATTERN)
 
+    fan_in = (N_EMBD / n_embd) ** 0.5
+
+    def mat(name, data):
+        w.add_tensor(name, data if fan_in == 1 else (data * fan_in).astype(np.float32))
+
     def norm_w(n):
         return (1.0 + rnd(n, scale=0.4)).astype(np.float32)
 
-    w.add_tensor("v.patch_embd.weight", rnd(N_EMBD, 3, PATCH_25, PATCH_25, scale=0.2))
-    w.add_tensor("v.patch_embd.weight.1", rnd(N_EMBD, 3, PATCH_25, PATCH_25, scale=0.2))
+    w.add_tensor("v.patch_embd.weight", rnd(n_embd, 3, PATCH_25, PATCH_25, scale=0.2))
+    w.add_tensor("v.patch_embd.weight.1", rnd(n_embd, 3, PATCH_25, PATCH_25, scale=0.2))
     for il in range(N_LAYER_25):
         p = f"v.blk.{il}."
-        w.add_tensor(p + "ln1.weight", norm_w(N_EMBD))
-        w.add_tensor(p + "attn_q.weight", rnd(N_EMBD, N_EMBD, scale=0.8))
-        w.add_tensor(p + "attn_q.bias", rnd(N_EMBD))
-        w.add_tensor(p + "attn_k.weight", rnd(N_EMBD, N_EMBD, scale=0.8))
-        w.add_tensor(p + "attn_k.bias", rnd(N_EMBD))
-        w.add_tensor(p + "attn_v.weight", rnd(N_EMBD, N_EMBD))
-        w.add_tensor(p + "attn_v.bias", rnd(N_EMBD))
-        w.add_tensor(p + "attn_out.weight", rnd(N_EMBD, N_EMBD))
-        w.add_tensor(p + "attn_out.bias", rnd(N_EMBD))
-        w.add_tensor(p + "ln2.weight", norm_w(N_EMBD))
-        w.add_tensor(p + "ffn_gate.weight", rnd(N_FF, N_EMBD, scale=0.5))
+        w.add_tensor(p + "ln1.weight", norm_w(n_embd))
+        mat(p + "attn_q.weight", rnd(n_embd, n_embd, scale=0.8))
+        w.add_tensor(p + "attn_q.bias", rnd(n_embd))
+        mat(p + "attn_k.weight", rnd(n_embd, n_embd, scale=0.8))
+        w.add_tensor(p + "attn_k.bias", rnd(n_embd))
+        mat(p + "attn_v.weight", rnd(n_embd, n_embd))
+        w.add_tensor(p + "attn_v.bias", rnd(n_embd))
+        mat(p + "attn_out.weight", rnd(n_embd, n_embd))
+        w.add_tensor(p + "attn_out.bias", rnd(n_embd))
+        w.add_tensor(p + "ln2.weight", norm_w(n_embd))
+        mat(p + "ffn_gate.weight", rnd(N_FF, n_embd, scale=0.5))
         w.add_tensor(p + "ffn_gate.bias", rnd(N_FF))
-        w.add_tensor(p + "ffn_up.weight", rnd(N_FF, N_EMBD))
+        mat(p + "ffn_up.weight", rnd(N_FF, n_embd))
         w.add_tensor(p + "ffn_up.bias", rnd(N_FF))
-        w.add_tensor(p + "ffn_down.weight", rnd(N_EMBD, N_FF))
-        w.add_tensor(p + "ffn_down.bias", rnd(N_EMBD))
-    w.add_tensor("v.post_ln.weight", norm_w(N_EMBD))
-    hidden = N_EMBD * MERGE * MERGE
-    w.add_tensor("mm.0.weight", rnd(hidden, hidden))
+        mat(p + "ffn_down.weight", rnd(n_embd, N_FF))
+        w.add_tensor(p + "ffn_down.bias", rnd(n_embd))
+    w.add_tensor("v.post_ln.weight", norm_w(n_embd))
+    hidden = n_embd * MERGE * MERGE
+    mat("mm.0.weight", rnd(hidden, hidden))
     w.add_tensor("mm.0.bias", rnd(hidden))
-    w.add_tensor("mm.2.weight", rnd(N_EMBD_TEXT, hidden))
+    mat("mm.2.weight", rnd(N_EMBD_TEXT, hidden))
     w.add_tensor("mm.2.bias", rnd(N_EMBD_TEXT))
     finish(w, out_path)
 
@@ -649,8 +656,9 @@ def main(argv):
     if "--text-qwen3vl" in argv:
         write_qwen3vl_text(out, **rope)
         return
+    wide = {"n_embd": 64, "n_head": 1} if "--head64" in argv else {}
     if "--qwen25vl" in argv:
-        write_qwen25vl(out)
+        write_qwen25vl(out, **wide)
         return
     if "--qwen3vl" in argv:
         plain = {"deepstack": [], "n_text": N_EMBD_QWEN4} if "--plain" in argv else {}
@@ -660,7 +668,6 @@ def main(argv):
     if "--projector" in argv:
         projector = argv[argv.index("--projector") + 1]
     ftype = next((t for t in ("f16", "q8_0", "bf16") if f"--{t}" in argv), "f32")
-    wide = {"n_embd": 64, "n_head": 1} if "--head64" in argv else {}
     write_mmproj(out, projector, ftype, **wide)
 
 

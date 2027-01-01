@@ -3,30 +3,34 @@
 //! layer there.
 //!
 //! A request whose state is on the device ([`new_device`]) runs every
-//! token as one command buffer with one wait: its K/V and conv state
-//! stay resident, nothing is uploaded per token but the token id and a
-//! few constants. The walk is `super::walk`'s, the same as the host's.
+//! batch, a decode token or up to `graph::N_UBATCH` of a prompt, as one
+//! command buffer with one wait: its K/V and conv state stay resident,
+//! nothing is uploaded but the token ids and a few constants. The walk is
+//! `super::walk`'s, the same as the host's.
 //!
 //! When the device run cannot take the file (a head width the FA-vec
 //! bias kernel does not cover, an f32 `--ctk`, experts not in one
 //! contiguous mapped plane), the request runs on the host body and the
-//! registry names why (`attend::probe_kernels`). When a token cannot be
+//! registry names why (`attend::probe_kernels`). When a batch cannot be
 //! ENCODED (a pipeline that fails to build, an allocation), nothing was
 //! committed, so the request's state is copied back to the host slots
-//! and that token and the rest run there ([`forward`]).
+//! and that batch and the rest run there ([`forward`]). A batch the device
+//! did not finish leaves a state nobody can read: the request ends with
+//! `Engine::failure`.
 
 use frink_core::kernel_registry as reg;
 use frink_core::kv_store::KvDtype;
 use frink_core::weight_matrix::WeightMatrix;
 use frink_metal::embd::EmbdKind;
-use frink_metal::gpu::MatvecLaunch;
+use frink_metal::gpu::MulMmSgLaunch;
 use frink_metal::inkling::{
-    InklingDevice, InklingExperts, InklingHeadMetal, InklingInputs, InklingLayerMetal,
-    InklingLoopMetal, InklingRun, InklingSpec, Row, SlotShape,
+    InklingDevice, InklingExperts, InklingFailed, InklingHeadMetal, InklingInputs,
+    InklingLayerMetal, InklingLoopMetal, InklingRun, InklingSpec, Row, RowPool, SlotShape,
 };
 use frink_metal::routed_log::RoutedLog;
 
-use super::walk::{run_token, TokenExec};
+use super::graph::log_scale;
+use super::walk::{run_batch, BatchExec};
 use super::{AttnInputs, Inkling2Engine, Inkling2State, KvRowsVec};
 use crate::loader::{contiguous_plane, ExpertPlane};
 
@@ -39,8 +43,8 @@ pub(crate) struct DevicePlan {
 /// The eps of the weightless norms (`graph::MIX_EPS`).
 const MIX_EPS: f32 = 1e-6;
 
-fn launch<'a>(m: &'a WeightMatrix, what: &'static str) -> Result<MatvecLaunch<'a>, &'static str> {
-    crate::metal_launch::matvec(m).ok_or(what)
+fn launch<'a>(m: &'a WeightMatrix, what: &'static str) -> Result<MulMmSgLaunch<'a>, &'static str> {
+    crate::metal_launch::gemm(m).ok_or(what)
 }
 
 fn plane_kind(p: &ExpertPlane, what: &'static str) -> Result<&'static str, &'static str> {
@@ -69,6 +73,43 @@ impl Inkling2Engine {
             .map_err(|e| *e)
     }
 
+    /// The activations the walk keeps at once: the walk itself, over places
+    /// of a pool and nothing else.
+    fn activations(&self) -> usize {
+        struct Places<'a>(&'a Inkling2Engine, RowPool);
+        impl BatchExec for Places<'_> {
+            type Act = Row;
+            type Out = usize;
+            fn embed(&mut self, _: &[usize]) -> Row {
+                self.1.take()
+            }
+            fn layer(
+                &mut self,
+                _: usize,
+                ip: usize,
+                cur: Row,
+                blocks: &mut Vec<Row>,
+                _: Option<usize>,
+            ) -> Row {
+                if self.0.block_start(ip) {
+                    blocks.push(cur.clone());
+                }
+                let [_ffn_inp, out] = self.1.take_layer();
+                out
+            }
+            fn messages(&mut self, _: &[Row], _: &Row, _: usize) {}
+            fn output(self, _: Row, _: &[Row]) -> usize {
+                self.1.peak()
+            }
+        }
+        run_batch(self, Places(self, RowPool::default()), &[0])
+    }
+
+    /// Whether physical layer `ip` starts a residual block.
+    fn block_start(&self, ip: usize) -> bool {
+        ip.is_multiple_of(self.hp.attn_res_block)
+    }
+
     fn device_spec(&self) -> InklingSpec {
         let hp = &self.hp;
         let slots = (0..self.n_slots())
@@ -79,6 +120,7 @@ impl Inkling2Engine {
                     n_head_kv: hp.n_head_kv[p],
                     head_dim: hp.head_dim(p),
                     extent: hp.extent(p),
+                    window: hp.is_swa[p].then_some(hp.n_swa),
                 }
             })
             .collect();
@@ -97,6 +139,7 @@ impl Inkling2Engine {
             n_conv: hp.n_conv,
             n_rel: hp.n_rel,
             slots,
+            activations: self.activations(),
             n_expert: hp.n_expert,
             max_top_k: hp.n_expert_used.iter().copied().max().unwrap_or(0),
             max_ff: hp.n_ff_exp.iter().copied().max().unwrap_or(0),
@@ -145,8 +188,7 @@ impl Inkling2Engine {
         };
         Ok(InklingLayerMetal {
             is_swa: hp.is_swa[ip],
-            window: hp.is_swa[ip].then_some(hp.n_swa),
-            block_start: ip.is_multiple_of(hp.attn_res_block),
+            block_start: self.block_start(ip),
             inputs,
             wq: launch(&l.wq, "attn_q storage")?,
             wk: launch(&l.wk, "attn_k storage")?,
@@ -190,7 +232,7 @@ impl Inkling2Engine {
         core.layers
             .iter()
             .map(|lp| {
-                fn ctrl(ms: &[WeightMatrix; 4]) -> Result<[MatvecLaunch<'_>; 4], &'static str> {
+                fn ctrl(ms: &[WeightMatrix; 4]) -> Result<[MulMmSgLaunch<'_>; 4], &'static str> {
                     let v = ms
                         .iter()
                         .map(|m| launch(m, "loop controller storage"))
@@ -233,7 +275,7 @@ impl Inkling2Engine {
 
     /// Why the device run cannot serve this engine, or `None` when it
     /// serves every slot, controller and the head.
-    pub(crate) fn device_refusal(&self) -> Option<&'static str> {
+    pub fn device_refusal(&self) -> Option<&'static str> {
         let check = || -> Result<(), &'static str> {
             if self.kv_dtype != KvDtype::F16 {
                 return Err("the K/V store is not f16 (the device mirror is f16)");
@@ -285,12 +327,12 @@ struct DeviceExec<'a, 'd> {
     head: InklingHeadMetal<'a>,
 }
 
-impl TokenExec for DeviceExec<'_, '_> {
+impl BatchExec for DeviceExec<'_, '_> {
     type Act = Row;
-    type Out = Result<Vec<f32>, frink_metal::gpu::MetalError>;
+    type Out = Result<Vec<f32>, InklingFailed>;
 
-    fn embed(&mut self, token: usize) -> Row {
-        self.run.embed(&self.head, token)
+    fn embed(&mut self, tokens: &[usize]) -> Row {
+        self.run.embed(&self.head, tokens)
     }
 
     fn layer(
@@ -306,7 +348,7 @@ impl TokenExec for DeviceExec<'_, '_> {
     }
 
     fn messages(&mut self, bank: &[Row], bank_out: &Row, core_layer: usize) {
-        self.run.messages(bank, *bank_out, &self.loops[core_layer]);
+        self.run.messages(bank, bank_out, &self.loops[core_layer]);
     }
 
     fn output(self, cur: Row, blocks: &[Row]) -> Self::Out {
@@ -314,55 +356,68 @@ impl TokenExec for DeviceExec<'_, '_> {
     }
 }
 
-/// The registry op a token that falls back to the host is recorded on.
+/// The registry op a batch that falls back to the host is recorded on.
 const OP_DEVICE_RUN: &str = "inkling2.device_run";
 
-/// One token on the device, when `state` is there. `None` when it is
-/// not, or when the token could not be encoded: then nothing was
-/// committed, the state has been handed back to the host slots, and the
-/// caller runs the token on the host.
+/// The next `tokens` of the request as one batch on the device, when
+/// `state` is there: the last one's logits. `None` when it is not, or when
+/// the batch could not be encoded: then nothing was committed, the state
+/// has been handed back to the host slots, and the caller runs the whole
+/// batch on the host.
+///
+/// `Err` when the device did not finish what was committed.
 pub(crate) fn forward(
     engine: &Inkling2Engine,
     state: &mut Inkling2State,
-    token: usize,
-    tau: f32,
-) -> Option<Vec<f32>> {
-    let dev = state.device.as_mut()?;
-    let result = (|| -> Result<Vec<f32>, String> {
+    tokens: &[usize],
+) -> Result<Option<Vec<f32>>, String> {
+    let hp = &engine.hp;
+    let taus = (state.n_past..state.n_past + tokens.len())
+        .map(|pos| log_scale(pos, hp.log_scale_floor, hp.log_scale_alpha))
+        .collect();
+    let Some(dev) = state.device.as_mut() else {
+        return Ok(None);
+    };
+    let chosen = RoutedLog::new();
+    let counts = |ip: usize| &engine.weights.layers[ip].routed;
+    let encode = || -> Result<DeviceExec<'_, '_>, String> {
         let plan = engine.plan()?;
-        let chosen = RoutedLog::new();
-        let counts = |ip: usize| &engine.weights.layers[ip].routed;
-        let layers = (0..engine.hp.n_layer)
+        let layers = (0..hp.n_layer)
             .map(|ip| {
                 let mut layer = engine.layer_metal(ip, plan)?;
                 layer.report = counts(ip).is_watched().then(|| chosen.slot(ip));
                 Ok(layer)
             })
             .collect::<Result<Vec<_>, &'static str>>()?;
-        let exec = DeviceExec {
-            run: InklingRun::begin(dev, tau).map_err(|e| e.to_string())?,
+        Ok(DeviceExec {
+            run: InklingRun::begin(dev, taus).map_err(|e| e.to_string())?,
             layers,
             loops: engine.loops_metal()?,
             head: engine.head_metal()?,
-        };
-        let logits = run_token(engine, exec, token).map_err(|e| e.to_string())?;
-        for (ip, experts) in chosen.read() {
-            counts(ip).observe(experts);
+        })
+    };
+    let why = match encode().map(|exec| run_batch(engine, exec, tokens)) {
+        Ok(Ok(logits)) => {
+            for (ip, experts) in chosen.read() {
+                counts(ip).observe(experts);
+            }
+            return Ok(Some(logits));
         }
-        Ok(logits)
-    })();
-    match result {
-        Ok(logits) => Some(logits),
-        Err(why) => {
-            reg::miss(
-                reg::Lookup::new(reg::Backend::Metal, OP_DEVICE_RUN, None).with_role("inkling2"),
-                "host body (a token could not be encoded on the device)",
-            );
-            eprintln!("frink: Inkling 2 token not encoded on Metal, the request continues on the host: {why}");
-            to_host(state);
-            None
-        }
-    }
+        Ok(Err(e @ InklingFailed::Device)) => return Err(e.to_string()),
+        Ok(Err(InklingFailed::NotEncoded(e))) => e.to_string(),
+        Err(why) => why,
+    };
+    reg::miss(
+        reg::Lookup::new(reg::Backend::Metal, OP_DEVICE_RUN, None).with_role("inkling2"),
+        "host body (a batch could not be encoded on the device)",
+    );
+    eprintln!(
+        "frink: Inkling 2: a batch of {} not encoded on Metal, the request continues on the \
+         host: {why}",
+        tokens.len()
+    );
+    to_host(state);
+    Ok(None)
 }
 
 /// The device's slots copied into the host's and the device state

@@ -20,11 +20,12 @@ use super::{
 };
 use crate::act_layers::{clamp_form, read_f32_per_layer, SwigluClamps};
 use crate::decoder::{ExpertBacking, MoeWeights};
+use crate::engram::load::{engram_header, load_engram, EngramHeader};
 use crate::loader::required::{check_shape, refuse, req_f32, req_u64};
 use crate::loader::rope_scaling::{declared_factor, scaling_type, yarn_scaling_from_gguf};
 use crate::loader::routed_experts::{GateAhead, RoutedExperts};
 use crate::loader::{load_f32_vec, load_weight_matrix, slice_quantized_rows, LoadError};
-use crate::models::deepseek41::{self, EngramHeader};
+use crate::models::deepseek41;
 use crate::mtp_blocks::{note_mtp_blocks_skipped, trunk_layers, TrunkLayers};
 use crate::norm::NormOp;
 use crate::rope_overrides::RopeOverrides;
@@ -197,7 +198,7 @@ pub(in crate::models) fn read_hparams(
     let (history, candidates, engram) = if v41 {
         let history = deepseek41::histories(file, &ratios)?;
         let candidates = deepseek41::candidates(file, &history, index_top_k)?;
-        let engram = deepseek41::engram_header(file, trunk.n_layers)?;
+        let engram = engram_header(file, deepseek41::ENGRAM, trunk.n_layers)?;
         (history, candidates, engram)
     } else {
         (own_histories(&ratios)?, None, None)
@@ -747,7 +748,7 @@ pub fn load_deepseek4_engine(
             })
         },
         engram: engram
-            .map(|e| deepseek41::load_engram(file, e, d))
+            .map(|e| load_engram(file, e, (HC_MULT, d), hp.rms_eps))
             .transpose()?,
         output_norm: top.vec("output_norm", &[d])?.into(),
         output: top.mat("output", &[d, hp.n_vocab])?,

@@ -4,6 +4,7 @@
 //! biases each position's logits by the token drafted before it, and an
 //! optional confidence head that ends a draft early.
 
+use crate::sampling::usable_row::UnusableRow;
 use frink_core::weight_matrix::WeightMatrix;
 
 use super::forward::BlockOutput;
@@ -45,10 +46,10 @@ impl MarkovHead {
         &self,
         out: &BlockOutput,
         first: usize,
-        anchor: usize,
+        (anchor, anchor_pos): (usize, usize),
         d2t: Option<&TokenMap>,
         p_min: f32,
-    ) -> Vec<(usize, f32)> {
+    ) -> Result<Vec<(usize, f32)>, UnusableRow> {
         let mut drafted = Vec::with_capacity(out.logits.len());
         let mut token = anchor;
         for (logits, hidden) in out.logits.iter().zip(&out.hidden).skip(first) {
@@ -66,9 +67,10 @@ impl MarkovHead {
                 bias = d2t.scatter(&bias, logits.len(), 0.0);
             }
             let scores: Vec<f32> = logits.iter().zip(&bias).map(|(l, b)| l + b).collect();
+            UnusableRow::check(&scores, anchor_pos + drafted.len(), true)?;
             token = argmax(&scores);
             drafted.push((token, scores[token]));
         }
-        drafted
+        Ok(drafted)
     }
 }

@@ -60,7 +60,8 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     // twenty new names are in the NORM or NEOX group; `inkling2`,
     // `inkling2_loop`, `kimi-k31`, `kokoro`, `metis16` and `raon1`
     // answer NONE, `clef-omni` IMROPE, and `hy_v4_flash` is a
-    // per-checkpoint arm (IMROPE with sections, else NORM) and `dedicated`.
+    // per-checkpoint arm (IMROPE with sections, which turns a text as NORM
+    // does, else NORM).
     // Added 2026-12-18 with the pin move to `752103e9`: `aion`,
     // `bienenelfe1` (with `kolibri1` kept beside it) and `cohere_asr_v2`
     // are in the NEOX group; `clef2` answers IMROPE and `nemochonk`
@@ -130,6 +131,7 @@ const LLAMA_ROPE_TYPES: &[(&str, RopeLayout)] = &[
     ("hunyuan-moe", RopeLayout::Neox),
     ("hy_v3", RopeLayout::Neox),
     ("hy_v4", RopeLayout::Norm),
+    ("hy_v4_flash", RopeLayout::Norm),
     ("internlm2", RopeLayout::Norm),
     ("jais2", RopeLayout::Neox),
     ("jina-bert-v3", RopeLayout::Neox),

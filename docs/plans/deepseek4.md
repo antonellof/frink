@@ -88,7 +88,10 @@ steps. The tokens are the same and no logit is further than 8.0e-3. Against the
 CPU's f32-cache golden the F32 file is within 1.7e-2 from 6 tokens; the f16
 cache alone costs libllama's CPU up to 2.0e-2. The long prompt is held to Metal
 only: there libllama's CPU and its Metal, whose flash attention rounds the
-query to half ([ADR 0009](../adr/0009-numerics-follow-ggml.md)), are 1.6 apart.
+query to half ([ADR 0009](../adr/0009-numerics-follow-ggml.md)), are 1.6 apart. In the F32 and Q8_0
+files that Metal build scores the blocks on its CPU, by default as well: ggml-metal's
+`kernel_lightning_indexer` takes keys 128 wide and no others, and theirs are 64. The
+MXFP4 file's are 128. Frink scores all three on the GPU.
 
 **Near ties.** The indexer keeps 3 blocks, and rounding alone can move one past
 another. Of 72 prompts of 230 tokens on the three files, libllama's Metal in
@@ -305,9 +308,10 @@ the last 4 tokens of a prompt as a batch of their own when it keeps context
 checkpoints (its default), so its logits after a prompt can differ from
 those of `llama-completion` and of frink.
 
-**The Engram table is never loaded.** The converter writes it in BF16: two
+**The Engram table is never loaded**, and neither is
+[Hy4 Flash's](mla-dsa.md#hy4-flash). The converter writes it in BF16: two
 Engram layers of about 384 million rows of 256 values, about 393 GB for both.
-`engram::Table` opens the file and reads each row a batch's hashes name with
+`row_table::RowTable` opens the file and reads each row a batch's hashes name with
 one positional read through `frink_core::expert_store::RangeFile`, the
 expert store's reader. The loader notes the tensor as streamed, so neither
 the mapping nor Metal's resident buffers touch it, and `expert_fit::Weights`
@@ -350,6 +354,15 @@ What `deepseek4` refuses, except equal head widths (libllama's loop is
 - a hash with fewer than 2 buckets, rows past `i32::MAX` or past the table,
   a pad token outside the map, arrays of the wrong length;
 - images: text only.
+
+### What a device run lacks
+
+`deepseek41` runs on the CPU only; `Deepseek4Engine::plan` refuses its graph. Missing on
+Metal, against `deepseek4`'s run: the compressors without overlap and those of ratio 1, rows
+shared between layers, the candidate runs, gates taken from the sublayer before, the experts'
+weights over `sum + 1e-20`, and the cut at the last layers. Engram's step is there for
+[Hy4 Flash](mla-dsa.md#hy4-flash) (`frink_metal::engram`) and needs V4.1's form: no bias, no
+norm of the rows or of the value, and one gate a stream.
 
 ### A real file
 

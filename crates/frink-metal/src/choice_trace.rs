@@ -12,7 +12,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLBuffer;
 
 use crate::bind::{At, Dev, Enc};
-use crate::block_index::encode_take;
+use crate::block_index::{encode_take, Blocks};
 use crate::gpu::MetalError;
 use crate::host_copy::{read, upload};
 
@@ -31,9 +31,7 @@ pub(crate) struct Shape {
     pub stride: usize,
     pub n: usize,
     pub start: usize,
-    /// Positions a block holds.
-    pub block: usize,
-    pub kept: usize,
+    pub blocks: Blocks,
 }
 
 // SAFETY: shared-storage buffers, which any thread may use, only ever inside
@@ -53,7 +51,7 @@ fn held() -> MutexGuard<'static, Option<Vec<Held>>> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choice {
     pub position: usize,
-    /// Of every block finished at the token.
+    /// Of every block the token scores.
     pub scores: Vec<f32>,
     /// Ascending. Empty where the token keeps every block.
     pub kept: Vec<u32>,
@@ -74,14 +72,15 @@ impl Held {
     fn choices(&self) -> Vec<Choice> {
         let s = self.shape;
         let scores: Vec<f32> = read(&self.scores, s.n * s.stride);
-        let ids: Vec<u32> = read(&self.ids, s.n * s.kept);
+        let most = s.blocks.kept;
+        let ids: Vec<u32> = read(&self.ids, s.n * most);
         let of = |t: usize| {
-            let finished = (s.start + t + 1) / s.block;
-            let kept = if finished > s.kept { s.kept } else { 0 };
+            let scored = s.blocks.scored(s.start + t + 1);
+            let kept = if scored > most { most } else { 0 };
             Choice {
                 position: s.start + t,
-                scores: scores[t * s.stride..][..finished].to_vec(),
-                kept: ids[t * s.kept..][..kept].to_vec(),
+                scores: scores[t * s.stride..][..scored].to_vec(),
+                kept: ids[t * most..][..kept].to_vec(),
             }
         };
         (0..s.n).map(of).collect()
@@ -106,7 +105,7 @@ pub(crate) fn note(
     };
     held.push(Held {
         scores: copy(scores, shape.n * shape.stride)?,
-        ids: copy(ids, shape.n * shape.kept)?,
+        ids: copy(ids, shape.n * shape.blocks.kept)?,
         shape,
     });
     Ok(())

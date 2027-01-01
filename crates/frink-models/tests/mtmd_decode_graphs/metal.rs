@@ -27,6 +27,12 @@ const METAL_TOL: f32 = 2.0 * TOL;
 /// below miss by 4.1e-2 and more. Over every golden on 2026-12-31:
 /// worst 2.8e-2 with tensor units (`qwen3vl_small`), 2.3e-2 without
 /// (`qwen2vl_two`).
+///
+/// That judges without tensor units. With them every tower of these goldens
+/// has heads ggml-metal has no flash kernel for, and with one added libmtmd's
+/// own Metal is up to 0.0414 from them, past GELU without its cubic term
+/// (0.0373): the distances are printed, the rest stays exact, and
+/// [`towers_with_a_flash_kernel_decode_as_libmtmds_own_metal`] judges.
 const METAL_ENCODER_TOL: f32 = 0.03;
 
 /// The two ways a Metal build serves an image, each with its bound:
@@ -64,7 +70,7 @@ fn metal_pinned() -> bool {
 /// Every golden on Metal, with the encoder on the host and on the
 /// device ([`SERVES`]): the chunks, the position and the 32 tokens
 /// exactly, the logits within [`METAL_TOL`] and
-/// [`METAL_ENCODER_TOL`].
+/// [`METAL_ENCODER_TOL`], which judges only without tensor units.
 ///
 /// And that the device served the image: a Metal prefill leaves the
 /// rows it wrote as placeholders in the host cache
@@ -91,6 +97,8 @@ fn metal_decodes_through_an_image_as_libmtmd_does() {
     }
     frink_models::set_metal_greedy_argmax(false);
     for (how, serve, tol) in SERVES {
+        let printed = serve.encoder == EncoderDevice::Metal && frink_metal::gemm_on_tensor_units();
+        let tol = if printed { f32::INFINITY } else { tol };
         let mut spread = Vec::new();
         for (name, mmproj, text, images) in GOLDENS {
             let ((worst, _), got) = check_run(name, mmproj, text, images, tol, serve);
@@ -143,6 +151,58 @@ fn metal_decodes_through_an_image_as_libmtmd_does() {
             spread.len()
         );
     }
+}
+
+/// Two towers whose heads ggml-metal has a flash kernel for, decoded through
+/// libmtmd's own rows: its encoder on Metal, a golden for each kind of GPU. The
+/// text model is the host's there, as in every golden here.
+///
+/// Each limit is twice what the last bit of the tower's weights moves
+/// libmtmd's answer by, over 64 seeds (`a_minicpmv_tower_on_metal_is_libmtmds_own_metal`
+/// says how for the F16 one), measured before Frink ran.
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn towers_with_a_flash_kernel_decode_as_libmtmds_own_metal() {
+    if !metal_pinned() {
+        return;
+    }
+    frink_models::set_metal_greedy_argmax(false);
+    let units = frink_metal::gemm_on_tensor_units();
+    let (qwen, minicpm) = (
+        ("qwen25vl_mmproj_head64", "qwen2vl_text"),
+        ("minicpmv40_mmproj_head72", "minicpmv_text"),
+    );
+    type Row = (
+        &'static str,
+        (&'static str, &'static str),
+        &'static [&'static str],
+        [f32; 2],
+    );
+    // The spreads with tensor units and without.
+    let rows: [Row; 3] = [
+        ("qwen25vl_wide", qwen, &["wide"], [2.00e-2, 2.39e-2]),
+        (
+            "qwen25vl_adjacent",
+            qwen,
+            &["wide", "grid"],
+            [1.18e-2, 2.40e-2],
+        ),
+        (
+            "minicpmv40_two",
+            minicpm,
+            &["tall", "small"],
+            [2.89e-3, 4.71e-4],
+        ),
+    ];
+    // All are measured before any is judged.
+    let far = rows.map(|(name, (mmproj, text), images, spread)| {
+        let simd = if units { "" } else { "_simd" };
+        let g = golden_in("mtmd_metal", &format!("decode_{name}{simd}"));
+        let got = run(mmproj, text, images, &g, Edit::None, SERVES[1].1);
+        let (worst, _) = judge(name, &g, &got, f32::INFINITY);
+        (name, worst, 2.0 * spread[usize::from(!units)])
+    });
+    assert!(far.iter().all(|(_, d, tol)| d <= tol), "{far:?}");
 }
 
 /// Gemma 3's image batches are non-causal on the device too: decoded

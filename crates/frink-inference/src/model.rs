@@ -335,7 +335,7 @@ impl Model {
         }
         .run(
             logits,
-            |row, window| anyhow::Ok(Some(sampler.sample(row, &sampling, window))),
+            |row, window| anyhow::Ok(Some(sampler.sample(row, &sampling, window)?)),
             |token, n| {
                 let pos = tokens.len() + n;
                 Ok(self.decoder.forward_token(token, pos, &mut kv))

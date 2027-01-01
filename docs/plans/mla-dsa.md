@@ -6,8 +6,8 @@ against `src/models/glm-dsa.cpp` (GLM-5.4 too), `src/models/deepseek32.cpp`,
 `src/models/dots3note.cpp`, `src/models/mistral-large4.cpp`,
 `src/models/glm5-next.cpp`, `src/models/kimi-linear.cpp`, `src/models/kimi-k3.cpp`,
 `src/models/kimi-k31.cpp`, `src/models/bailingmoe3.cpp`,
-`src/models/raon1-mini.cpp`, `src/models/xing4-0.cpp`, `src/models/hy-v4.cpp` and
-`llama-graph.cpp` at the pin (`447c7e64`).
+`src/models/raon1-mini.cpp`, `src/models/xing4-0.cpp`, `src/models/hy-v4.cpp`,
+`src/models/hy-v4-flash.cpp` and `llama-graph.cpp` at the pin (`447c7e64`).
 
 DeepSeek's sparse attention is multi-head latent attention whose tokens read
 only the positions a small second attention, the lightning indexer, ranks
@@ -28,6 +28,7 @@ highest. `frink_models::mla_dsa` has it once. These models use it:
 | Raon-1 mini (`raon1`) | Kimi K3 without attention over the residual, on several residual streams; a write gate of its own in the delta attention; an epsilon of its own in the latents' norms ([below](#raon-1-mini); `streams.rs`, `models/raon1.rs`) | CPU and Metal |
 | Xing 4.0 (`xing4_0`) | no indexer; a layout like DeepSeek-V3's, YaRN included, on DeepSeek-V4's four residual streams with the mix read the other way round; a softmax router when the file names none ([below](#xing-40); `streams.rs`, `models/xing4_0.rs`) | CPU and Metal |
 | Hy4 (`hy_v4`) | an indexer whose keys and queries rotate their last channels, by an epsilon of the model's; attention sinks; a sigmoid a channel on the answer; streams that never mix, summed at the end by learned weights; a limit on the routed experts' activation, layer by layer ([below](#hy4); `streams.rs`, `models/hy_v4.rs`) | CPU and Metal |
+| Hy4 Flash (`hy_v4_flash`) | Hy4 with layers that read a window, with heads and a rotation base of their own, beside layers whose indexer chooses blocks of positions; a norm after each attention and feed-forward; experts at a width of their own ([below](#hy4-flash); `index.rs`, `models/hy_v4_flash.rs`) | CPU and Metal |
 
 All but the first are one engine (`engine.rs`) and one header reader (`header.rs`).
 llama.cpp also runs a DSpark draft for Mistral Large 4; frink
@@ -269,6 +270,61 @@ On Metal every number runs on the device, as in libllama.
 The chat template is the file's own. llama.cpp has no built-in one by this model's name, and
 its detection knows two of Hunyuan's templates by their markers, not this model's.
 
+## Hy4 Flash
+
+Hy4, with two kinds of layer over one latent geometry.
+
+- **A layer with a window** (`sliding_window_pattern`) reads the last `sliding_window`
+  positions, has a number of heads of its own and turns by `rope.freq_base_swa`. A file must
+  have such a layer and one with an indexer: llama.cpp throws without.
+- **A layer with an indexer** chooses blocks of `indexer.kpool` positions. Each position's key
+  is normed by its root mean square, a matrix gives the value it adds to its block and
+  another a gate a channel, to which the place in the block adds its own bias. The gates are a
+  softmax over the block's members. The sum is normed again, and its last channels turn by
+  the block's *first* position.
+- **A token does not score the block it is in**, not even one that it finishes: it reads that
+  block whatever the scores say. GLM-5.3-Flash and Qwen4 score a block from its last token
+  on. `indexer.top_k` counts positions, the token's own block among them, so
+  `top_k / kpool - 1` blocks are chosen. Which rule holds is a parameter of the one pooled
+  index (`pooled_index::Own`, and `own_read` in the Metal kernels).
+- **The pooled keys are f32** on both sides, where the other models' are halves: llama.cpp
+  caches the positions' values and gates and pools them again in every batch. Frink keeps the
+  finished blocks' keys. ggml-metal rounds them to half as it scores, and so does Frink there.
+- A norm follows every attention and feed-forward (`post_attention_norm`, `post_ffw_norm`),
+  before the streams take the answer. With `expert_latent_length` the routed experts work at
+  that width, as in Kimi K3. `swiglu_clamp_exp` limits them as in Hy4.
+
+`rope.dimension_sections` splits the rotation between the axes of an image. The graph gives a
+text token the same position on all four of them, so for text the key changes nothing: a
+fixture with it and with an MTP block gives the file's without. The MTP block is skipped.
+
+**Engram** (`engram.rs`, shared with DeepSeek-V4.1): on the layers of
+`ple.layers`, hashes of the last 2 to `ple.ngram_size` tokens name rows of a table that stays
+on disk. What they hold is added to the streams before the layer's attention reads them. It
+differs from DeepSeek-V4.1's in this:
+
+- A token without an id in the hashed vocabulary hashes as the pad token, and the older ones
+  of its n-gram keep theirs; in DeepSeek-V4.1 they become pad tokens too.
+- Such a token adds nothing when it is the current one. The comment in `hy-v4-flash.cpp` says
+  that only an embedding position does not; the code masks a token that `engram.token_map`
+  sends to -1 as well, and Frink follows the code.
+- Each row is normed and weighted a channel, the projection has a bias, the value is normed,
+  and every channel of a stream has a gate of its own beside the stream's. The norms' epsilon
+  is `FLT_EPSILON`, not the file's.
+- The multipliers have no limit in number. DeepSeek-V4.1 has room for 8.
+
+A sequence keeps the last `ple.ngram_size - 1` tokens for the next hash and cannot be cut back:
+what would serve a prefix cache or drafts has to restore them (`engram::History`).
+
+Refused by name: an image, whose encoder Frink does not have; `kpool_select_tail` other than
+true, with which a token would not read itself; and what Hy4 refuses.
+
+On Metal every number runs on the device, as in libllama. Of Engram the host hashes the tokens
+and reads the table's rows, and uploads them; the rest is in the batch's command buffer
+(`frink_metal::engram`).
+
+The chat template is the file's own, as for Hy4.
+
 ## Layers that run twice
 
 GLM-5.4 runs the layers from `loop.start` to `loop.end` twice in a row, with the same
@@ -297,11 +353,11 @@ bound as K and as V, the attention kernel answers in the row's whole width, and
 the rotated channels of the answer are dropped before `attn_v_b`. The choice is
 `block_index.rs`'s with blocks of one position.
 
-On the host: the tokens' embedding rows and sampling.
+On the host: the tokens' embedding rows, the hashes and table rows of Engram, and sampling.
 
-A model on `engine.rs` that cannot run whole runs on the host, and its larger
-matrix products go to the device. The run says so once on stderr, with the
-reason:
+A model on `engine.rs` that cannot run whole runs on the host, and its products
+of quantized matrices go to the device; those of F32 and BF16 ones stay on the
+host. The run says so once on stderr, with the reason:
 
 - a K/V store that is not f16 (`-ctk f32 -ctv f32`);
 - experts chosen by group;
@@ -460,6 +516,21 @@ resident, and a run with it set says so.
 | `hy_v4` and `_full`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 5.3e-3, 4.5e-3 |
 | all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 4.9e-3 |
 | `hy_v4_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.1e-3 |
+| `hy_v4_flash`, 6 and 230 tokens | f32, no flash attention | 1.9e-5, 1.7e-5 | |
+| `hy_v4_flash_plain`, 6 and 230 tokens | f32, no flash attention | 1.8e-5, 2.3e-5 | |
+| `hy_v4_flash_vl`, 230 tokens | f32, no flash attention | 1.6e-5 | |
+| `hy_v4_flash`, 6 and 230 tokens | f16, flash attention | 6.6e-5, 1.6e-3 | 3.9e-3, 3.3e-3 |
+| `hy_v4_flash_plain`, 6 and 230 tokens | f16, flash attention | 2.9e-3, 1.9e-3 | 1.0e-2, 9.8e-3 |
+| `hy_v4_flash`, 20 tokens in one batch | f16, flash attention | | 1.3e-3 with tensor units, 3.8e-3 without |
+| `hy_v4_flash_plain`, 20 tokens in one batch | f16, flash attention | | 6.0e-3 with tensor units, 1.1e-2 without |
+| `hy_v4_flash` and `_plain`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 2.0e-3, 9.3e-3 |
+| `hy_v4_flash`, `_plain` and `_q8`, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 4.7e-3 |
+| `hy_v4_flash_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 2.9e-3 |
+| `hy_v4_flash_engram`, 6 and 230 tokens | f32, no flash attention | 1.1e-5, 2.1e-5 | |
+| `hy_v4_flash_engram`, 6 and 230 tokens | f16, flash attention | 1.6e-3, 9.4e-4 | 1.4e-3, 2.7e-3 |
+| `hy_v4_flash_engram`, 20 tokens in one batch | f16, flash attention | | 8.1e-3 with tensor units, 4.5e-3 without |
+| `hy_v4_flash_engram`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 2.1e-3 |
+| `hy_v4_flash_engram_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.4e-3 |
 
 **A matrix a head in a wide batch.** `attn_k_b` and `attn_v_b` go through the routed
 experts' Metal kernel here (`frink_metal::by_head`), and through the plain one in
@@ -473,9 +544,13 @@ test holds the two to the same bits.
 Both Kimis' files have rows and heads that ggml-metal has kernels for, so in libllama's
 Metal build all of a layer ran on the GPU.
 libllama itself moves by up to 1.6e-4 (f32) and 1.6e-2 (f16 on Metal) on the Kimis'
-files, by up to 4.0e-4 and 2.0e-2 on Xing's, and by up to 1.9e-4 and 1.1e-2 on Hy4's, when the last bit of every weight does,
+files, by up to 4.0e-4 and 2.0e-2 on Xing's, by up to 1.9e-4 and 1.1e-2 on Hy4's, and by up to 1.1e-4 and 1.2e-2 on Hy4 Flash's, when the last bit of every weight does,
 which is where the tests' limits come from. Kimi K3's
 files amplify rounding more.
+A prompt of 20 tokens in one batch moves it further, because the GEMM rounds both operands to
+half. With Engram the worst of 64 copies is at 3.8e-2 with tensor units and 3.5e-2 without, the
+median copy at 2.5e-2 and 2.0e-2, and no copy changes a token. That test's limit, 7.0e-2, is
+twice the 3.5e-2.
 
 **Prompts for these files' Metal goldens** are chosen by libllama alone
 (`tools/oracle/prompt_margin.py`): one is taken when batches of 1 to 8, the GPU's tensor
@@ -489,7 +564,10 @@ all but `mistral_large4_wide_tiny`'s and `glm_loop_tiny`'s
 (`GGML_SCHED_DEBUG=2` shows it): ggml-metal has flash attention for rows of 32, 40,
 48, 64 and some wider ones, and the indexer for keys of 128, and the files' rows are
 narrower and their keys 64. Frink runs both on the GPU. So these goldens hold frink's
-GPU attention to ggml's CPU attention, and only those two files' cover ggml-metal's. In
+GPU attention to ggml's CPU attention, and only those two files' cover ggml-metal's.
+The goldens ask for flash attention (`REF_FLASH_ATTN=1`). A default run of libllama does
+something else: it turns flash attention off for such rows and computes the attention on
+the GPU, as plain products and a softmax; the indexer stays on the CPU. In
 `glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
 prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
@@ -508,8 +586,8 @@ taken, its cuts and its Metal build stay within 1.2e-4 of each other.
 
 **Where Mistral Large 4's 2.8e-4 comes from**: rounding. It was 5.2e-4 before Metal's
 RoPE kernel took ggml-metal's order, `pos * pow(base, -i / n)` (#1157). The rest appears
-in layer 0's attention, which is the GPU's here and the CPU's in libllama; it was not
-traced to one operation.
+in layer 0's attention, which is the GPU's here and the CPU's in libllama, whose golden
+asks for flash attention; it was not traced to one operation.
 
 **At the widths real files have** (#1164) `mistral_large4_wide_tiny` holds Metal: rows of
 96 with values of 64, index keys of 128, 20 index heads, 4 positions kept, with attention

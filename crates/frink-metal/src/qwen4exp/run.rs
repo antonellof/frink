@@ -482,6 +482,7 @@ impl<'d, 'a> Qwen4expRun<'d, 'a> {
                                 ids: run.own.buf(own::KEPT),
                                 kept: ix.kept as u32,
                                 block: ix.block as u32,
+                                own_read: false,
                             });
                         }
                     }

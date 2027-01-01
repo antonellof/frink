@@ -15,11 +15,12 @@ use objc2_metal::{
 
 use super::looped::{self, encode_loop_gate};
 use super::residual::{encode_mix, States};
-use super::{FfnMetal, LayerDevice, MixerMetal, MlaDsaDevice, MlaDsaMetal};
+use super::{FfnMetal, LayerDevice, MixerMetal, MlaDsaDevice, MlaDsaMetal, StreamsMetal};
 use crate::bind::At;
 use crate::copy_cols::encode_copy_cols;
 use crate::delta_attn::KdaPass;
 use crate::elem::{encode_softcap, encode_vec_add};
+use crate::engram::EngramRows;
 use crate::gdn_prefill::{encode_ffn_block, encode_gemm, routed, slot, stream_lens, Enc};
 use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
 use crate::latent_attn::{LatentPass, LayerRun, Twice};
@@ -55,6 +56,8 @@ pub struct MlaDsaRun<'d, 'a> {
     stored: Option<Scratch>,
     /// The residual's streams and their gates, where it has several.
     streams: Option<Scratch>,
+    /// What the n-gram table holds for the batch.
+    found: Option<Scratch>,
     held: usize,
     /// Whether the residual starts again from the next answer.
     fresh: bool,
@@ -67,11 +70,13 @@ pub struct MlaDsaRun<'d, 'a> {
 
 impl<'d, 'a> MlaDsaRun<'d, 'a> {
     /// Starts a batch after what `dev` holds, from the tokens' embedding
-    /// `[n][n_embd]`. `model` is the one `dev` was made for.
+    /// `[n][n_embd]` and what the n-gram table holds for them. `model` is the
+    /// one `dev` was made for.
     pub fn begin(
         dev: &'d mut MlaDsaDevice,
         model: &'d MlaDsaMetal<'a>,
         rows: &[f32],
+        found: Option<EngramRows<'_>>,
         want_logits: bool,
     ) -> Result<Self, MetalError> {
         let d = model.n_embd;
@@ -101,6 +106,11 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         let stored = states.transpose()?;
         let streams = model.streams.as_ref().map(|s| s.begin(&device, rows, d));
         let streams = streams.transpose()?;
+        let found = match (&model.engram, found) {
+            (None, None) => None,
+            (Some(e), Some(found)) if found.dead.len() == n => Some(e.begin(&device, found)?),
+            _ => return Err(MetalError::Unsupported("a batch's n-gram rows")),
+        };
         let (batch, twice) = ((n, dev.n_past), model.second_pass());
         let layers = model.latent_layers();
         let latents = LatentPass::begin(&device, layers, batch, model.latent_eps, twice)?;
@@ -128,6 +138,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
             pass,
             stored,
             streams,
+            found,
             held: 0,
             fresh: false,
             n,
@@ -188,6 +199,21 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         self.norm_from(slot::OUT, gamma, rows)
     }
 
+    /// What the n-gram table holds, added to the streams, if `il` is an
+    /// Engram layer.
+    fn engram(&mut self, il: usize) -> Result<(), MetalError> {
+        let (Some(e), Some(found)) = (&self.model.engram, &self.found) else {
+            return Ok(());
+        };
+        let (Some(streams), Some(sc)) = (&self.model.streams, &self.streams) else {
+            return Err(OTHER);
+        };
+        let shape = (self.n, streams.count(), self.model.n_embd);
+        let encoder = self.enc.span("mla_engram")?;
+        let rows = StreamsMetal::rows(sc);
+        e.encode(encoder, &self.device, il, found, rows, shape)
+    }
+
     /// Stores the residual, which starts again from the next answer.
     fn store(&mut self) -> Result<(), MetalError> {
         let Some(stored) = &self.stored else {
@@ -237,9 +263,17 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
         crate::norm::encode_rms_norm_batch(encoder, dev, from, &weight.buffer, xn, d, rows, eps)
     }
 
-    /// The answer in `slot` `from` added to the residual, given to its
-    /// streams, or the residual's new start.
-    fn add(&mut self, from: usize) -> Result<(), MetalError> {
+    /// The answer in `slot` `from`, normed where `post` says, added to the
+    /// residual, given to its streams, or the residual's new start.
+    fn add(&mut self, from: usize, post: Option<&Arc<[f32]>>) -> Result<(), MetalError> {
+        let from = match post {
+            None => from,
+            Some(gamma) => {
+                // The answer's input, which nothing reads any more.
+                self.norm_from(from, (gamma, self.model.rms_eps), self.n)?;
+                slot::XN
+            }
+        };
         let encoder = self.enc.span("mla_add")?;
         let (h, out) = (self.sc.buf(slot::H), self.sc.buf(from));
         let (n, d) = (self.n, self.model.n_embd);
@@ -301,8 +335,10 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
     /// twice when this is its second.
     pub fn mixer(&mut self, il: usize, again: Option<usize>) {
         let layer = &self.model.layers[il];
+        let post = layer.post.map(|[attn, _]| attn);
         self.guarded(|run| {
             let residual = run.model.residual.as_ref();
+            run.engram(il)?;
             run.read(Place::Block(il, 0), layer.attn_norm)?;
             if residual.is_some_and(|r| il.is_multiple_of(r.block)) {
                 run.store()?;
@@ -316,7 +352,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 (MixerMetal::Latent(a), _) => a,
                 (MixerMetal::Delta(k), LayerDevice::Delta(state)) => {
                     run.deltas.encode(enc, dev, k, state, x, out)?;
-                    return run.add(slot::OUT);
+                    return run.add(slot::OUT, post);
                 }
                 _ => return Err(OTHER),
             };
@@ -336,13 +372,14 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 },
             };
             run.latents.encode(enc, dev, attn, runs, x, out)?;
-            run.add(slot::OUT)
+            run.add(slot::OUT, post)
         });
     }
 
     /// Layer `il`'s feed-forward.
     pub fn ffn(&mut self, il: usize) {
         let layer = &self.model.layers[il];
+        let post = layer.post.map(|[_, ffn]| ffn);
         self.guarded(|run| {
             run.read(Place::Block(il, 1), layer.ffn_norm)?;
             let (n, d) = (run.n, run.model.n_embd);
@@ -350,7 +387,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 FfnMetal::Block(block) => block,
                 FfnMetal::Experts(r) => {
                     routed::encode(&mut run.enc, &run.device, r, &run.sc, n)?;
-                    return run.add(slot::MOE_OUT);
+                    return run.add(slot::MOE_OUT, post);
                 }
             };
             encode_ffn_block(&mut run.enc, &run.device, block, &run.sc, n, d)?;
@@ -359,7 +396,7 @@ impl<'d, 'a> MlaDsaRun<'d, 'a> {
                 let (out, experts) = (run.sc.buf(slot::OUT), run.sc.buf(slot::MOE_OUT));
                 encode_vec_add(encoder, &run.device, out, experts, (n * d) as u32)?;
             }
-            run.add(slot::OUT)
+            run.add(slot::OUT, post)
         });
     }
 

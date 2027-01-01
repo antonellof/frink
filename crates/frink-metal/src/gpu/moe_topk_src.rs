@@ -5,9 +5,9 @@
 /// one dispatch; weighted down projections are reduced in a second dispatch.
 /// Metal exposes 31 buffer slots, enough for 8 gate + 8 up tensors plus
 /// activation/output/shape arguments (OLMoE top-k is 8).
-pub(super) const Q4_0_MOE_TOPK_KERNEL_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
+pub(super) const Q4_0_MOE_TOPK_KERNEL_SRC: &str = concat!(
+    crate::score_order::score_key_msl!(),
+    r#"
 
 inline float q4_0_half_dot(
     device const uchar* block,
@@ -611,33 +611,43 @@ kernel void moe_scatter_rows(
     }
 }
 
-// The best of the `n` scores left, the lowest index of equals, taken out
-// of them. `(index, score bits)`, the same on every lane.
-static inline uint2 moe_take_best(threadgroup float* scores, uint n, uint lane) {
-    float best = -MAXFLOAT;
-    uint best_i = lane < n ? lane : 0xffffffffu;
+// The best of the `n` scores left, the lowest index of equals.
+// `(index, score bits)`, the same on every lane. Never the same index
+// twice, whatever the scores are, as an argsort gives none twice: what is
+// taken is a bit a score in `taken`, each lane's own for the scores it
+// reads. That and a score left for every call are `topk_fits`'s limits. A
+// NaN comes first, so that it reaches the logits, which are refused for it
+// (`frink_models::sampling::usable_row`).
+static inline uint2 moe_take_best(
+    threadgroup const float* scores, uint n, uint lane, thread uint& taken
+) {
+    threadgroup const uint* bits = (threadgroup const uint*)scores;
+    uint best = 0u;
+    uint best_i = 0xffffffffu;
     for (uint i = lane; i < n; i += 32u) {
-        if (scores[i] > best) {
-            best = scores[i];
+        if (((taken >> (i / 32u)) & 1u) != 0u) continue;
+        const uint key = moe_score_key(bits[i]);
+        if (key > best) {
+            best = key;
             best_i = i;
         }
     }
-    const float m = simd_max(best);
+    const uint m = simd_max(best);
     const uint sel = simd_min((best == m) ? best_i : 0xffffffffu);
-    if (lane == 0u) {
-        scores[sel] = -MAXFLOAT;
+    if (sel % 32u == lane) {
+        taken |= 1u << (sel / 32u);
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    return uint2(sel, as_type<uint>(m));
+    return uint2(sel, bits[sel]);
 }
 
-/// Softmax over `n` logits (`n<=256`) per token, writing top-`k` ids +
-/// probs. `renormalize!=0` divides selected probs by their sum (Mixtral);
-/// OLMoE leaves them as global softmax mass (`renormalize==0`).
+/// Softmax over `n` logits per token, writing top-`k` ids + probs, within
+/// the limits of `topk_fits`. `renormalize!=0` divides selected probs by
+/// their sum (Mixtral); OLMoE leaves them as global softmax mass
+/// (`renormalize==0`).
 ///
-/// One simdgroup per token, probs in
-/// threadgroup memory (`n` floats) instead of a 256-float per-thread
-/// array. Writes `ids[t*k + j]` / `weights[t*k + j]`.
+/// One simdgroup per token, probs in threadgroup memory (`n` floats)
+/// instead of a per-thread array. Writes `ids[t*k + j]` /
+/// `weights[t*k + j]`.
 ///
 /// Tie policy: lowest expert index wins. Decode calls this with
 /// `n_tokens == 1`; the single-lane kernel it replaced cost ~1.3-2.2
@@ -695,8 +705,9 @@ static inline void moe_topk_softmax_impl(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
+    uint taken = 0u;
     for (uint j = 0u; j < k; ++j) {
-        const uint2 best = moe_take_best(probs, n, lane);
+        const uint2 best = moe_take_best(probs, n, lane, taken);
         if (lane == 0u) {
             ids[(size_t)t * k + j] = int(best.x);
             weights[(size_t)t * k + j] = as_type<float>(best.y);
@@ -803,9 +814,10 @@ kernel void moe_topk_score_batch(
         scores[i] = has_bias != 0u ? p + bias[i] : p;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint taken = 0u;
     float sum = 0.0f;
     for (uint j = 0u; j < k; ++j) {
-        const uint sel = given != 0u ? uint(id[j]) : moe_take_best(scores, n, lane).x;
+        const uint sel = given != 0u ? uint(id[j]) : moe_take_best(scores, n, lane, taken).x;
         const float p = score(sel);
         sum += p;
         if (lane == 0u) {
@@ -822,4 +834,5 @@ kernel void moe_topk_score_batch(
         }
     }
 }
-"#;
+"#
+);

@@ -511,6 +511,7 @@ impl PerLayerGateMetal<'_, MulMmSgLaunch<'_>> {
         encode_prefill_mat(enc, mrs, device, &self.gate, s.h, half, s.gate)?;
         // The gated product feeds `proj`, in the width it reads.
         let act = half.buf;
+        half.assert_holds(batch * n);
         mrs.begin_op(enc, &[s.gate, plane], &[act]);
         encode_gelu_mul_rows(
             enc,
