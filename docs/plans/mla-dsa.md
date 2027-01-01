@@ -565,13 +565,41 @@ all but `mistral_large4_wide_tiny`'s and `glm_loop_tiny`'s
 48, 64 and some wider ones, and the indexer for keys of 128, and the files' rows are
 narrower and their keys 64. Frink runs both on the GPU. So these goldens hold frink's
 GPU attention to ggml's CPU attention, and only those two files' cover ggml-metal's.
-The goldens ask for flash attention (`REF_FLASH_ATTN=1`). A default run of libllama does
+The goldens ask for flash attention (`REF_FLASH_ATTN=1`; #1217 records them on auto, see
+"Limits on auto" below). A default run of libllama does
 something else: it turns flash attention off for such rows and computes the attention on
 the GPU, as plain products and a softmax; the indexer stays on the CPU. In
 `glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
 prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
 Metal choose other positions than its CPU on this fixture.
+
+**Limits on auto** (#1217), fixed by libllama alone before Frink was compared with these
+answers. Fifteen goldens, of the five files above and of MiniMax-01 (two files) and GroveMoE, move from forced
+flash attention to auto with the prompts they have. 64 copies of each file, the last bit of
+every F32 weight moved, keep every token on auto. How far they are from the answer:
+
+| golden | prompt's row | median row | any row | limit |
+|---|---|---|---|---|
+| `minimax_01_metal` | 6.2e-02 | 1.4e-02 | 1.8e-01 | 6.2e-2 and 1.4e-2 |
+| `minimax_01_metal_simd` | 4.8e-02 | 2.0e-02 | 9.3e-02 | 4.8e-2 and 1.9e-2 |
+| `minimax_01_fused_qkv_metal` | 1.9e-02 | 1.7e-02 | 1.4e-01 | 1.9e-2 and 1.7e-2 |
+| `minimax_01_fused_qkv_metal_simd` | 6.4e-03 | 7.7e-03 | 8.7e-02 | 6.4e-3 and 7.6e-3 |
+| `grovemoe_q8_metal` | 1.0e-05 | 2.9e-04 | 1.5e-03 | 3.0e-3 |
+| `glm_dsa_topk_metal` | 6.1e-06 | 4.1e-06 | 2.8e-05 | 1e-3 |
+| `glm_dsa_topk_metal_long` | 1.7e-05 | 5.0e-06 | 1.5e-04 | 1e-3 |
+| `deepseek32_metal` | 7.1e-05 | 2.0e-04 | 1.4e-03 | 2.7e-3 |
+| `deepseek32_metal_long` | 1.1e-05 | 1.4e-05 | 2.7e-04 | 1e-3 |
+| `deepseek32_plain_metal` | 9.5e-06 | 1.0e-05 | 1.1e-04 | 1e-3 |
+| `deepseek32_plain_metal_long` | 9.6e-05 | 5.1e-05 | 3.1e-04 | 1e-3 |
+| `dots3note_metal` | 3.9e-06 | 8.8e-06 | 1.8e-04 | 1e-3 |
+| `dots3note_metal_long` | 4.9e-06 | 5.7e-06 | 4.2e-04 | 1e-3 |
+| `mistral_large4_metal` | 8.4e-05 | 3.6e-05 | 4.4e-04 | 1e-3 |
+| `mistral_large4_metal_long` | 4.9e-04 | 2.0e-04 | 2.3e-03 | 4.6e-3 |
+
+Each test keeps the form its limit had. MiniMax-01's are the spread itself, on the prompt's
+row and on the median row. The others' are 1e-3 on any row, or twice the spread where that
+is more. GroveMoE's Q8_0 matrices were not moved, only its F32 ones.
 
 **dots3-note at other lengths**: before Metal's RoPE took ggml-metal's order (#1157), over
 prompts of 30, 60, 120, 230 and 460 tokens, the worst step was 6.7e-5, 1.1e-3, 1.7e-5,
