@@ -48,6 +48,12 @@ batches of 5), 20, 40 (also in two of 20) and 600 tokens, and which writes the
 same tokens in those batches as in one. `deepseek2-ocr`'s choices of experts
 must pass `tools/oracle/choice_margin.py` for 12, 20 and 40 tokens as well.
 
+The order of the wide files was begun once before, with Q and K of scale 0.5 as
+in the small ones: libllama took 0x9301 with prompt 2 for `paddleocr`'s F16 file
+and none of five pairs for its Q8_0 one. With scores that large a layer attends
+to nearly one row. The scale was lowered to 0.2 and the order begun again for
+all six, before frink read any of them.
+
 libllama's answer for `cogvlm` is always taken with every row of the prompt asked
 for. Its graph does not pick the rows asked for (`cogvlm.cpp` has no
 `inp_out_ids`), so libllama returns the prompt's first row for its last.
@@ -178,11 +184,14 @@ def main(out_path: str, arch: str, flag: str) -> None:
     for il in range(n_layer):
         p = f"blk.{il}."
         w.add_tensor(p + "attn_norm.weight", norm())
-        q = rnd(n_head * head_dim, n_embd, scale=0.5)
+        # The scores grow with both widths; at 0.5 the wide files' attention is
+        # nearly one row, and the last bit of a norm picks another.
+        qk = 0.2 if gpu else 0.5
+        q = rnd(n_head * head_dim, n_embd, scale=qk)
         # The three parts of cogvlm's tensor are of one size, and the other
         # two's K and V have a row for each channel of their heads.
         kv = (n_head if cog or flag == "--kv" else n_kv) * head_dim
-        k, v = rnd(kv, n_embd, scale=0.5), rnd(kv, n_embd, scale=0.5)
+        k, v = rnd(kv, n_embd, scale=qk), rnd(kv, n_embd, scale=0.5)
         if cog or (paddle and plain):
             matrix(p + "attn_qkv.weight", np.concatenate([q, k, v]))
         else:
