@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the tiny synthetic Metis 1.6 GGUFs used by frink's `metis16`
+"""Generate the tiny synthetic Metis16 GGUFs used by frink's `metis16`
 coverage (`crates/frink-models/tests/metis16_graphs.rs`, `metis16_int_dot.rs`).
 
 The keys and the tensors are those `conversion/metis.py` writes at the pin,
@@ -17,7 +17,7 @@ visible, so a wrong form moves the logits:
   * the selection bias is of the size of the gaps between the router's logits,
     so the experts chosen are not the best ones, and their order is not that
     of their weights;
-  * the continuation's logit is of order 1 and its limit 0.5, which binds for
+  * the continuation's logit is of order 1 and its limit 0.8, which binds for
     some tokens and not for others;
   * the epsilon of Mamba-2's group norm is not the one of the other norms.
 
@@ -34,11 +34,19 @@ with the layers in another order and `--no-attention` no attention at all;
 libllama refuses all three, and so does frink.
 
 The weights are pseudo-random from a fixed seed, so the files are byte-stable.
-libllama alone chooses the seeds, in the order 0x7400, 0x7401, ... for the
-first file, from 0x7500 for `--wide` and 0x7600 for `--q8`, before frink reads
-one. Each file has the first seed from which 64 copies, every F32 tensor moved
-by one last bit, do not part: the same 32 tokens, KL at most 1e-5. The
-conditions are GRAPH_PROMPT and @APERIODIC (230 tokens) over an F32 cache
+libllama alone chooses the seeds, in the order 0x7410, 0x7411, ... for the
+first file, from 0x7510 for `--wide` and 0x7610 for `--q8`, before frink reads
+one. Each file has the first seed that passes both of:
+
+  1. over GRAPH_PROMPT the limit of the continuation binds at least once and
+     leaves at least one value, and the bias changes which experts are chosen
+     at least once, both read from libllama's own nodes;
+  2. 64 copies, every F32 tensor moved by one last bit, do not part: the same
+     32 tokens, KL at most 1e-5.
+
+An earlier order, from 0x7400, had larger weights. Its files passed the second
+test, but every continuation in them was at its limit and hid the head that
+made it; frink had read none of them. The conditions of the second test are GRAPH_PROMPT and @APERIODIC (230 tokens) over an F32 cache
 without flash attention and over an F16 cache with it, and @APERIODIC over the
 F16 cache in batches of 100, 1, 40 and 89. `--q8` is asked with GRAPH_PROMPT
 over the F16 cache, which is what its golden records.
@@ -56,7 +64,7 @@ import numpy as np
 import gguf
 
 ARCH = "metis16"
-SEED = {"": 0x7400, "--wide": 0x7500, "--q8": 0x7600}
+SEED = {"": 0x7410, "--wide": 0x7510, "--q8": 0x7610}
 
 N_VOCAB = 48
 N_HEAD = 4
@@ -136,7 +144,7 @@ def main(out_path: str, flag: str) -> None:
     w.add_metis_pass_count(n_pass)
     w.add_metis_memory_length(N_MEM)
     w.add_metis_route_length(N_ROUTE)
-    w.add_metis_continuation_logit_limit(0.5)
+    w.add_metis_continuation_logit_limit(0.8)
     w.add_attention_pass_lora_rank(LORA_RANK)
     w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
     w.add_quantization_version(gguf.GGML_QUANT_VERSION)
@@ -176,19 +184,19 @@ def main(out_path: str, flag: str) -> None:
     w.add_tensor("depth_mem_key.bias", rnd(m))
     w.add_tensor("depth_mem_value.weight", rnd(m, m, scale=0.3))
     w.add_tensor("depth_mem_value.bias", rnd(m))
-    w.add_tensor("depth_mem_out.weight", rnd(d, m, scale=0.2))
+    w.add_tensor("depth_mem_out.weight", rnd(d, m, scale=0.12))
     w.add_tensor("depth_mem_out.bias", rnd(d, scale=0.1))
-    w.add_tensor("depth_mem_route_state.weight", rnd(r, d, scale=0.15))
-    w.add_tensor("depth_mem_route_retr.weight", rnd(r, d, scale=0.3))
-    w.add_tensor("depth_mem_route_diff.weight", rnd(r, d, scale=0.15))
+    w.add_tensor("depth_mem_route_state.weight", rnd(r, d, scale=0.06))
+    w.add_tensor("depth_mem_route_retr.weight", rnd(r, d, scale=0.15))
+    w.add_tensor("depth_mem_route_diff.weight", rnd(r, d, scale=0.08))
     w.add_tensor("depth_mem_route_hist.weight", rnd(r, r, scale=0.5))
     w.add_tensor("depth_mem_route.bias", rnd(r))
-    w.add_tensor("depth_mem_stream_gate.weight", rnd(n_stream, d, scale=0.15))
+    w.add_tensor("depth_mem_stream_gate.weight", rnd(n_stream, d, scale=0.12))
     w.add_tensor("depth_mem_stream_gate.bias", rnd(n_stream, scale=0.5))
 
-    w.add_tensor("cont_hidden_state.weight", rnd(r, d, scale=0.15))
-    w.add_tensor("cont_hidden_retr.weight", rnd(r, d, scale=0.3))
-    w.add_tensor("cont_hidden_diff.weight", rnd(r, d, scale=0.15))
+    w.add_tensor("cont_hidden_state.weight", rnd(r, d, scale=0.06))
+    w.add_tensor("cont_hidden_retr.weight", rnd(r, d, scale=0.15))
+    w.add_tensor("cont_hidden_diff.weight", rnd(r, d, scale=0.08))
     w.add_tensor("cont_hidden_route.weight", rnd(r, r, scale=0.5))
     w.add_tensor("cont_hidden.bias", rnd(r))
     w.add_tensor("cont_output.weight", rnd(1, r, scale=0.6))
@@ -207,7 +215,7 @@ def main(out_path: str, flag: str) -> None:
         if attn:
             n_qkv = head_dim * (N_HEAD + 2 * N_KV)
             matrix(p + "attn_qkv.weight", rnd(n_qkv, d))
-            matrix(p + "attn_output.weight", rnd(d, N_HEAD * head_dim))
+            matrix(p + "attn_output.weight", rnd(d, N_HEAD * head_dim, scale=0.08))
             w.add_tensor(p + "attn_pass_lora_down.weight", rnd(LORA_RANK, d))
             w.add_tensor(p + "attn_pass_lora_up.weight", rnd(n_qkv, LORA_RANK, scale=0.5))
             gates = np.array([0.7, -0.5, 0.3], dtype=np.float32)[:n_pass]
@@ -221,18 +229,18 @@ def main(out_path: str, flag: str) -> None:
             w.add_tensor(p + "ssm_a", a.astype(np.float32))
             w.add_tensor(p + "ssm_d", around(N_SSM_HEAD).reshape(N_SSM_HEAD, 1))
             w.add_tensor(p + "ssm_norm.weight", around(d_inner).reshape(n_group, d_inner // n_group))
-            matrix(p + "ssm_out.weight", rnd(d, d_inner, scale=0.15))
+            matrix(p + "ssm_out.weight", rnd(d, d_inner, scale=0.06))
 
-        matrix(p + "ffn_latent_down.weight", rnd(n_latent, d))
-        matrix(p + "ffn_latent_up.weight", rnd(d, n_latent))
+        matrix(p + "ffn_latent_down.weight", rnd(n_latent, d, scale=0.18))
+        matrix(p + "ffn_latent_up.weight", rnd(d, n_latent, scale=0.12))
         w.add_tensor(p + "ffn_gate_inp.weight", rnd(n_expert, n_latent + r, scale=0.4))
         w.add_tensor(p + "ffn_gate_inp.bias", rnd(n_expert))
         w.add_tensor(p + "exp_probs_b.bias", rnd(n_expert, scale=0.6))
         w.add_tensor(p + "ffn_exp_embd.weight", rnd(n_expert, r, scale=1.0))
-        matrix(p + "ffn_gate_up_exps.weight", rnd(n_expert, 2 * n_ff, n_latent, scale=0.4))
-        matrix(p + "ffn_down_exps.weight", rnd(n_expert, n_latent, n_ff, scale=0.4))
-        matrix(p + "ffn_gate_shexp.weight", rnd(n_ff_shexp, n_latent, scale=0.4))
-        matrix(p + "ffn_up_shexp.weight", rnd(n_ff_shexp, n_latent, scale=0.4))
+        matrix(p + "ffn_gate_up_exps.weight", rnd(n_expert, 2 * n_ff, n_latent))
+        matrix(p + "ffn_down_exps.weight", rnd(n_expert, n_latent, n_ff))
+        matrix(p + "ffn_gate_shexp.weight", rnd(n_ff_shexp, n_latent))
+        matrix(p + "ffn_up_shexp.weight", rnd(n_ff_shexp, n_latent))
         matrix(p + "ffn_down_shexp.weight", rnd(n_latent, n_ff_shexp, scale=0.3))
 
     w.write_header_to_file()
