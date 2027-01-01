@@ -5,10 +5,11 @@
 //! (`fixtures/decode_steps/{llama,deepseek}_gpu*_metal_*.txt`,
 //! `tools/oracle/goldens.tsv`), with tensor units and without.
 //!
-//! `llama` runs as one stack, and with one layer or with biases in its FFN a
-//! layer at a time, as `deepseek` with its shared expert does
+//! `llama` runs as one stack, and with one layer by itself; `deepseek` a layer
+//! at a time, the second with its experts and the shared one
 //! (`scripts/make_output_row_fixture.py`, which says how libllama alone chose
-//! files and prompts).
+//! files and prompts). The file with biases in its FFN is
+//! `ffn_bias_metal.rs`'s.
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]
@@ -17,8 +18,9 @@ mod common;
 
 use common::engine_golden::metal_limit;
 use common::metal_cases::{hold_pieces_to_libllamas_metal, hold_to_libllamas_metal, MetalCase};
-use common::{alone, load_graph_fixture, pin_backend, Backend};
+use common::{alone, load_graph_fixture, pin_backend, worst_vs, Backend};
 use frink_core::kv_store::{KvDtype, KvTypes};
+use frink_metal::metal_waits_on_this_thread;
 use frink_models::Decoder;
 
 /// The file with the f16 cache libllama's answers were taken with.
@@ -30,7 +32,7 @@ fn load(name: &str) -> Decoder {
 }
 
 /// [`MetalCase`] says what the limits are; 3e-6 where no copy moves a logit.
-const CASES: [MetalCase; 24] = [
+const CASES: [MetalCase; 20] = [
     MetalCase {
         file: "llama_gpu",
         tokens: 12,
@@ -86,34 +88,6 @@ const CASES: [MetalCase; 24] = [
         prompt_row: [1.6e-4, 1.2e-2],
         worst_row: [4.6e-3, 1.7e-2],
         median_row: [1.6e-4, 7.7e-3],
-    },
-    MetalCase {
-        file: "llama_gpu_q8_bias",
-        tokens: 12,
-        prompt_row: [3.4e-4, 3.4e-4],
-        worst_row: [5.7e-3, 5.7e-3],
-        median_row: [8.2e-4, 8.2e-4],
-    },
-    MetalCase {
-        file: "llama_gpu_q8_bias",
-        tokens: 20,
-        prompt_row: [6.8e-4, 2.1e-3],
-        worst_row: [7.1e-3, 7.2e-3],
-        median_row: [3.4e-4, 3.5e-4],
-    },
-    MetalCase {
-        file: "llama_gpu_q8_bias",
-        tokens: 40,
-        prompt_row: [9.1e-6, 3.8e-3],
-        worst_row: [6.6e-3, 1.7e-2],
-        median_row: [2.4e-4, 1.8e-3],
-    },
-    MetalCase {
-        file: "llama_gpu_q8_bias",
-        tokens: 600,
-        prompt_row: [6.5e-4, 2.6e-3],
-        worst_row: [6.0e-3, 1.5e-2],
-        median_row: [1.7e-4, 3.7e-3],
     },
     MetalCase {
         file: "llama_gpu_one_layer",
@@ -202,7 +176,7 @@ const CASES: [MetalCase; 24] = [
 ];
 
 /// 12 tokens in batches of 5, 5 and 2, too few for the GEMM.
-const PIECES: [(usize, MetalCase); 6] = [
+const PIECES: [(usize, MetalCase); 5] = [
     (
         5,
         MetalCase {
@@ -221,16 +195,6 @@ const PIECES: [(usize, MetalCase); 6] = [
             prompt_row: [1.8e-3, 1.8e-3],
             worst_row: [7.1e-3, 7.1e-3],
             median_row: [6.5e-4, 6.5e-4],
-        },
-    ),
-    (
-        5,
-        MetalCase {
-            file: "llama_gpu_q8_bias",
-            tokens: 12,
-            prompt_row: [5.8e-4, 5.8e-4],
-            worst_row: [9.1e-3, 9.1e-3],
-            median_row: [1.1e-3, 1.1e-3],
         },
     ),
     (
@@ -276,6 +240,9 @@ fn batches(case: &MetalCase) -> Vec<usize> {
 }
 
 /// llama.cpp's tokens, and its logits within its own spread.
+///
+/// Sabotage: in `OutputRowTrim::outputs`, return `All`; red on `llama`. In the
+/// decoder's `did_metal_prefill` arm, leave out `trim.apply`; red on `deepseek`.
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
@@ -289,4 +256,57 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
 fn a_prompt_in_pieces_is_llama_cpps_own_metal() {
     let _alone = alone();
     hold_pieces_to_libllamas_metal(&PIECES, load, metal_limit);
+}
+
+/// Runs `f` where the decoder's own waits are counted.
+fn waits<T: Send>(f: impl FnOnce() -> T + Send) -> (u64, T) {
+    frink_core::par::decode_step(None, || {
+        let before = metal_waits_on_this_thread();
+        let out = f();
+        (metal_waits_on_this_thread() - before, out)
+    })
+}
+
+/// An F16 prompt's layers are one submission, as a Q8_0 one's are. The head is
+/// another for Q8_0; one row of an F16 head is the host's.
+///
+/// Sabotage: in `metal_prefill.rs`, take `mul_mm_sg_launch` for `gemm`; red.
+#[test]
+#[ignore = "needs Metal"]
+fn a_float_prompt_is_as_few_submissions_as_a_quantized_one() {
+    let _alone = alone();
+    let prompt = common::engine_golden::aperiodic_prompt_of(512);
+    for (file, want) in [("llama_gpu", 1), ("llama_gpu_q8", 2)] {
+        let d = load(file);
+        for rows in [2, 12, 40, 512] {
+            let mut kv = d.config.new_kv_caches();
+            let (n, _) = waits(|| d.forward_batch_last(&prompt[..rows], 0, &mut kv));
+            assert_eq!(n, want, "{file}: {rows} rows");
+        }
+    }
+}
+
+/// A caller that reads every row still gets every row: each is what the prompt
+/// that ends there answers, and the next row is far from it.
+#[test]
+#[ignore = "needs Metal"]
+fn a_caller_that_reads_every_row_gets_every_row() {
+    let _alone = alone();
+    let prompt = common::engine_golden::aperiodic_prompt_of(20);
+    for file in [
+        "llama_gpu",
+        "llama_gpu_q8",
+        "llama_gpu_one_layer",
+        "deepseek_gpu_q8",
+    ] {
+        let d = load(file);
+        let fresh = || d.config.new_kv_caches();
+        let (rows, hidden) = d.forward_batch_with_hidden(&prompt, 0, &mut fresh());
+        assert_eq!((rows.len(), hidden.len()), (20, 20), "{file}");
+        for (r, row) in rows.iter().enumerate() {
+            let alone = d.forward_batch_last(&prompt[..=r], 0, &mut fresh());
+            let (far, next) = (worst_vs(row, &alone), worst_vs(&rows[(r + 1) % 20], &alone));
+            assert!(far * 20.0 < next, "{file}, row {r}: {far:.1e}, {next:.1e}");
+        }
+    }
 }

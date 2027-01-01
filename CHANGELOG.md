@@ -19,8 +19,19 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Changed
+
+- On Metal the prompt of an F32, F16 or BF16 model on the generic decoder runs on the same stack as
+  a quantized one's, where its layers went to the device a matrix at a time, and its requests in a
+  server batch decode together on the device. Last digits move, so a token can change where two are
+  nearly tied. The speed was not measured (#1260).
+
 ### Fixed
 
+- On Metal the last layer's feed-forward of a prompt runs on the output row alone, as in llama.cpp,
+  and as on the CPU since #838. It ran on the whole prompt, which put the first logits a few
+  thousandths from llama.cpp's own Metal. This concerns every model on the generic decoder: last
+  digits move, so a token can change where two are nearly tied. The speed was not measured (#1260).
 - On Metal, the prompt of a quantized model with biases in its gated FFN (`ffn_gate.bias`,
   `ffn_up.bias`, `ffn_down.bias`) was computed without them: a wrong answer, and no message.
   Those layers now run one at a time, with their biases. In every version since 0.22.0; the CPU

@@ -44,7 +44,7 @@ frink uses.
 - A caller that wants only the last row's logits runs the last
   layer's FFN on that row alone, as every llama.cpp graph gathers
   `inp_out_ids` after the last layer's attention, so that FFN takes
-  the one-row kernels (#838). Not under a tensor dump, a tap after the
+  the one-row kernels (#838; on Metal since #1260). Not under a tensor dump, a tap after the
   stack, or per-row side state (adapter slots, skip stream, HRM
   streams, a router or FFN operand taken before attention).
 - The RMS norm, the input of every layer's first quantizer, follows

@@ -8,10 +8,12 @@
 //! 36 away. The one older file with them, `llama_biases`, is in F32, which
 //! that stack did not take.
 //!
-//! The tokens are what is held. The prompt's last logits are up to 1.4e-2 from
-//! libllama's, further than its own spread on this file, because the last
-//! layer's FFN runs on the whole prompt here and on its last row there. That
-//! is so without biases too, and is not this test's subject.
+//! The tokens are what is held, not the logits. On the M5 those of the whole
+//! prompts of 20, 40 and 600 tokens are within libllama's own spread without
+//! tensor units (`scripts/make_output_row_fixture.py`). With them the last
+//! row after 40 tokens is 1.9e-3 away, of 9.1e-6, and after 20 on the limit, as
+//! each product of a biased FFN is a launch of its own. In both modes the
+//! median row after 12 tokens is 8.9e-4 away, of 8.2e-4.
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]
