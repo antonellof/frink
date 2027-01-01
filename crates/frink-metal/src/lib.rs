@@ -31,6 +31,30 @@ static inline float signed_root_gate(float s, float at_zero) {
     };
 }
 
+/// A product that upstream has in a kernel of its own, so that it is rounded
+/// before the sum or the product it goes into. Written in one expression the
+/// compiler contracts it to one rounding, and the GEMMs, which round their rows
+/// to half, can make 2^-11 of that last bit. Where upstream has both in one
+/// kernel, it contracts them too: leave those as they are.
+#[cfg(feature = "metal")]
+macro_rules! rounded_msl {
+    () => {
+        r#"
+static inline float rounded(float a, float b) {
+    #pragma METAL fp contract(off)
+    return a * b;
+}
+
+// A sum that is an ADD of its own: fast math takes `a + (b + c)` as
+// `(a + b) + c` where the order is free, and a sum with this pragma is not.
+static inline float added(float a, float b) {
+    #pragma clang fp reassociate(off) contract(off)
+    return a + b;
+}
+"#
+    };
+}
+
 /// `gelu_erf` as `OP_UNARY_NUM_GELU_ERF` has it (unary.metal at the pin),
 /// over `erf_approx` (common.h): Abramowitz and Stegun 7.1.26, within
 /// 1.5e-7 of erf.
