@@ -121,6 +121,10 @@ pub struct BatcherConfig {
     /// Which decode step, from 1, is reported as failed on the device.
     #[cfg(test)]
     pub fail_step: Option<u64>,
+    /// Whether the worker keeps to the host: a `HostScope` in the test holds
+    /// for the test's own thread only.
+    #[cfg(test)]
+    pub on_host: bool,
 }
 
 impl Default for BatcherConfig {
@@ -138,6 +142,8 @@ impl Default for BatcherConfig {
             overlap: true,
             #[cfg(test)]
             fail_step: None,
+            #[cfg(test)]
+            on_host: false,
         }
     }
 }
@@ -161,6 +167,8 @@ impl BatcherConfig {
             overlap: std::env::var("FRINK_CB_OVERLAP").as_deref() != Ok("0"),
             #[cfg(test)]
             fail_step: None,
+            #[cfg(test)]
+            on_host: false,
         }
     }
 }

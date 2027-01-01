@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use frink_models::mmproj::config::{MmprojError, VisionTower};
-use frink_models::mmproj::decode::{Chunk, PlannedPart};
+use frink_models::mmproj::decode::{Chunk, EncoderDevice, PlannedPart};
 
 use super::{encoder_device, projector_error};
 use crate::cancel::CancelToken;
@@ -28,6 +28,8 @@ pub(crate) struct ImageEncoder {
     /// The mmproj file, so a model put to sleep wakes with it.
     pub(crate) path: PathBuf,
     pub(crate) turns: EncodeTurns,
+    /// Where its images are encoded ([`encoder_device`]).
+    pub(crate) device: EncoderDevice,
 }
 
 impl ImageEncoder {
@@ -36,6 +38,7 @@ impl ImageEncoder {
             tower,
             path,
             turns: EncodeTurns::default(),
+            device: encoder_device(),
         }
     }
 }
@@ -136,7 +139,7 @@ pub(super) fn encoded<T>(
     let has_image = chunks.iter().any(|c| matches!(c, Chunk::Image(_)));
     let encode = |stopped: &dyn Fn() -> bool| {
         let tower = &encoder.tower;
-        tower.encode_chunks(chunks, media.images(), encoder_device(), stopped)
+        tower.encode_chunks(chunks, media.images(), encoder.device, stopped)
     };
     if has_image {
         in_turn(&encoder.turns, seat, cancel, encode)
