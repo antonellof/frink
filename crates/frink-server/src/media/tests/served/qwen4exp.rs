@@ -4,9 +4,9 @@
 use super::*;
 use crate::server_draft::{configure, Asked, Deployment, DraftTarget};
 
-/// Two images with text between them. The answer survives the rounding of
-/// the encoder on Metal, where a Metal build runs it, as few prompts' do on
-/// this random model.
+/// Two images with text between them, encoded on the CPU whatever the build,
+/// as the golden's are: this random model's answer does not survive the
+/// rounding of the encoder on Metal (#1243).
 const QWEN4: Case = Case {
     golden: "qwen4exp_apart",
     text: "qwen4exp_vision",

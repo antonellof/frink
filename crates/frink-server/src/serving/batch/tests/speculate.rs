@@ -309,13 +309,17 @@ fn drafted_model(name: &str, asked: crate::server_draft::Asked) -> (Arc<Decoder>
 }
 
 /// Runs `jobs` at once: each answer is the request's alone, and some block
-/// was accepted in part, so that a rejection was undone.
+/// was accepted in part, so that a rejection was undone. On the host: a draft
+/// is verified as a block of rows, and only the CPU's kernels give a block the
+/// bits of the same tokens one at a time. On Metal the two are up to 1e-2
+/// apart, more than these small models' near ties (#1243).
 fn assert_each_answers_as_alone(
     what: &str,
     decoder: Arc<Decoder>,
     draft: ServerDraft,
     jobs: Vec<(Vec<usize>, GenerationParams)>,
 ) {
+    let _host = frink_core::weight_matrix::HostScope::new();
     let reference: Vec<Vec<usize>> = jobs
         .iter()
         .map(|(p, par)| sequential_ids(&decoder, p, par))
@@ -323,6 +327,7 @@ fn assert_each_answers_as_alone(
 
     let config = BatcherConfig {
         prefill_chunk: 2,
+        on_host: true,
         ..BatcherConfig::default()
     };
     let ceiling = Arc::new(ContextCeiling::new(

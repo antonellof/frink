@@ -243,6 +243,10 @@ jobs:
       # library, which no `--test` list above reaches (#927).
       - run: cargo test --no-fail-fast -p frink-models --features metal --lib -- --ignored gdn fused ssm_prefill lightning inkling2::metal gemma4_metal metal_kv routed_report
         if: ${{ !cancelled() }}
+      # The server's own tests in a Metal build, where what they serve runs on
+      # the device unless they keep it off (#1243).
+      - run: cargo test --no-fail-fast -p frink-server --features metal --lib
+        if: ${{ !cancelled() }}
       - run: cargo test --no-fail-fast -p frink-server --features metal concurrent_metal_tests -- --ignored
         if: ${{ !cancelled() }}
       # Steps launched before the last one's tokens are read (#1083).
