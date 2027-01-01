@@ -68,7 +68,8 @@ def main(out_path: str, plain: bool, wide: bool) -> None:
     # f16 rows, most others let rounding alone choose another one, and
     # libllama then parts from itself when only the prompt's cut changes. On
     # this one its cuts and its Metal build stay within 1.2e-4 of each other
-    # (which runs the attention of rows this narrow on the CPU).
+    # (which, asked for flash attention, runs the attention of rows this narrow
+    # on the CPU; by default it turns that off and multiplies them out on the GPU).
     # The wide seed is one of 160 tried: libllama's Metal gives one answer to
     # it in batches of 1 and of 7, with and without the GPU's tensor units,
     # and rotating the index keys by a butterfly gives another.

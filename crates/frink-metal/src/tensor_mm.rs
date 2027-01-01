@@ -286,7 +286,7 @@ static inline void mul_mm_sg_impl(
 // through the same `[token][row]` f32 staging the simdgroup arm uses,
 // then is scattered by `ids`. `SB` and `RELAXED` are for a matrix a head,
 // which ggml-metal multiplies by its plain kernel (`crate::by_head`): that one
-// reads the activations in place, unrounded, and with relaxed precision.
+// reads the activations in place, and its relaxed precision cuts them.
 template<typename DQ, typename S = half, typename SB = S, bool RELAXED = false, typename T1>
 static inline void mul_mm_id_impl(
     device const uchar* src0,

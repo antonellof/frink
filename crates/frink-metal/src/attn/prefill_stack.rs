@@ -226,15 +226,15 @@ fn encode_prefill_dense_layer(
     let gate_buf = &*scratch.gate;
     let up_buf = &*scratch.up;
     let down_buf = &*scratch.down;
-    let half_act = &*scratch.half_act;
+    let act_buf = &*scratch.act;
 
     // attn_norm: h → the activation plane, as half where only the GEMM
     // reads it.
     spans.span(cmd_buf, encoder, "pf_attn_norm")?;
-    mrs.begin_op(encoder, &[h_buf], &[half_act]);
+    mrs.begin_op(encoder, &[h_buf], &[act_buf]);
     let attn_nw = &resident.attn_nw.buffer;
     act.rms_norm(encoder, device, h_buf, attn_nw, hidden_dim, rms_eps)?;
-    mrs.end_op(&[h_buf], &[half_act]);
+    mrs.end_op(&[h_buf], &[act_buf]);
 
     // Q ∥ K ∥ V — one Concurrent set (shared src, disjoint dsts). Q alone
     // on a layer that reads another layer's KV.
@@ -244,13 +244,13 @@ fn encode_prefill_dense_layer(
     } else {
         &[q_buf]
     };
-    mrs.begin_op(encoder, &[half_act], qkv);
-    act.matmul(encoder, device, &layer.q, &resident.q_w, half_act, q_buf)?;
+    mrs.begin_op(encoder, &[act_buf], qkv);
+    act.matmul(encoder, device, &layer.q, &resident.q_w, act_buf, q_buf)?;
     if let Some(((k, v), (k_w, v_w))) = own_kv {
-        act.matmul(encoder, device, k, k_w, half_act, k_buf)?;
-        act.matmul(encoder, device, v, v_w, half_act, v_buf)?;
+        act.matmul(encoder, device, k, k_w, act_buf, k_buf)?;
+        act.matmul(encoder, device, v, v_w, act_buf, v_buf)?;
     }
-    mrs.end_op(&[half_act], qkv);
+    mrs.end_op(&[act_buf], qkv);
 
     // QKV bias / QK-norm, in place on q/k/v.
     spans.span(cmd_buf, encoder, "pf_attn_extras")?;
@@ -383,10 +383,10 @@ fn encode_prefill_dense_layer(
     let ffn_is_moe = matches!(layer.ffn, PrefillFfnMetal::Moe(_));
     spans.span(cmd_buf, encoder, "pf_ffn_norm")?;
     if resident.post_attn_w.is_none() && !ffn_is_moe {
-        mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf, half_act]);
+        mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf, act_buf]);
         let ffn_nw = &resident.ffn_nw.buffer;
         act.add_rms_norm(encoder, device, h_buf, o_buf, ffn_nw, hidden_dim, rms_eps)?;
-        mrs.end_op(&[h_buf, o_buf], &[h_buf, half_act]);
+        mrs.end_op(&[h_buf, o_buf], &[h_buf, act_buf]);
     } else {
         if resident.post_attn_w.is_none() {
             mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf, x2_buf]);
@@ -420,10 +420,10 @@ fn encode_prefill_dense_layer(
                 )?;
                 mrs.end_op(&[h_buf], &[x2_buf]);
             } else {
-                mrs.begin_op(encoder, &[h_buf], &[half_act]);
+                mrs.begin_op(encoder, &[h_buf], &[act_buf]);
                 let ffn_nw = &resident.ffn_nw.buffer;
                 act.rms_norm(encoder, device, h_buf, ffn_nw, hidden_dim, rms_eps)?;
-                mrs.end_op(&[h_buf], &[half_act]);
+                mrs.end_op(&[h_buf], &[act_buf]);
             }
         }
     }
@@ -439,22 +439,22 @@ fn encode_prefill_dense_layer(
         ) => {
             // gate ∥ up
             spans.span(cmd_buf, encoder, "pf_gate_up")?;
-            mrs.begin_op(encoder, &[half_act], &[gate_buf, up_buf]);
-            act.matmul(encoder, device, gate, gate_w, half_act, gate_buf)?;
-            act.matmul(encoder, device, up, up_w, half_act, up_buf)?;
-            mrs.end_op(&[half_act], &[gate_buf, up_buf]);
+            mrs.begin_op(encoder, &[act_buf], &[gate_buf, up_buf]);
+            act.matmul(encoder, device, gate, gate_w, act_buf, gate_buf)?;
+            act.matmul(encoder, device, up, up_w, act_buf, up_buf)?;
+            mrs.end_op(&[act_buf], &[gate_buf, up_buf]);
 
             // SwiGLU/GeGLU straight into the plane `down` reads.
             let ffn_elems = (batch * gate.rows) as u32;
             spans.span(cmd_buf, encoder, "pf_glu")?;
-            mrs.begin_op(encoder, &[gate_buf, up_buf], &[half_act]);
+            mrs.begin_op(encoder, &[gate_buf, up_buf], &[act_buf]);
             act.glu(encoder, device, gate_buf, up_buf, ffn_elems, gelu_ffn)?;
-            mrs.end_op(&[gate_buf, up_buf], &[half_act]);
+            mrs.end_op(&[gate_buf, up_buf], &[act_buf]);
 
             spans.span(cmd_buf, encoder, "pf_down")?;
-            mrs.begin_op(encoder, &[half_act], &[down_buf]);
-            act.matmul(encoder, device, down, down_w, half_act, down_buf)?;
-            mrs.end_op(&[half_act], &[down_buf]);
+            mrs.begin_op(encoder, &[act_buf], &[down_buf]);
+            act.matmul(encoder, device, down, down_w, act_buf, down_buf)?;
+            mrs.end_op(&[act_buf], &[down_buf]);
         }
         (
             PrefillFfnMetal::Moe(moe),
@@ -477,7 +477,7 @@ fn encode_prefill_dense_layer(
                 oai.as_ref(),
                 x2_buf,
                 x2_buf,
-                half_act,
+                act_buf,
                 down_buf,
                 batch,
             )?;
@@ -673,7 +673,7 @@ impl StackRun<'_> {
                 .max()
                 .unwrap_or(1),
             max_gate,
-            twins: self.twins(),
+            act: self.act_elem(),
         })
     }
 
@@ -690,9 +690,14 @@ impl StackRun<'_> {
             })
     }
 
+    /// What the run's activations are staged as.
+    fn act_elem(&self) -> ActElem {
+        ActElem::of_batch(self.batch, self.twins())
+    }
+
     /// The activation plane every step of the run stages into.
     pub(super) fn act_plane<'s>(&self, scratch: &'s PrefillScratch) -> ActPlane<'s> {
-        ActPlane::new(&scratch.half_act, self.batch, self.twins())
+        ActPlane::new(&scratch.act, self.batch, self.act_elem())
     }
 
     /// `positions` on the device, and the pipelines of the run's shape.

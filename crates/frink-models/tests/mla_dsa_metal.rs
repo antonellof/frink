@@ -5,6 +5,9 @@
 //! There the attention and the indexer ran on the CPU: ggml-metal has no
 //! kernel for rows and keys as narrow as these files'. Frink's run on the
 //! GPU, so this holds them to ggml's CPU ones (`docs/plans/mla-dsa.md`).
+//! That is with flash attention asked for, as these goldens were recorded. A
+//! default run turns it off for such rows and computes the attention on the
+//! GPU, as plain products and a softmax.
 //! In `mistral_large4_wide` and `glm_loop` they ran on the GPU in libllama too.
 //!
 //! The long golden's prompt is cut in batches of 7. Up to 8 rows every

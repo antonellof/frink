@@ -38,6 +38,12 @@ fn half(v: f32) -> f64 {
     f64::from(f16::from_f32(v).to_f32())
 }
 
+/// An activation as ggml-metal's GEMM multiplies it: rounded to half in a
+/// simdgroup tile, cut to as many bits by the tensor units.
+fn activation(v: f32) -> f64 {
+    f64::from(crate::few_row::tests::read_by_half_gemm(&[v])[0])
+}
+
 /// The divisor turns the NEOX kernel's band `i` angle, `pos /
 /// 10000^(2i/d)`, into the vision rule's, `pos / 10000^(4 (i mod
 /// d/4) / d)`: the second section's exponent restarts at 0. Without it
@@ -91,12 +97,12 @@ fn the_two_d_rope_divisors_interleave_the_frequencies() {
 /// patch's im2col row) are not whole 32-wide blocks, so the weight and
 /// the input are zero-padded. Either zero alone cancels the tail for a
 /// finite other side; both are kept so an uninitialised NaN on one side
-/// cannot reach the sum, and a pad that zeroes neither moves it. The reference rounds both sides to half
-/// (`kernel_mul_mm`'s tile) and sums in f64; an F16 weight gives the
+/// cannot reach the sum, and a pad that zeroes neither moves it. The reference takes the weight as half and
+/// the input as [`activation`] says, and sums in f64; an F16 weight gives the
 /// F32 weight's bits.
 #[test]
 #[ignore = "needs a real Metal GPU"]
-fn a_product_of_any_width_is_the_half_staged_sum() {
+fn a_product_of_any_width_is_ggml_metals_sum() {
     let Some(mut s) = session() else {
         return;
     };
@@ -118,7 +124,7 @@ fn a_product_of_any_width_is_the_half_staged_sum() {
         for t in 0..n {
             for r in 0..rows {
                 let dot: f64 = (0..cols)
-                    .map(|c| half(w[r * cols + c]) * half(x[t * cols + c]))
+                    .map(|c| half(w[r * cols + c]) * activation(x[t * cols + c]))
                     .sum();
                 want[t * rows + r] = dot + f64::from(bias[r]);
             }
@@ -163,7 +169,8 @@ fn q4_1(w: &[f32]) -> Vec<u8> {
 /// widths, against ggml-metal's tile in f64:
 ///
 /// - Q8_0 (`kernel_mul_mm_q8_0_f32`): each weight `half(q * d)`, the
-///   activation half, NOT quantized to Q8_0 as the CPU's is;
+///   activation as [`activation`] says, NOT quantized to Q8_0 as the
+///   CPU's is;
 /// - Q4_1 (`kernel_mul_mm_q4_1_f32`): the same with `half(q * d + m)`;
 /// - BF16 (`kernel_mul_mm_bf16_f32`, bfloat tiles): the weight's bf16
 ///   and the activation as `read_by_bfloat_gemm` says.
@@ -212,7 +219,7 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
             let got = s
                 .matmul(VisionWeight::Q8_0(&q), rows, cols, None, &xb, n)
                 .unwrap();
-            let want = reference(&|i| half(wq[i]), &half);
+            let want = reference(&|i| half(wq[i]), &activation);
             let d = max_diff(&s.read(&got).unwrap(), &want);
             assert!(d <= 2e-3, "Q8_0 {rows}x{cols} by {n}: max diff {d}");
 
@@ -221,7 +228,7 @@ fn a_bf16_or_quantized_product_is_ggml_metals_tile() {
             let got = s
                 .matmul(VisionWeight::Q4_1(&q), rows, cols, None, &xb, n)
                 .unwrap();
-            let want = reference(&|i| half(wq[i]), &half);
+            let want = reference(&|i| half(wq[i]), &activation);
             let d = max_diff(&s.read(&got).unwrap(), &want);
             assert!(d <= 2e-3, "Q4_1 {rows}x{cols} by {n}: max diff {d}");
         }
@@ -548,4 +555,38 @@ fn attention_sees_only_each_querys_keys() {
             assert!(diff <= 1e-3, "d {d}: max diff {diff}");
         }
     }
+}
+
+/// The tower's product has the bits of ggml-metal's plain one over the same
+/// f32 rows, on tensor units too, which cut the activations themselves.
+///
+/// Sabotage: round them wherever the weight is not BF16; red on tensor units.
+#[test]
+#[ignore = "needs a real Metal GPU"]
+fn a_tower_product_is_the_plain_product() {
+    let Some(mut s) = session() else {
+        return;
+    };
+    let (rows, cols, n) = (70usize, 96usize, 20usize);
+    let (w, x) = (values(rows * cols, 1, 1.0), values(n * cols, 2, 1.0));
+    let xb = s.upload(&x).unwrap();
+    let out = s
+        .matmul(VisionWeight::F32(&w), rows, cols, None, &xb, n)
+        .unwrap();
+    let got = s.read(&out).unwrap();
+    let l = crate::gpu::f32_mul_mm_sg_launch(&w, rows, cols, false).unwrap();
+    let mut plain = None;
+    crate::bind::testing::run(|enc, dev| {
+        let bound =
+            crate::gpu::resident_weight_buffer(dev, crate::host_copy::bytes_of(&w)).unwrap();
+        let out = crate::bind::testing::buf(dev, &vec![f32::NAN; n * rows]);
+        let x = crate::bind::testing::buf(dev, &x);
+        encode_gemm_tiles(enc, dev, &l, &bound, &x, &out, n).unwrap();
+        plain = Some(out);
+    });
+    let plain = crate::bind::testing::read(&plain.unwrap(), n * rows);
+    assert!(got
+        .iter()
+        .zip(&plain)
+        .all(|(a, b)| a.to_bits() == b.to_bits()));
 }

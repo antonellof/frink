@@ -3,7 +3,7 @@
 `resampler` projector) and the text model their decodes run through.
 
     PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_minicpmv_mmproj_fixture.py OUT
-        [--v25 | --v40 | --text | --text-qwen2 | --text-qwen3]
+        [--v25 | --v40 [--head72] | --text | --text-qwen2 | --text-qwen3]
 
 The mmproj has the keys and tensor names
 `tools/mtmd/legacy-models/minicpmv-convert-image-encoder-to-gguf.py`
@@ -26,6 +26,13 @@ The three files, one version of each kind upstream tells apart:
   * `--v25`: version 2 (MiniCPM-Llama3-V 2.5) with no query count, so 96,
     and its own markers;
   * `--v40`: version 5 (MiniCPM-V 4.0) with no query count, so 64.
+
+`--head72` gives the tower one head of 72, the real tower's width, and a
+feed-forward of 96 (#1199). ggml-metal has flash attention for it and not for 8, and a tower
+that has one head it cannot take runs the resampler's 128 without it too; and
+it multiplies a matrix under 32 columns a row at a time. The tower's matrices
+are drawn narrower by the root of their longer rows, so that the activations
+keep their size.
 
 What makes the candidate forms differ:
 
@@ -75,8 +82,9 @@ TEXT_VOCAB = [
 ]
 
 
-def write_mmproj(out_path, version, n_query, stated):
-    n_embd, n_head, n_ff, n_layer = 16, 2, 24, 2
+def write_mmproj(out_path, version, n_query, stated, head72=False):
+    n_embd, n_head, n_ff, n_layer = (72, 1, 96, 2) if head72 else (16, 2, 24, 2)
+    from_embd, from_ff = (16 / n_embd) ** 0.5, (24 / n_ff) ** 0.5
     rnd = rng_for(0x3C90 + version)
     w = gguf.GGUFWriter(out_path, "clip")
     w.add_name(f"frink-minicpmv-{version}-mmproj-fixture")
@@ -132,14 +140,14 @@ def write_mmproj(out_path, version, n_query, stated):
         p = f"v.blk.{il}."
         for proj, scale in (("attn_q", QK_SCALE), ("attn_k", QK_SCALE),
                             ("attn_v", 0.35), ("attn_out", 0.35)):
-            mat(p + proj + ".weight", rnd(n_embd, n_embd, scale=scale))
+            mat(p + proj + ".weight", rnd(n_embd, n_embd, scale=scale * from_embd))
             vec(p + proj + ".bias", rnd(n_embd))
         norm(p + "ln1", n_embd)
         norm(p + "ln2", n_embd)
         # The old converters' names: `ffn_down` is the widening matrix.
-        mat(p + "ffn_down.weight", rnd(n_ff, n_embd, scale=0.35))
+        mat(p + "ffn_down.weight", rnd(n_ff, n_embd, scale=0.35 * from_embd))
         vec(p + "ffn_down.bias", rnd(n_ff))
-        mat(p + "ffn_up.weight", rnd(n_embd, n_ff, scale=0.35))
+        mat(p + "ffn_up.weight", rnd(n_embd, n_ff, scale=0.35 * from_ff))
         vec(p + "ffn_up.bias", rnd(n_embd))
     norm("v.post_ln", n_embd)
     finish(w, out_path)
@@ -161,7 +169,7 @@ def main(argv):
     elif "--v25" in argv:
         write_mmproj(out, 2, 96, stated=False)
     elif "--v40" in argv:
-        write_mmproj(out, 5, 64, stated=False)
+        write_mmproj(out, 5, 64, stated=False, head72="--head72" in argv)
     else:
         write_mmproj(out, 3, 6, stated=True)
 

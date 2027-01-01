@@ -73,7 +73,9 @@ within 0.0081 of its CPU logits. libllama's own Metal build at the pin, in
 batches of 7 over an f16 cache, is within 0.0080 of them. The Q8_0 fixture is
 held to that Metal build, whose answer is not its CPU's (they part after one
 token): the same 32 tokens, within 0.012. libllama's Metal is itself 0.011 from
-that golden when the prompt is cut in ones.
+that golden when the prompt is cut in ones. It scores the blocks on its CPU, by
+default as well: ggml-metal's `kernel_lightning_indexer` takes keys 128 wide and
+no others, and these files' are 32. Frink scores them on the GPU.
 
 A wider batch takes ggml-metal's GEMM, which stages both sides as half, and
 these random models carry the rounding into another choice of blocks. Both were
