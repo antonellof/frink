@@ -372,6 +372,9 @@ pub mod glm5_next;
 /// time: GLM-5.3-Flash's and GLM-5.2's.
 #[cfg(feature = "metal")]
 pub mod latent_attn;
+/// RWKV-7 whole in one command buffer a batch.
+#[cfg(feature = "metal")]
+pub mod rwkv7;
 /// ZAYA1 whole in one command buffer a batch.
 #[cfg(feature = "metal")]
 pub mod zaya1;

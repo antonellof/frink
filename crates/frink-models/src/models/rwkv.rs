@@ -1,4 +1,4 @@
-//! RWKV's engine, on the host CPU: `rwkv7` ([`super::rwkv7`]) and `arwkv7`
+//! RWKV's engine, on the host CPU or whole on Metal ([`metal`]): `rwkv7` ([`super::rwkv7`]) and `arwkv7`
 //! ([`super::arwkv7`]) over the time mix they share ([`super::rwkv7_base`]).
 //! `rwkv6` and `rwkv6qwen2` have another time mix and are refused (#1242).
 //!
@@ -8,7 +8,16 @@
 //! the token before too, one for that) and a square matrix a head
 //! (`n_embd_s`), all F32 whatever the cache types say. It is a reduction over
 //! the whole prefix: it is never cut back to an earlier position, and nothing
-//! but [`forward`] writes one.
+//! but [`forward`] writes one. Where it is, on the host or on the device, is
+//! settled when the sequence starts.
+
+#[cfg(feature = "metal")]
+mod metal;
+
+use std::sync::atomic::AtomicUsize;
+#[cfg(feature = "metal")]
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
 
 use frink_core::ggml_f32::{silu_row, WKV_STEP};
 use frink_core::kernel_registry as reg;
@@ -19,6 +28,7 @@ use frink_gguf::{ShardedGguf, TensorSource};
 use super::arwkv7::{self, ARWKV7_ARCH};
 use super::rwkv7::{self, RWKV7_ARCH};
 use super::rwkv7_base::{mixed, TimeMix};
+use crate::decoder::StepFailed;
 use crate::engine::{Engine, ExpertMap, Placement};
 use crate::loader::required::{refuse, req_f32, req_u64};
 use crate::loader::LoadError;
@@ -55,7 +65,7 @@ pub struct RwkvHparams {
 pub enum Ffn {
     /// `value @ relu(key @ mixed)^2`, `mixed` with the token before.
     ChannelMix {
-        lerp: Vec<f32>,
+        lerp: Arc<[f32]>,
         key: WeightMatrix,
         value: WeightMatrix,
     },
@@ -98,13 +108,37 @@ pub struct RwkvEngine {
     layers: Vec<Layer>,
     output_norm: NormOp,
     output: WeightMatrix,
+    /// What the device run reads beside the weights, or why it cannot take
+    /// this file; built on first use.
+    #[cfg(feature = "metal")]
+    device_plan: std::sync::OnceLock<Result<metal::DevicePlan, &'static str>>,
+    /// For tests: the batch, counted from 1 over every sequence, that is
+    /// reported as failed by the device. 0 is none.
+    #[doc(hidden)]
+    pub fail_batch: AtomicUsize,
 }
 
 /// One sequence's history: a state a layer, its `conv` the rows of the token
-/// before and its `ssm` the heads' matrices.
+/// before and its `ssm` the heads' matrices. With `device` set the layers' is
+/// there, and `layers` is empty.
 pub struct RwkvState {
     n_past: usize,
     layers: Vec<RecurrentState>,
+    #[cfg(feature = "metal")]
+    device: Option<frink_metal::rwkv7::Rwkv7Device>,
+    /// Set by the batch the device did not finish, and by a device with no
+    /// room for the sequence. No batch runs after it, here or on the host.
+    failed: Option<StepFailed>,
+}
+
+impl RwkvState {
+    /// Whether the sequence runs on the device.
+    pub fn on_device(&self) -> bool {
+        #[cfg(feature = "metal")]
+        return self.device.is_some();
+        #[cfg(not(feature = "metal"))]
+        false
+    }
 }
 
 /// `rwkv7.cpp:3-11` and `arwkv7.cpp:3-11`, which read the same keys.
@@ -179,7 +213,7 @@ fn read_hparams(file: &impl TensorSource) -> Result<RwkvHparams, LoadError> {
 
 /// Reads an `rwkv7` or `arwkv7` file into its engine.
 pub fn load_rwkv_engine(file: &ShardedGguf) -> Result<RwkvEngine, LoadError> {
-    // The engine runs on the host in every build.
+    // The matrices are the host's; the device run reads them where they are.
     let _host = HostScope::new();
     let hp = read_hparams(file)?;
     let (d, top) = (hp.n_embd, Reader::top(file));
@@ -200,10 +234,15 @@ pub fn load_rwkv_engine(file: &ShardedGguf) -> Result<RwkvEngine, LoadError> {
             .collect::<Result<_, _>>()?,
         output_norm: norm(&top, "output_norm", d)?,
         output: top.mat("output", &[d, hp.n_vocab])?,
+        #[cfg(feature = "metal")]
+        device_plan: Default::default(),
+        fail_batch: AtomicUsize::new(0),
         hp,
     };
     crate::loader::assert_every_tensor_consumed(file)?;
     engine.probe_kernels();
+    #[cfg(feature = "metal")]
+    engine.probe_device_run();
     reg::seal_or_error().map_err(|e| LoadError::StrictKernels(e.to_string()))?;
     Ok(engine)
 }
@@ -230,6 +269,9 @@ fn forward(
     state: &mut RwkvState,
     want_logits: bool,
 ) -> Vec<f32> {
+    if state.failed.is_some() {
+        return Vec::new();
+    }
     let hp = &engine.hp;
     assert_eq!(start_pos, state.n_past, "a state is fed in order");
     let (n, d) = (tokens.len(), hp.n_embd);
@@ -247,10 +289,18 @@ fn forward(
         );
         x.extend(engine.tok_embd.dequant_row(t));
     }
+    state.n_past += n;
+    #[cfg(feature = "metal")]
+    if let Some(device) = &mut state.device {
+        let logits = metal::forward(engine, device, &x, want_logits);
+        return logits.unwrap_or_else(|why| {
+            state.failed = Some(StepFailed::Device(why));
+            Vec::new()
+        });
+    }
     if let Some(norm) = &engine.tok_norm {
         x = normed(norm, &x);
     }
-    state.n_past += n;
     let mut first_value = None;
     for (il, (layer, kept)) in engine.layers.iter().zip(&mut state.layers).enumerate() {
         let (time_kept, ffn_kept) = kept.conv.split_at_mut(d);
@@ -303,7 +353,38 @@ fn forward(
 }
 
 impl RwkvEngine {
-    /// Resolves every kernel the engine takes, before the registry is
+    /// Why a sequence would not run on the device this build has.
+    fn refused(&self) -> Option<&'static str> {
+        #[cfg(feature = "metal")]
+        return self.device_refusal();
+        #[cfg(not(feature = "metal"))]
+        None
+    }
+
+    /// Refuses, by what is missing, an offload that was asked for and that a
+    /// sequence would not get.
+    pub fn require_device(&self) -> Result<(), String> {
+        crate::offload::whole_on_metal("RWKV", || self.refused())
+    }
+
+    /// For tests: the same weights cut into heads of another width.
+    #[doc(hidden)]
+    pub fn with_head_size(mut self, head_size: usize) -> Self {
+        self.hp.head_size = head_size;
+        #[cfg(feature = "metal")]
+        {
+            self.device_plan = Default::default();
+        }
+        self
+    }
+
+    /// Counts a batch towards `fail_batch`, and whether this is the one.
+    #[cfg(feature = "metal")]
+    fn batch_fails(&self) -> bool {
+        self.fail_batch.load(Relaxed) > 0 && self.fail_batch.fetch_sub(1, Relaxed) == 1
+    }
+
+    /// Resolves every kernel the engine takes on the host, before the registry is
     /// sealed. Call under a [`HostScope`].
     fn probe_kernels(&self) {
         if !reg::enabled() {
@@ -322,11 +403,25 @@ impl Engine for RwkvEngine {
 
     fn new_state(&self) -> RwkvState {
         let hp = &self.hp;
-        let zeros = || RecurrentState::zeros(hp.n_shift * hp.n_embd, hp.n_embd * hp.head_size);
-        RwkvState {
+        #[cfg(feature = "metal")]
+        let (device, failed) = match metal::new_device(self) {
+            Ok(device) => (device, None),
+            Err(why) => (None, Some(StepFailed::Device(why))),
+        };
+        #[cfg(not(feature = "metal"))]
+        let failed = None;
+        let mut state = RwkvState {
             n_past: 0,
-            layers: (0..hp.n_layer).map(|_| zeros()).collect(),
+            layers: Vec::new(),
+            #[cfg(feature = "metal")]
+            device,
+            failed,
+        };
+        if !state.on_device() {
+            let zeros = |_| RecurrentState::zeros(hp.n_shift * hp.n_embd, hp.n_embd * hp.head_size);
+            state.layers = (0..hp.n_layer).map(zeros).collect();
         }
+        state
     }
 
     fn vocab_size(&self) -> usize {
@@ -334,7 +429,11 @@ impl Engine for RwkvEngine {
     }
 
     fn expert_map(&self) -> ExpertMap {
-        ExpertMap::none(Placement::host_only())
+        ExpertMap::none(Placement::whole_or_host(|| self.refused()))
+    }
+
+    fn failure<'s>(&self, state: &'s RwkvState) -> Option<&'s StepFailed> {
+        state.failed.as_ref()
     }
 
     fn widest_layer_macs(&self) -> Option<usize> {
@@ -362,6 +461,9 @@ impl Engine for RwkvEngine {
             last = frink_core::par::decode_step(self.widest_layer_macs(), || {
                 forward(self, chunk, pos, state, i + 1 == n_chunks)
             });
+            if state.failed.is_some() {
+                return Vec::new();
+            }
         }
         last
     }
