@@ -253,6 +253,7 @@ inkling2_bf16_tiny                       match                        make_inkli
 inkling2_loop_metal_tiny                 match                        make_inkling2_fixture.py OUT --metal
 inkling2_chat_tiny                       match                        make_inkling2_fixture.py OUT --chat  # inkling2 with the block markers in its vocabulary, for the served reasoning count (#753)
 inkling2_loop_tiny                       match                        make_inkling2_fixture.py OUT --loop
+inkling2_loop_wide_tiny                  match                        make_inkling2_fixture.py OUT --wide
 inkling2_q8_tiny                         match                        make_inkling2_fixture.py OUT --q8
 inkling2_tiny                            match                        make_inkling2_fixture.py OUT
 deepseek32_mtp_tiny                      match                        make_glm_dsa_fixture.py OUT --deepseek32 --mtp

@@ -11,6 +11,7 @@ use frink_core::weight_matrix::WeightMatrix;
 use frink_core::{ggml_bf16, ggml_f32};
 
 use super::{AttnInputs, Inkling2Engine, Inkling2Layer, Inkling2State, SlotState};
+use crate::engine::Engine;
 use crate::models::inkling2_loop::{LoopLayer, CTRL_FFN, CTRL_Q};
 
 /// The eps of every weightless norm in the graph: the depth mix and the
@@ -441,43 +442,66 @@ pub(crate) struct Step {
 /// of this many tokens, the last one shorter.
 pub(crate) const N_UBATCH: usize = 512;
 
-/// One token of a `batch`-token ubatch: `inkling2`'s layer walk
-/// (`:470-481`), or the loop's (`inkling2-loop.cpp:76-123`) when the
-/// engine has a core. A decode step is a ubatch of one.
-pub(crate) fn forward_token(
+/// `tokens` as one ubatch from `start_pos`, at most [`N_UBATCH`] of them:
+/// `inkling2`'s layer walk (`:470-481`), or the loop's
+/// (`inkling2-loop.cpp:76-123`) when the engine has a core. The last
+/// token's logits. A decode step is a ubatch of one.
+///
+/// On the device, when the request's state lives there (#746), it is one
+/// batch, every product through the kernel ggml-metal takes for its rows.
+/// On the host the tokens run one by one: a batch there changes only the
+/// kernel the small F32 products take ([`Step::batch`]).
+pub(crate) fn forward_ubatch(
     engine: &Inkling2Engine,
-    token_id: usize,
-    pos: usize,
-    batch: usize,
+    tokens: &[usize],
+    start_pos: usize,
     state: &mut Inkling2State,
 ) -> Vec<f32> {
-    assert!(
-        token_id < engine.hp.n_vocab,
-        "token {token_id} is outside the {}-token vocabulary",
-        engine.hp.n_vocab
-    );
-    debug_assert_eq!(pos, state.n_past, "positions are the cache's own order");
-    let tau = log_scale(pos, engine.hp.log_scale_floor, engine.hp.log_scale_alpha);
-    // The device run, when this request's state lives on the device
-    // (#746); the batch decides only the host's F32 kernels.
-    #[cfg(feature = "metal")]
-    if let Some(logits) = super::metal::forward(engine, state, token_id, tau) {
-        state.n_past += 1;
-        return logits;
+    let hp = &engine.hp;
+    // Not to be sampled from: `Engine::failure` says why.
+    let nothing = || vec![0.0; hp.n_vocab];
+    if state.failed.is_some() || tokens.is_empty() {
+        return nothing();
     }
-    let exec = super::walk::HostExec {
-        engine,
-        slots: &mut state.slots,
-        step: Step {
-            tau,
-            batch,
-            graph: engine.attn_graph(batch),
-        },
-        msgs: Vec::new(),
-    };
-    let logits = super::walk::run_token(engine, exec, token_id);
-    state.n_past += 1;
-    logits
+    for &t in tokens {
+        assert!(
+            t < hp.n_vocab,
+            "token {t} is outside the {}-token vocabulary",
+            hp.n_vocab
+        );
+    }
+    debug_assert_eq!(start_pos, state.n_past, "positions are the cache's order");
+    #[cfg(feature = "metal")]
+    match super::metal::forward(engine, state, tokens) {
+        Ok(Some(logits)) => {
+            state.n_past += tokens.len();
+            return logits;
+        }
+        Ok(None) => {}
+        Err(why) => {
+            state.failed = Some(crate::decoder::StepFailed::Device(why));
+            return nothing();
+        }
+    }
+    let batch = tokens.len();
+    let mut last = Vec::new();
+    for &token in tokens {
+        let exec = super::walk::HostExec {
+            engine,
+            step: Step {
+                tau: log_scale(state.n_past, hp.log_scale_floor, hp.log_scale_alpha),
+                batch,
+                graph: engine.attn_graph(batch),
+            },
+            slots: &mut state.slots,
+            msgs: Vec::new(),
+        };
+        last = frink_core::par::decode_step(engine.widest_layer_macs(), || {
+            super::walk::run_batch(engine, exec, &[token])
+        });
+        state.n_past += 1;
+    }
+    last
 }
 
 #[cfg(test)]

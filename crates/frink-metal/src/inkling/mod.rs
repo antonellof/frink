@@ -1,4 +1,5 @@
-//! Inkling 2's decode step whole on the device (#746).
+//! Inkling 2 whole on the device (#746), a batch of tokens at a time
+//! (#1191).
 //!
 //! Before this, a decode token of `inkling2_loop` (Inkling-2-Mini)
 //! round-tripped to the host many times per layer: every quantized
@@ -6,31 +7,35 @@
 //! the slot's whole f16 K/V per call, and the short convolutions, the
 //! depth mix, the MoE routing and the loop controllers ran on the CPU
 //! between them. This module keeps the request's state on the device and
-//! encodes the token into ONE command buffer with one wait:
+//! encodes a batch, of which a decode token is one of one row, into ONE
+//! command buffer with one wait:
 //!
 //! - [`InklingDevice`] holds each cache slot's K/V mirror
 //!   ([`MetalKvBuffers`], f16, appended on the device) and its four
-//!   conv histories, a pool of activation rows, and the scratch.
-//! - [`InklingRun`] is one token: [`InklingRun::embed`], then
+//!   conv histories, a pool of activations, and the scratch.
+//! - [`InklingRun`] is one batch: [`InklingRun::embed`], then
 //!   [`InklingRun::layer`] per cache slot in the engine's walk order
 //!   (with [`InklingRun::messages`] before a looped pass's layers), then
 //!   [`InklingRun::finish`], which encodes the output, commits, waits
-//!   once and returns the logits.
+//!   once and returns the last token's logits.
 //!
 //! The walk itself (which slot runs which layer, the residual blocks,
 //! the loop's passes and banks) stays in the engine, generic over where
 //! a layer runs, so the host and the device take the same walk (ADR
-//! 0004). An activation is a [`Row`] of the pool here and a `Vec<f32>`
-//! there; rows are written once and never reused within a token, so a
-//! block or bank keeps a row by its index.
+//! 0004). An activation is a [`Row`] of the pool here ([`pool`]) and a
+//! `Vec<f32>` there.
 //!
-//! The kernels: the quantized and F32 products are the crate's matvecs
-//! and `mul_mv_id`; the attention is the wide FA-vec decode kernel with
-//! the relative-bias table (`FaRelBias`); the norms, the gate's
-//! sigmoid, the embedding gather and the softcap are the crate's; the
-//! ops only this graph has are [`kernels`].
+//! The kernels: every product goes through the crate's own encoders,
+//! which take the kernel ggml-metal would for the batch
+//! ([`crate::few_row`]), the attention's two among them ([`attend`]);
+//! where those round nothing the attention is the wide FA-vec decode
+//! kernel with the relative-bias table (`FaRelBias`). The norms, the
+//! gate's sigmoid, the embedding gather and the softcap are the crate's;
+//! the ops only this graph has are [`kernels`].
 
+mod attend;
 mod kernels;
+mod pool;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -41,15 +46,13 @@ use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
 
 use crate::attn::{MetalKvBuffers, MetalKvDtype};
 use crate::embd::EmbdKind;
-use crate::gpu::{shared_metal, MatvecLaunch, MetalError};
+use crate::few_row::{id_path, IdOp, IdPath};
+use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
 
-pub use run::InklingRun;
+pub use pool::{Row, RowPool};
+pub use run::{InklingFailed, InklingRun};
 
 type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
-
-/// An activation row of the run's pool: `n_embd` floats.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Row(u32);
 
 /// The model-wide shapes and constants the run sizes its buffers from
 /// and every layer is checked against.
@@ -60,9 +63,11 @@ pub struct InklingSpec {
     pub n_conv: usize,
     /// `attention.relative_length`.
     pub n_rel: usize,
-    /// Per cache slot: `(n_head, n_head_kv, head_dim, extent)` of the
-    /// layer the slot runs.
+    /// Per cache slot: the attention of the layer the slot runs.
     pub slots: Vec<SlotShape>,
+    /// The activations alive at once in the engine's walk
+    /// ([`RowPool::peak`]).
+    pub activations: usize,
     pub n_expert: usize,
     pub max_top_k: usize,
     pub max_ff: usize,
@@ -94,17 +99,13 @@ pub struct SlotShape {
     pub n_head_kv: usize,
     pub head_dim: usize,
     pub extent: usize,
+    /// The sliding window, on a sliding layer.
+    pub window: Option<usize>,
 }
 
 impl InklingSpec {
     fn max_by(&self, f: impl Fn(&SlotShape) -> usize) -> usize {
         self.slots.iter().map(f).max().unwrap_or(0)
-    }
-
-    /// Activation rows one token writes: the embedding, then two per
-    /// layer visit (the FFN input and the layer output).
-    fn pool_rows(&self) -> usize {
-        1 + 2 * self.slots.len()
     }
 }
 
@@ -120,8 +121,8 @@ pub enum InklingInputs<'a> {
         q_norm: &'a [f32],
         k_norm: &'a [f32],
         v_norm: &'a [f32],
-        k_conv_proj: MatvecLaunch<'a>,
-        v_conv_proj: MatvecLaunch<'a>,
+        k_conv_proj: MulMmSgLaunch<'a>,
+        v_conv_proj: MulMmSgLaunch<'a>,
     },
 }
 
@@ -143,18 +144,16 @@ pub struct InklingExperts<'a> {
 /// token, borrowing its weights.
 pub struct InklingLayerMetal<'a> {
     pub is_swa: bool,
-    /// The sliding window, on a sliding layer.
-    pub window: Option<usize>,
     /// The first layer of a residual block (`ip % attn_res.block_size`).
     pub block_start: bool,
     pub inputs: InklingInputs<'a>,
-    pub wq: MatvecLaunch<'a>,
-    pub wk: MatvecLaunch<'a>,
-    pub wv: MatvecLaunch<'a>,
-    pub wo: MatvecLaunch<'a>,
-    pub w_gate: MatvecLaunch<'a>,
-    pub sink_proj: MatvecLaunch<'a>,
-    pub rel: MatvecLaunch<'a>,
+    pub wq: MulMmSgLaunch<'a>,
+    pub wk: MulMmSgLaunch<'a>,
+    pub wv: MulMmSgLaunch<'a>,
+    pub wo: MulMmSgLaunch<'a>,
+    pub w_gate: MulMmSgLaunch<'a>,
+    pub sink_proj: MulMmSgLaunch<'a>,
+    pub rel: MulMmSgLaunch<'a>,
     /// `[n_head, head_dim]`.
     pub q_clip: &'a [f32],
     /// `[n_head, n_rel]`.
@@ -169,7 +168,7 @@ pub struct InklingLayerMetal<'a> {
     pub ffn_res_query: &'a [f32],
     pub ffn_norm: &'a [f32],
     /// `ffn_gate_inp`, F32.
-    pub router: MatvecLaunch<'a>,
+    pub router: MulMmSgLaunch<'a>,
     pub exp_probs_b: Option<&'a [f32]>,
     pub experts: InklingExperts<'a>,
     pub top_k: usize,
@@ -183,9 +182,9 @@ pub struct InklingLayerMetal<'a> {
 /// `[n_embd, rank]`.
 pub struct InklingLoopMetal<'a> {
     pub msg_query: &'a [f32],
-    pub down: [MatvecLaunch<'a>; 4],
-    pub gain: [MatvecLaunch<'a>; 4],
-    pub forget: [MatvecLaunch<'a>; 4],
+    pub down: [MulMmSgLaunch<'a>; 4],
+    pub gain: [MulMmSgLaunch<'a>; 4],
+    pub forget: [MulMmSgLaunch<'a>; 4],
 }
 
 /// The embedding and the output head.
@@ -194,18 +193,14 @@ pub struct InklingHeadMetal<'a> {
     pub tok_embd_kind: EmbdKind,
     pub tok_embd_row_bytes: usize,
     pub tok_norm: &'a [f32],
-    pub output: MatvecLaunch<'a>,
+    pub output: MulMmSgLaunch<'a>,
     pub output_norm: &'a [f32],
     pub output_res_query: &'a [f32],
 }
 
-fn cols(m: &MatvecLaunch<'_>) -> usize {
-    m.row_bytes / m.block_bytes * m.block_elems
-}
-
 /// Whether `m` is `rows x cols`.
-fn is_shape(m: &MatvecLaunch<'_>, rows: usize, c: usize) -> bool {
-    m.rows == rows && cols(m) == c && m.weights.len() == rows * m.row_bytes
+fn is_shape(m: &MulMmSgLaunch<'_>, rows: usize, c: usize) -> bool {
+    m.rows == rows && m.cols() == c && m.weights.len() == rows * m.row_bytes
 }
 
 impl InklingLayerMetal<'_> {
@@ -218,11 +213,15 @@ impl InklingLayerMetal<'_> {
             n_head_kv,
             head_dim: hd,
             extent,
+            window,
         } = *shape;
         let (q_w, kv_w) = (n_head * hd, n_head_kv * hd);
         let refuse = |what: &'static str| Err(MetalError::Unsupported(what));
         if !matches!(hd, 128 | 256 | 512) {
             return refuse("inkling head width (FA-vec bias kernel: 128, 256, 512)");
+        }
+        if window.is_some() != self.is_swa || window == Some(0) {
+            return refuse("inkling sliding window");
         }
         if n_head_kv == 0 || !n_head.is_multiple_of(n_head_kv) || extent == 0 {
             return refuse("inkling head counts or relative extent");
@@ -279,9 +278,12 @@ impl InklingLayerMetal<'_> {
         }
         let e = &self.experts;
         let ff = e.n_ff;
-        let id_ok = |k: &str| crate::gpu::moe_packed_mul_mv_id_supported(k, k, k);
+        let id_ok = |k: &str| {
+            crate::gpu::moe_packed_mul_mv_id_supported(k, k, k)
+                && crate::gpu::mul_mm_id_meta(k).is_some()
+        };
         if !(is_shape(&self.router, spec.n_expert, n)
-            && self.router.fn_name == "f32_matvec"
+            && self.router.fn_name == "f32_mul_mm_sg"
             && self.exp_probs_b.is_none_or(|b| b.len() == spec.n_expert)
             && self.top_k >= 1
             && self.top_k <= spec.max_top_k
@@ -299,8 +301,27 @@ impl InklingLayerMetal<'_> {
         {
             return refuse("inkling experts");
         }
+        // A prompt's experts go through the routed GEMM, whose slot lists
+        // are made for some counts only.
+        let longest = IdOp {
+            tokens: usize::MAX,
+            experts: spec.n_expert,
+        };
+        if id_paths(e, n, longest).contains(&IdPath::Gemm)
+            && !crate::gpu::routed_gemm_lists(self.top_k)
+        {
+            return refuse("inkling experts a token (the routed GEMM lists 2, 4, 6, 8 or 10)");
+        }
         Ok(())
     }
+}
+
+/// The kernels of the gate/up and the down product.
+fn id_paths(e: &InklingExperts<'_>, n_embd: usize, op: IdOp) -> [IdPath; 2] {
+    [
+        id_path(e.gate_up_kind, n_embd, op),
+        id_path(e.down_kind, e.n_ff, op),
+    ]
 }
 
 fn plane_cols(kind: &str, row_bytes: usize) -> Option<usize> {
@@ -351,10 +372,19 @@ pub(crate) struct SlotDevice {
     pub(crate) conv: [Buf; 4],
 }
 
-/// The scratch one token reuses layer after layer. A serial encoder
+/// The scratch one batch reuses layer after layer. A serial encoder
 /// orders every dispatch after the one before it, so a buffer is free
-/// again as soon as the next layer starts.
+/// again as soon as the next layer starts. Every buffer holds `rows`
+/// tokens' values, those with several rows a token (`inp`, `ctl`, `msgs`)
+/// as `[j][token][n_embd]`.
 pub(crate) struct Scratch {
+    pub(crate) rows: usize,
+    /// The activations, `[place][token][n_embd]`.
+    pub(crate) pool: Buf,
+    /// The token ids.
+    pub(crate) tokens: Buf,
+    /// What the GEMM's attention needs, in a batch that takes it.
+    pub(crate) attend: Option<attend::AttendScratch>,
     pub(crate) inp: Buf,
     pub(crate) ctl: Buf,
     pub(crate) msgs: Buf,
@@ -375,6 +405,8 @@ pub(crate) struct Scratch {
     pub(crate) r: Buf,
     pub(crate) sinks: Buf,
     pub(crate) gate: Buf,
+    /// The relative table before the sinks, where the GEMM multiplies it.
+    pub(crate) rel: Buf,
     pub(crate) table: Buf,
     pub(crate) attn: Buf,
     pub(crate) o: Buf,
@@ -384,6 +416,9 @@ pub(crate) struct Scratch {
     pub(crate) xn: Buf,
     pub(crate) logits_e: Buf,
     pub(crate) ids: Buf,
+    /// The routed GEMM's tiles and each expert's slots.
+    pub(crate) tiles: Buf,
+    pub(crate) lists: Buf,
     pub(crate) w: Buf,
     pub(crate) gu: Buf,
     pub(crate) act: Buf,
@@ -392,6 +427,8 @@ pub(crate) struct Scratch {
     pub(crate) ffn: Buf,
     pub(crate) e: Buf,
     pub(crate) logits: Buf,
+    /// Bytes of all of these but `attend`.
+    pub(crate) bytes: usize,
     /// Zeros, one per head: the graph's zero sinks (the sink logit is
     /// folded into the bias, `inkling2.cpp:376-386`).
     pub(crate) zero_sinks: Buf,
@@ -399,13 +436,12 @@ pub(crate) struct Scratch {
     pub(crate) ones: Buf,
 }
 
-/// A request's state on the device: the cache slots, the activation
-/// pool and the scratch. Built by [`InklingDevice::new`] from the spec;
-/// every token of the request runs through [`InklingRun`].
+/// A request's state on the device: the cache slots and the scratch of
+/// the last batch. Built by [`InklingDevice::new`] from the spec; every
+/// token of the request runs through [`InklingRun`].
 pub struct InklingDevice {
     pub(crate) spec: InklingSpec,
     pub(crate) slots: Vec<SlotDevice>,
-    pub(crate) pool: Buf,
     pub(crate) scratch: Scratch,
 }
 
@@ -479,61 +515,28 @@ impl InklingDevice {
         if slots.iter().any(|s| s.kv.dtype() != MetalKvDtype::F16) {
             return Err(MetalError::Unsupported("inkling K/V store not f16"));
         }
-        let q_w = spec.max_by(|s| s.n_head * s.head_dim);
-        let kv_w = spec.max_by(|s| s.n_head_kv * s.head_dim);
-        let heads = spec.max_by(|s| s.n_head);
-        let table = spec.max_by(|s| s.n_head * (s.extent + 1));
-        let hd = spec.max_by(|s| s.head_dim);
-        let (k, ff) = (spec.max_top_k, spec.max_ff);
-        let z = |floats: usize| zeroed(dev, floats);
-        let scratch = Scratch {
-            inp: z(3 * n)?,
-            ctl: z(3 * n)?,
-            msgs: z(4 * n)?,
-            g2: z(2 * n)?,
-            gr: z(spec.gate_rank)?,
-            gain: z(n)?,
-            forget: z(n)?,
-            qin: z(n)?,
-            kin: z(n)?,
-            vin: z(n)?,
-            kdyn: z(spec.max_dyn)?,
-            vdyn: z(spec.max_dyn)?,
-            q: z(q_w)?,
-            kraw: z(kv_w)?,
-            vraw: z(kv_w)?,
-            k: z(kv_w)?,
-            v: z(kv_w)?,
-            r: z(heads * spec.n_rel)?,
-            sinks: z(heads)?,
-            gate: z(q_w)?,
-            table: z(table)?,
-            attn: z(q_w)?,
-            o: z(n)?,
-            ao: z(n)?,
-            xm: z(n)?,
-            xc: z(n)?,
-            xn: z(n)?,
-            logits_e: z(spec.n_expert)?,
-            ids: z(k)?,
-            w: z(k)?,
-            gu: z(k * 2 * ff)?,
-            act: z(k * ff)?,
-            eo: z(k * n)?,
-            moe: z(n)?,
-            ffn: z(n)?,
-            e: z(n)?,
-            logits: z(spec.n_vocab_padded)?,
-            zero_sinks: z(heads)?,
-            ones: filled(dev, n.max(hd), 1.0)?,
-        };
-        let pool = z(spec.pool_rows() * n)?;
+        let scratch = Scratch::new(dev, &spec, 1)?;
         Ok(Self {
             spec,
             slots,
-            pool,
             scratch,
         })
+    }
+
+    /// Bytes of everything the request holds on the device: the caches as
+    /// allocated, the conv histories, and the last batch's scratch.
+    pub fn bytes(&self) -> usize {
+        let slots = self.slots.iter().map(|s| {
+            let conv: usize = s.conv.iter().map(|b| b.length()).sum();
+            s.kv.k.length() + s.kv.v.length() + conv
+        });
+        slots.sum::<usize>() + self.scratch.bytes + self.attention_bytes()
+    }
+
+    /// The part of [`Self::bytes`] that is the attention's own scratch: the
+    /// scores and the transposed values of a prompt's batch.
+    pub fn attention_bytes(&self) -> usize {
+        self.scratch.attend.as_ref().map_or(0, |a| a.bytes())
     }
 
     pub fn spec(&self) -> &InklingSpec {
@@ -566,8 +569,102 @@ impl InklingDevice {
         (k.to_vec(), v.to_vec(), conv)
     }
 
-    /// Room for one more token in every slot.
-    fn reserve_one(&mut self) -> Result<(), MetalError> {
-        self.slots.iter_mut().try_for_each(|s| s.kv.reserve(1))
+    /// Room for `rows` more tokens in every slot, and the scratch for a
+    /// batch of them: the last batch's where it fits, else its own, so a
+    /// decode token does not keep a prompt's.
+    fn reserve(&mut self, rows: usize) -> Result<(), MetalError> {
+        let dev = &shared_metal()?.device;
+        let pos = self.seq_len();
+        self.slots.iter_mut().try_for_each(|s| s.kv.reserve(rows))?;
+        if self.scratch.rows != rows {
+            self.scratch = Scratch::new(dev, &self.spec, rows)?;
+        }
+        let mut gemm = false;
+        for s in &self.spec.slots {
+            gemm |= attend::takes_gemm(s.head_dim, pos + rows, rows)?;
+        }
+        if gemm {
+            let need = attend::floats(&self.spec.slots, pos, rows);
+            if !self.scratch.attend.as_ref().is_some_and(|a| a.holds(need)) {
+                // The old one goes first: both are large.
+                self.scratch.attend = None;
+                self.scratch.attend = Some(attend::AttendScratch::new(dev, need)?);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Scratch {
+    fn new(
+        dev: &Retained<ProtocolObject<dyn MTLDevice>>,
+        spec: &InklingSpec,
+        rows: usize,
+    ) -> Result<Self, MetalError> {
+        let n = spec.n_embd;
+        let q_w = spec.max_by(|s| s.n_head * s.head_dim);
+        let kv_w = spec.max_by(|s| s.n_head_kv * s.head_dim);
+        let heads = spec.max_by(|s| s.n_head);
+        let table = spec.max_by(|s| s.n_head * (s.extent + 1));
+        let hd = spec.max_by(|s| s.head_dim);
+        let (k, ff) = (spec.max_top_k, spec.max_ff);
+        let bytes = std::cell::Cell::new(0);
+        let once = |floats: usize| {
+            let buf = zeroed(dev, floats)?;
+            bytes.set(bytes.get() + buf.length());
+            Ok::<_, MetalError>(buf)
+        };
+        let z = |floats: usize| once(rows * floats);
+        let ones = filled(dev, n.max(hd), 1.0)?;
+        bytes.set(ones.length());
+        Ok(Self {
+            rows,
+            pool: z(spec.activations * n)?,
+            tokens: z(1)?,
+            attend: None,
+            inp: z(3 * n)?,
+            ctl: z(3 * n)?,
+            msgs: z(4 * n)?,
+            g2: z(2 * n)?,
+            gr: z(spec.gate_rank)?,
+            gain: z(n)?,
+            forget: z(n)?,
+            qin: z(n)?,
+            kin: z(n)?,
+            vin: z(n)?,
+            kdyn: z(spec.max_dyn)?,
+            vdyn: z(spec.max_dyn)?,
+            q: z(q_w)?,
+            kraw: z(kv_w)?,
+            vraw: z(kv_w)?,
+            k: z(kv_w)?,
+            v: z(kv_w)?,
+            r: z(heads * spec.n_rel)?,
+            sinks: z(heads)?,
+            gate: z(q_w)?,
+            rel: z(table)?,
+            table: z(table)?,
+            attn: z(q_w)?,
+            o: z(n)?,
+            ao: z(n)?,
+            xm: z(n)?,
+            xc: z(n)?,
+            xn: z(n)?,
+            logits_e: z(spec.n_expert)?,
+            ids: z(k)?,
+            tiles: once(crate::gpu::mm_id_tpe_words(rows * k, spec.n_expert))?,
+            lists: z(spec.n_expert)?,
+            w: z(k)?,
+            gu: z(k * 2 * ff)?,
+            act: z(k * ff)?,
+            eo: z(k * n)?,
+            moe: z(n)?,
+            ffn: z(n)?,
+            e: z(n)?,
+            logits: once(spec.n_vocab_padded)?,
+            zero_sinks: once(heads)?,
+            ones,
+            bytes: bytes.get(),
+        })
     }
 }
