@@ -359,6 +359,7 @@ pub(crate) fn run_generation_emit(
         Model::Inkling2(m) => on_engine!(m, m.bos_id),
         Model::Deepseek4(m) => on_engine!(m, m.bos_id),
         Model::Nemochonk(m) => on_engine!(m, m.bos_id),
+        Model::Zaya1(m) => on_engine!(m, m.bos_id),
         Model::Qwen4exp(Qwen4expModel {
             loaded: m, draft, ..
         }) => {

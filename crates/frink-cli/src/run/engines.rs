@@ -98,6 +98,28 @@ pub(super) fn run_nemochonk_infer(
     })
 }
 
+/// ZAYA1 (`zaya1`) via [`frink_models::Zaya1Engine`], on the
+/// host, its experts streamed when the budget says so.
+pub(super) fn run_zaya1_infer(
+    args: InferArgs,
+    path: &Path,
+    file: &ShardedGguf,
+) -> anyhow::Result<()> {
+    let budget = super::expert_cache_budget(file, None)?;
+    run_token_engine(args, path, file, "ZAYA1", |path, args| {
+        let served = frink_models::load_zaya1_engine_from_path(path, budget)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Zaya1(engine) = served else {
+            anyhow::bail!("expected ServedEngine::Zaya1");
+        };
+        let mut engine = *engine;
+        engine.kv_dtype = frink_models::engine_kv_dtype("ZAYA1", super::host_kv_types_for(args)?)
+            .map_err(anyhow::Error::msg)?;
+        engine.flash_attn = super::flash_attn_for(args)?;
+        Ok(engine)
+    })
+}
+
 /// T5 (`t5`) via [`frink_models::T5Engine`]: the prompt goes to the
 /// encoder, and the decoder answers from its own start token.
 pub(super) fn run_t5_infer(args: InferArgs, path: &Path, file: &ShardedGguf) -> anyhow::Result<()> {

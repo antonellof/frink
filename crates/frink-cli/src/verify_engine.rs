@@ -327,6 +327,7 @@ fn forced_logits(
             Ok(SelectedEngineKind::Inkling2
                 | SelectedEngineKind::Deepseek4
                 | SelectedEngineKind::Nemochonk
+                | SelectedEngineKind::Zaya1
                 | SelectedEngineKind::Qwen4exp
                 | SelectedEngineKind::Glm5Next
                 | SelectedEngineKind::EncoderDecoder
@@ -391,6 +392,18 @@ fn forced_logits(
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let ServedEngine::Nemochonk(engine) = served else {
             anyhow::bail!("expected NemochonkEngine for a nemochonk checkpoint");
+        };
+        let mut engine = *engine;
+        engine.flash_attn = flash_attn;
+        return engine_rows(&engine, prompt, forced);
+    }
+    // And ZAYA1.
+    if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Zaya1)) {
+        let budget = crate::run::expert_cache_budget(file, None)?;
+        let served = frink_models::load_zaya1_engine_from_path(path, budget)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Zaya1(engine) = served else {
+            anyhow::bail!("expected Zaya1Engine for a zaya1 checkpoint");
         };
         let mut engine = *engine;
         engine.flash_attn = flash_attn;
@@ -635,7 +648,7 @@ mod tests {
 
     #[test]
     fn an_engine_without_a_device_path_ran_on_the_cpu() {
-        for arch in ["nemochonk", "deepseek41"] {
+        for arch in ["nemochonk", "zaya1", "deepseek41"] {
             assert_eq!(backend_for(arch, Backend::Metal), Backend::Cpu, "{arch}");
         }
         assert_eq!(backend_for("deepseek4", Backend::Metal), Backend::Metal);

@@ -140,14 +140,42 @@ impl StoredTensorSpecs {
             ..self.spec
         }
     }
+
+    /// The first and the second half of every expert's rows: the gate and
+    /// the up projection of a fused `ffn_gate_up_exps`, as
+    /// `build_moe_ffn` views them (`llama-graph.cpp:2740-2743`).
+    pub(super) fn halves(self) -> [Self; 2] {
+        assert!(
+            self.spec.rows.is_multiple_of(2),
+            "a gate and an up row each"
+        );
+        let len = self.spec.len / 2;
+        [0, len].map(|from| Self {
+            shard: self.shard,
+            per_expert: self
+                .per_expert
+                .iter()
+                .map(|&(at, _)| (at + from as u64, len))
+                .collect(),
+            spec: StoredMatrixSpec {
+                len,
+                rows: self.spec.rows / 2,
+                ..self.spec
+            },
+            scales: self.scales.clone(),
+        })
+    }
 }
 
-/// Whether the store can hold `t`: one of a layer's three routed-expert
-/// tensors, quantized. The names are the ones the loaders hand
+/// Whether the store can hold `t` of an `arch` file: one of a layer's three
+/// routed-expert tensors, quantized, or the gate and up in one tensor where
+/// the engine reads it through the store (`RoutedExperts::load_fused_layer`). The names are the ones the loaders hand
 /// [`stored_expert_specs`], which decides by the same dtypes.
-pub(crate) fn is_streamable_expert(t: &frink_gguf::TensorInfo) -> bool {
+pub(crate) fn is_streamable_expert(arch: &str, t: &frink_gguf::TensorInfo) -> bool {
+    let fused = (arch == crate::models::zaya1::ZAYA1_ARCH).then_some("gate_up");
     ["gate", "up", "down"]
-        .iter()
+        .into_iter()
+        .chain(fused)
         .any(|m| t.name.ends_with(&format!(".ffn_{m}_exps.weight")))
         && quant_kind_for(t.dtype).is_some()
 }

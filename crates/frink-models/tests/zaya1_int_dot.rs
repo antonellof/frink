@@ -22,7 +22,10 @@ fn a_quantized_decode_is_llama_cpps_to_the_bit() {
         frink_core::weight_matrix::cpu_int_dot_enabled(),
         "the switch was read before this test set it"
     );
-    let (engine, g) = (common::zaya1::load("zaya1_q8", true), read_golden("zaya1_q8"));
+    let (engine, g) = (
+        common::zaya1::load("zaya1_q8", true),
+        read_golden("zaya1_q8"),
+    );
     for batches in [vec![g.prompt.len()], vec![1; g.prompt.len()]] {
         let rows = greedy_of("zaya1_q8", &engine, &g.prompt, &batches, STEPS);
         let worst = rows

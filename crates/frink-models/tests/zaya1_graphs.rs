@@ -11,9 +11,8 @@
 
 mod common;
 use common::engine_golden::{cut, greedy_of, read_golden, Golden, STEPS};
-use common::zaya1::load;
-use common::{argmax, graph_fixture_path, worst_vs};
-use frink_models::load_zaya1_engine_from_path;
+use common::zaya1::{load, open, streamed};
+use common::{argmax, worst_vs};
 
 /// A golden, its file, whether its cache is F16, and the two limits.
 type Case = (&'static str, &'static str, bool, f32, f32);
@@ -81,6 +80,22 @@ fn libllamas_own_batches_are_llama_cpps_answer() {
     }
 }
 
+/// Experts read through a store of a few slots, their gate and up two halves
+/// of one tensor, answer as the resident ones do. The goldens above are the
+/// resident file's.
+#[test]
+fn streamed_experts_answer_as_resident_ones() {
+    let resident = streamed("zaya1_q8", None);
+    let small = streamed("zaya1_q8", Some(1 << 14));
+    assert!(resident.expert_store().is_none());
+    let store = small.expert_store().expect("the experts are streamed");
+    assert_eq!(small.routed_expert_bytes(), resident.routed_expert_bytes());
+    let prompt = read_golden("zaya1_long").prompt;
+    let rows = |e| greedy_of("zaya1_q8", e, &prompt, &[prompt.len()], 8);
+    assert_eq!(rows(&small), rows(&resident));
+    assert!(store.stats().bytes_read > 0);
+}
+
 /// What `load_arch_hparams` throws on (`zaya1.cpp:10-18`); libllama refuses
 /// both files (`tools/oracle/fixtures.tsv`).
 #[test]
@@ -89,11 +104,7 @@ fn what_llama_cpp_throws_on_is_refused_by_name() {
         ("zaya1_three_taps", "ssm.conv_kernel", "zaya1.cpp:10"),
         ("zaya1_two_experts", "expert_used_count", "zaya1.cpp:15"),
     ] {
-        let path = graph_fixture_path(name);
-        let why = load_zaya1_engine_from_path(std::path::Path::new(&path))
-            .err()
-            .expect(name)
-            .to_string();
+        let why = open(name, None).err().expect(name).to_string();
         assert!(why.contains(key) && why.contains(line), "{name}: {why}");
     }
 }

@@ -10,6 +10,8 @@
 //! (`deepseek4`, on the CPU or Metal),
 //! [`frink_models::load_nemochonk_engine_from_path`] for Mistral 5
 //! (`nemochonk`, on the CPU),
+//! [`frink_models::load_zaya1_engine_from_path`] for ZAYA1
+//! (`zaya1`, on the CPU),
 //! [`frink_models::load_qwen4exp_engine_from_path`] for Qwen4
 //! (`qwen4exp`, on the CPU or Metal),
 //! [`frink_models::load_glm5_next_engine_from_path`] for GLM-5.3-Flash
@@ -49,9 +51,10 @@ use frink_models::{
     deepseek_v4_pro, glm_5_2, kimi_k3, load_deepseek4_engine_from_path,
     load_gemma4_engine_from_path, load_glm5_next_engine_from_path, load_inkling2_engine_from_path,
     load_mla_dsa_engine_from_path, load_mla_engine_from_path, load_nemochonk_engine_from_path,
-    load_qwen4exp_engine_from_path, select_engine_kind, Decoder, Deepseek4Engine, Gemma4Engine,
-    Glm5NextEngine, Inkling2Engine, KimiEngine, MlaDsaEngine, MlaEngine, ModelConfig,
-    NemochonkEngine, Qwen4expEngine, SelectedEngineKind, ServedEngine,
+    load_qwen4exp_engine_from_path, load_zaya1_engine_from_path, select_engine_kind, Decoder,
+    Deepseek4Engine, Gemma4Engine, Glm5NextEngine, Inkling2Engine, KimiEngine, MlaDsaEngine,
+    MlaEngine, ModelConfig, NemochonkEngine, Qwen4expEngine, SelectedEngineKind, ServedEngine,
+    Zaya1Engine,
 };
 
 /// The expert store's budget for a checkpoint of `weights`, `None` to
@@ -146,6 +149,8 @@ pub enum LoadedModel {
     Deepseek4(EngineLoaded<Deepseek4Engine>),
     /// Mistral 5 (`nemochonk`), on the host.
     Nemochonk(EngineLoaded<NemochonkEngine>),
+    /// ZAYA1 (`zaya1`), on the host.
+    Zaya1(EngineLoaded<Zaya1Engine>),
     /// Qwen4 (`qwen4exp`), on the host or on Metal.
     Qwen4exp(EngineLoaded<Qwen4expEngine>),
     /// GLM-5.3-Flash (`glm5-next`), on the host or on Metal.
@@ -170,6 +175,7 @@ impl LoadedModel {
             Self::Inkling2(m) => m.engine.apply_runtime_context(ctx),
             Self::Deepseek4(m) => m.engine.apply_runtime_context(ctx),
             Self::Nemochonk(m) => m.engine.apply_runtime_context(ctx),
+            Self::Zaya1(m) => m.engine.apply_runtime_context(ctx),
             Self::Qwen4exp(m) => m.engine.apply_runtime_context(ctx),
             Self::Glm5Next(m) => m.engine.apply_runtime_context(ctx),
             Self::Encoder(_) => {}
@@ -316,6 +322,16 @@ pub(crate) fn load_gguf_file(path: &str) -> anyhow::Result<Checkpoint> {
             let budget = expert_cache_bytes_for(Weights::of(&file), Beside::default())?;
             return load_nemochonk_checkpoint(path, &file, budget)
                 .map(|m| with(LoadedModel::Nemochonk(m)));
+        }
+        if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Zaya1)) {
+            crate::lora::refuse_env_for_engine("ZAYA1")?;
+            crate::cli::refuse_offload_the_engine_cannot_do(
+                arch,
+                crate::cli::offload_ask(),
+                cfg!(feature = "metal"),
+            )?;
+            let budget = expert_cache_bytes_for(Weights::of(&file), Beside::default())?;
+            return load_zaya1_checkpoint(path, &file, budget).map(|m| with(LoadedModel::Zaya1(m)));
         }
         if matches!(select_engine_kind(arch), Ok(SelectedEngineKind::Qwen4exp)) {
             crate::lora::refuse_env_for_engine("Qwen4")?;
@@ -548,6 +564,30 @@ pub(crate) fn load_nemochonk_checkpoint(
     )?;
     loaded.engine.kv_dtype =
         frink_models::engine_kv_dtype("NemoChonk", crate::budget::server_host_kv_types()?)
+            .map_err(anyhow::Error::msg)?;
+    loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
+    Ok(loaded)
+}
+
+/// ZAYA1, on the host, its experts streamed through a store of
+/// `budget` bytes when given.
+pub(crate) fn load_zaya1_checkpoint(
+    path: &str,
+    file: &ShardedGguf,
+    budget: Option<u64>,
+) -> anyhow::Result<EngineLoaded<Zaya1Engine>> {
+    let mut loaded = load_engine_checkpoint(
+        path,
+        file,
+        "ZAYA1",
+        |p| load_zaya1_engine_from_path(p, budget),
+        |s| match s {
+            ServedEngine::Zaya1(e) => Some(*e),
+            _ => None,
+        },
+    )?;
+    loaded.engine.kv_dtype =
+        frink_models::engine_kv_dtype("ZAYA1", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
     loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
     Ok(loaded)
