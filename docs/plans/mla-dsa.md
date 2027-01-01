@@ -497,11 +497,11 @@ resident, and a run with it set says so.
 | `hy_v4` and `_full`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 5.3e-3, 4.5e-3 |
 | all three, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 4.9e-3 |
 | `hy_v4_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.1e-3 |
-| `hy_v4_flash`, 6 and 230 tokens | f32, no flash attention | 2.0e-5, 2.6e-5 | |
-| `hy_v4_flash_plain`, 6 and 230 tokens | f32, no flash attention | 3.3e-5, 2.4e-5 | |
-| `hy_v4_flash_vl`, 230 tokens | f32, no flash attention | 2.2e-5 | |
-| `hy_v4_flash`, 6 and 230 tokens | f16, flash attention | 1.3e-4, 1.4e-3 | 3.9e-3, 3.3e-3 |
-| `hy_v4_flash_plain`, 6 and 230 tokens | f16, flash attention | 4.1e-4, 2.7e-3 | 1.0e-2, 9.8e-3 |
+| `hy_v4_flash`, 6 and 230 tokens | f32, no flash attention | 1.9e-5, 1.7e-5 | |
+| `hy_v4_flash_plain`, 6 and 230 tokens | f32, no flash attention | 1.8e-5, 2.3e-5 | |
+| `hy_v4_flash_vl`, 230 tokens | f32, no flash attention | 1.6e-5 | |
+| `hy_v4_flash`, 6 and 230 tokens | f16, flash attention | 6.6e-5, 1.6e-3 | 3.9e-3, 3.3e-3 |
+| `hy_v4_flash_plain`, 6 and 230 tokens | f16, flash attention | 2.9e-3, 1.9e-3 | 1.0e-2, 9.8e-3 |
 | `hy_v4_flash`, 20 tokens in one batch | f16, flash attention | | 1.3e-3 with tensor units, 3.8e-3 without |
 | `hy_v4_flash_plain`, 20 tokens in one batch | f16, flash attention | | 6.0e-3 with tensor units, 1.1e-2 without |
 | `hy_v4_flash` and `_plain`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 2.0e-3, 9.3e-3 |
