@@ -1,0 +1,75 @@
+Gives ggml-metal a flash attention kernel for heads 8 and 16 wide, the widths of the small vision
+towers, when FLASH_NARROW is set: how far libmtmd's Metal is from its CPU goldens with the
+attention frink runs there, and not the plain products and softmax it runs by itself
+(docs/plans/multimodal.md, ADR 0009, #1199). The kernel is ggml-metal's own over f16 K and V. It
+reads Q in f32, as frink does at a width ggml-metal does not list; for a listed width both round it.
+Apply in a COPY of the pin's sources, never the oracle's: patch -p1 < flash_narrow.patch
+Then, with tools/oracle/mtmd_embd.cpp built against it, beside the same command without the switch:
+  FLASH_NARROW=1 MTMD_EMBD_GPU=1 mtmd_embd MMPROJ.gguf TEXT.gguf IMAGE.ppm
+GGML_METAL_TENSOR_DISABLE=1 on both sides is a GPU without tensor units.
+
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1921,7 +1921,9 @@
+                 }
+             }
+             // for new head sizes, add checks here
+-            if (op->src[0]->ne[0] != 32 &&
++            const bool narrow = getenv("FLASH_NARROW") && (op->src[0]->ne[0] == 8 || op->src[0]->ne[0] == 16);
++            if (!narrow &&
++                op->src[0]->ne[0] != 32 &&
+                 op->src[0]->ne[0] != 40 &&
+                 op->src[0]->ne[0] != 48 &&
+                 op->src[0]->ne[0] != 64 &&
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4191,7 +4191,7 @@
+         const int64_t dv_pad = GGML_PAD(ne20, 64);
+ 
+         auto fa_smem = [&](int32_t nsg) -> size_t {
+-            const size_t smem_half = nqptg*(ne00 + 2*dv_pad + 4*ncpsg) + need_scratch*(16*32*nsg);
++            const size_t smem_half = nqptg*((ne00 < 32 ? 2 : 1)*ne00 + 2*dv_pad + 4*ncpsg) + need_scratch*(16*32*nsg);
+             return GGML_PAD(smem_half*sizeof(ggml_fp16_t), 16);
+         };
+ 
+--- a/ggml/src/ggml-metal/kernels/fa_common.metal
++++ b/ggml/src/ggml-metal/kernels/fa_common.metal
+@@ -96,12 +96,13 @@
+     constexpr short SH  = 2*C; // shared memory per simdgroup (s_t == float)
+ 
+     constexpr short TS = 2*SH;
+-    constexpr short T  = DK + 2*PV; // shared memory size per query in (half)
++    constexpr short DQ = DK*(sizeof(q_t)/sizeof(half)); // a query in (half)
++    constexpr short T  = DQ + 2*PV; // shared memory size per query in (half)
+ 
+     threadgroup q_t  * sq  = (threadgroup q_t  *) (shmem_f16 + 0*T); // holds the query data
+     threadgroup q4_t * sq4 = (threadgroup q4_t *) (shmem_f16 + 0*T); // same as above but in q4_t
+-    threadgroup o_t  * so  = (threadgroup o_t  *) (shmem_f16 + 0*T + Q*DK); // the result for all queries in 8x8 matrices (the O matrix from the paper)
+-    threadgroup o4_t * so4 = (threadgroup o4_t *) (shmem_f16 + 0*T + Q*DK);
++    threadgroup o_t  * so  = (threadgroup o_t  *) (shmem_f16 + 0*T + Q*DQ); // the result for all queries in 8x8 matrices (the O matrix from the paper)
++    threadgroup o4_t * so4 = (threadgroup o4_t *) (shmem_f16 + 0*T + Q*DQ);
+     threadgroup s_t  * ss  = (threadgroup s_t  *) (shmem_f16 + Q*T); // scratch buffer for attention, mask and diagonal matrix
+     threadgroup s2_t * ss2 = (threadgroup s2_t *) (shmem_f16 + Q*T); // same as above but in s2_t
+ 
+--- a/ggml/src/ggml-metal/kernels/fa_f16.metal
++++ b/ggml/src/ggml-metal/kernels/fa_f16.metal
+@@ -21,8 +21,19 @@
+     float,  \
+     bfloat
+ 
++// the narrow heads read Q in f32, as frink does at a width without a kernel here
++#define FA_TYPES_Q32 \
++    float, \
++    half,  \
++    half,  \
++    float, \
++    float, \
++    float
++
+ typedef decltype(kernel_flash_attn_ext<FA_TYPES, half4x4, 1, dequantize_f16, half4x4, 1, dequantize_f16, 64, 64>) flash_attn_ext_t;
+ 
++template [[host_name("kernel_flash_attn_ext_f16_dk8_dv8"  )]]  kernel flash_attn_ext_t kernel_flash_attn_ext<FA_TYPES_Q32, half4x4,   1, dequantize_f16,  half4x4,    1, dequantize_f16,  8,  8>;
++template [[host_name("kernel_flash_attn_ext_f16_dk16_dv16"  )]]  kernel flash_attn_ext_t kernel_flash_attn_ext<FA_TYPES_Q32, half4x4,   1, dequantize_f16,  half4x4,    1, dequantize_f16,  16,  16>;
+ template [[host_name("kernel_flash_attn_ext_f16_dk32_dv32"  )]]  kernel flash_attn_ext_t kernel_flash_attn_ext<FA_TYPES,    half4x4,    1, dequantize_f16,  half4x4,    1, dequantize_f16,  32,  32>;
+ template [[host_name("kernel_flash_attn_ext_f16_dk40_dv40"  )]]  kernel flash_attn_ext_t kernel_flash_attn_ext<FA_TYPES,    half4x4,    1, dequantize_f16,  half4x4,    1, dequantize_f16,  40,  40>;
+ template [[host_name("kernel_flash_attn_ext_f16_dk48_dv48"  )]]  kernel flash_attn_ext_t kernel_flash_attn_ext<FA_TYPES,    half4x4,    1, dequantize_f16,  half4x4,    1, dequantize_f16,  48,  48>;

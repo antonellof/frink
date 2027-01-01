@@ -1198,6 +1198,13 @@ caught.
        every image, as now. An image over its limit is a finding, not a reason
        to change the limit.
 
+    The kernel of 3 is `tools/oracle/flash_narrow.patch`, which goes onto a
+    copy of the pin's sources, never the oracle's (`patch -p1 <
+    flash_narrow.patch`), and acts only with `FLASH_NARROW=1`. It is ggml-metal's
+    own flash kernel for two more widths, reading Q in f32 there as Frink does.
+    `MTMD_GPU=1` puts `mtmd_decode`'s encoder on Metal, `MTMD_EMBD_GPU=1`
+    `mtmd_embd`'s.
+
     Two towers are enough for 2. The attention differs between the families in
     whether it is cut in windows and whether the queries are the keys' own
     rows, and the products in the type of the weights. `--qwen25vl --head64`
