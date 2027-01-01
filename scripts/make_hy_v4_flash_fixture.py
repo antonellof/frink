@@ -113,6 +113,13 @@ COMPRESSED_VOCAB = 40
 #     moves the KL by more than 1e-4, with tensor units and without.
 # What came of it: --engram took the first seed and the first wide prompt. --engram-q8 took its
 # second, a copy of the first moving the KL by 8e-4, and the fourth prompt, 17 39 11 24 9 32.
+# That prompt did not hold on x86. libllama's answer there is 6.6e-2 from the one on ARM at step
+# 27, the same tokens, where a value lies next to a rounding of Q8_0. The 64 copies had moved no
+# bit, a last bit of the weights being less than what another order of summation moves. Moved by up
+# to 8 last bits each, 3 of 64 copies show the step; by up to 4, none. So the search goes on with
+# the next row of the same list, which has to pass these too, over f32 on the CPU:
+#   64 copies with every F32 weight moved by up to 8 last bits; and libllama built with ggml's
+#   generic kernels, which sum in another order. Neither may part by a KL above 1e-5.
 ENGRAM_SEEDS = {"--engram": 0x5910, "--engram-q8": 0x5911}
 
 
