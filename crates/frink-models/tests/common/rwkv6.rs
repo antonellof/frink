@@ -32,7 +32,33 @@ pub const CASES: &[Case] = &[
     ("rwkv6qwen2_wide_600", "rwkv6qwen2_wide", None, 1.0e-5),
 ];
 
-/// The Q8_0 files. A copy of the first turns a rounding of an activation at
-/// one of its steps, and none moves the prompt's row; no copy of the second
-/// moves a logit, so its limit is what the oracle calls the same golden.
-pub const Q8_CASES: [(&str, f32); 2] = [("rwkv6_q8", 2.3e-2), ("rwkv6qwen2_q8", 3e-6)];
+/// A Q8_0 file's limits: the prompt's row, the median of the 32 rows and the
+/// worst one.
+pub struct Q8Case {
+    pub name: &'static str,
+    pub prompt_row: f32,
+    pub median_row: f32,
+    pub worst_row: f32,
+}
+
+/// No copy of either file moves the prompt's row, and no copy more than one row
+/// of the 32, so those limits are what the oracle calls the same golden.
+///
+/// The worst row of `rwkv6_q8` is loose, and only it: at the 13th row after the
+/// prompt's, 19 of the 64 copies turn one rounding of a Q8_0 activation, which
+/// moves libllama's own logits there by up to 1.15e-2 and no other row by
+/// anything. The two other limits are the ones that hold that file.
+pub const Q8_CASES: [Q8Case; 2] = [
+    Q8Case {
+        name: "rwkv6_q8",
+        prompt_row: 3e-6,
+        median_row: 3e-6,
+        worst_row: 2.3e-2,
+    },
+    Q8Case {
+        name: "rwkv6qwen2_q8",
+        prompt_row: 3e-6,
+        median_row: 3e-6,
+        worst_row: 3e-6,
+    },
+];
