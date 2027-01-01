@@ -113,7 +113,8 @@ def main(out_path: str, flag: str) -> None:
         return rnd(n, scale=scale) + np.float32(mean)
 
     def softmax(x: np.ndarray) -> np.ndarray:
-        e = np.exp(x - x.max(axis=-1, keepdims=True))
+        # In f64: NumPy's f32 exp has other last bits on another machine.
+        e = np.exp(x.astype(np.float64) - x.max(axis=-1, keepdims=True))
         return (e / e.sum(axis=-1, keepdims=True)).astype(np.float32)
 
     def mixes() -> np.ndarray:
