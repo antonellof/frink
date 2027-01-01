@@ -22,12 +22,22 @@
 
 use frink_gguf::{GgufValue, TensorSource};
 
+use crate::engram::load::Kind;
+use crate::engram::Dead;
 use crate::loader::required::{opt_integers, refuse, req_u64};
 use crate::loader::LoadError;
 use crate::models::deepseek4::compress::Geometry;
 use crate::models::deepseek4::select::{Candidates, History};
 
 pub const DEEPSEEK41_ARCH: &str = "deepseek41";
+
+/// Its Engram (`deepseek41.cpp:84-128,540-580`).
+pub(super) const ENGRAM: Kind = Kind {
+    arch: DEEPSEEK41_ARCH,
+    dead: Dead::WithOlder,
+    max_multipliers: Some(8),
+    scaled: false,
+};
 
 fn no(why: impl Into<String>) -> LoadError {
     refuse(DEEPSEEK41_ARCH, why)

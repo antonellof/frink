@@ -575,6 +575,7 @@ impl Family {
             bias_optional: self.bias_optional,
             looped: None,
             post_norms: false,
+            engram: None,
         })
     }
 }

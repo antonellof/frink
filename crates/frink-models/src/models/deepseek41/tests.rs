@@ -197,9 +197,7 @@ fn absent_parts_are_absent() {
     let file = fixture();
     let edits = vec![(key("ple.layers"), None)];
     let edited = Edited { file: &file, edits };
-    assert!(engram_header(&edited, DEEPSEEK41_ARCH, 10)
-        .unwrap()
-        .is_none());
+    assert!(engram_header(&edited, ENGRAM, 10).unwrap().is_none());
     let none = [("attention.indexer.candidate_source_layer", Some(I32(-1)))];
     assert_eq!(read(&file, &none).unwrap().candidates, None);
 }

@@ -29,8 +29,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   no real checkpoint has been run (#1159).
 - Hy4 Flash (`hy_v4_flash`) runs, on the CPU and whole on Metal: Hy4 with layers that read a
   sliding window beside layers that choose blocks of positions. Held to libllama on synthetic
-  files; no real checkpoint has been run. Files with the Engram memory and images are refused
-  by name (#1159).
+  files; no real checkpoint has been run. Images are refused by name (#1159).
+- Hy4 Flash files with the Engram n-gram memory run. The memory and the layers run on the CPU;
+  with `-ngl` the larger matrix products go to Metal. The table stays on disk and is read row
+  by row, as DeepSeek-V4.1's is (#1159).
 
 ### Fixed
 

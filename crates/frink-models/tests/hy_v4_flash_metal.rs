@@ -80,6 +80,30 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
     }
 }
 
+/// With Engram the device run is refused by name, and the layers and the
+/// n-gram memory run on the host, its larger products on the device.
+#[test]
+#[ignore = "needs Metal"]
+fn a_file_with_engram_runs_on_the_host_and_says_why() {
+    pin_backend(Backend::Metal);
+    let engine = common::mla_dsa::load("hy_v4_flash_engram").expect("loads");
+    let why = "Engram is not in the device run";
+    assert!(engine.device_refusal().expect("refused").contains(why));
+    let notes = engine.notes();
+    assert!(notes.iter().any(|n| n.contains(why)), "{notes:?}");
+    assert!(!engine.new_state().on_device());
+    for golden in ["f16", "metal", "f16_long", "metal_long"] {
+        let g = read_golden(&format!("hy_v4_flash_engram_{golden}"));
+        for rows in [7, 230] {
+            let got = greedy_of(golden, &engine, &g.prompt, &cut(&g.prompt, rows), STEPS);
+            eprintln!(
+                "MEASURE {golden} by {rows}: {:e}",
+                worst_rows(&got, &g.logits)
+            );
+        }
+    }
+}
+
 /// One command buffer and one wait a batch, a prompt past one ubatch being
 /// two.
 #[test]

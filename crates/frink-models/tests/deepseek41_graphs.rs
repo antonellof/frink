@@ -21,6 +21,7 @@ use common::deepseek4::{
     worst_rows, STEPS,
 };
 use common::{tolerance, GRAPH_PROMPT};
+use frink_models::Engine;
 
 /// f32 accumulation order only.
 const TOL: f32 = 2e-4;
@@ -99,6 +100,38 @@ fn an_earlier_batch_boundary_changes_nothing_two_windows_back() {
         assert!(worst < tolerance(TOL), "{batches:?}: {worst:e}");
     }
     assert!(worst(&[216, 14], 1) > 0.1);
+}
+
+/// The n-gram of a batch's first tokens reaches into the batches before.
+/// Every split of six tokens, which are within one window: no layer leaves
+/// any of them out.
+#[test]
+fn a_split_inside_an_n_gram_changes_nothing() {
+    let engine = load("deepseek41", None);
+    let golden = read_golden("deepseek41");
+    for cuts in 0..32u32 {
+        let mut batches = vec![1];
+        for at in 0..5 {
+            match cuts & (1 << at) {
+                0 => *batches.last_mut().expect("one") += 1,
+                _ => batches.push(1),
+            }
+        }
+        let rows = greedy(&engine, &golden.prompt, &batches, STEPS);
+        let worst = worst_rows(&rows, &golden.logits);
+        assert!(worst < tolerance(TOL), "{batches:?}: {worst:e}");
+    }
+}
+
+/// A sequence cannot go on from an earlier place: the tokens that n-gram
+/// needs are gone.
+#[test]
+#[should_panic(expected = "are fed in order")]
+fn a_sequence_taken_back_is_stopped() {
+    let engine = load("deepseek41", None);
+    let mut state = engine.new_state();
+    engine.prefill(&GRAPH_PROMPT, 0, &mut state);
+    engine.prefill(&GRAPH_PROMPT[4..], 4, &mut state);
 }
 
 /// `-b` is where a prompt's batches end: an engine told 227 gives the

@@ -198,7 +198,7 @@ pub(in crate::models) fn read_hparams(
     let (history, candidates, engram) = if v41 {
         let history = deepseek41::histories(file, &ratios)?;
         let candidates = deepseek41::candidates(file, &history, index_top_k)?;
-        let engram = engram_header(file, arch, trunk.n_layers)?;
+        let engram = engram_header(file, deepseek41::ENGRAM, trunk.n_layers)?;
         (history, candidates, engram)
     } else {
         (own_histories(&ratios)?, None, None)
@@ -747,7 +747,9 @@ pub fn load_deepseek4_engine(
                 scale: top.vec("output_hc_scale", &[1])?[0],
             })
         },
-        engram: engram.map(|e| load_engram(file, arch, e, d)).transpose()?,
+        engram: engram
+            .map(|e| load_engram(file, e, (HC_MULT, d), hp.rms_eps))
+            .transpose()?,
         output_norm: top.vec("output_norm", &[d])?.into(),
         output: top.mat("output", &[d, hp.n_vocab])?,
     };

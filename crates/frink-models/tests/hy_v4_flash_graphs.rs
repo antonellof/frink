@@ -7,34 +7,39 @@
 //! |---|---|
 //! | `hy_v4_flash` | layers that read a window of 7, with heads and a rope base of their own, beside layers whose indexer keeps 2 blocks of 3 and the token's own; pooled keys turned at a block's first position; a norm after each sublayer; clamped experts at a width of their own |
 //! | `hy_v4_flash_plain` | one block of 4 kept, a window of 5, experts as wide as the model, unclamped, behind a softmax router, no dense layer, five streams |
+//! | `hy_v4_flash_engram` | the first file with the n-gram memory on a layer of each kind: a token map that is no identity and sends two tokens nowhere, and rows of the table small enough for the epsilon of their norm to show |
 //! | `hy_v4_flash_vl` | the first file's trunk with the sections of an image's rotation and an MTP block |
 //!
 //! `fixtures/decode_steps/hy_v4_flash*.txt` are 32 greedy steps of libllama:
 //! over F32 K/V without flash attention, and the `_f16` ones over its
 //! defaults, F16 K/V and flash attention (`tools/oracle/goldens.tsv`). The
-//! Q8_0 file is `hy_v4_flash_int_dot.rs`, Metal `hy_v4_flash_metal.rs`.
+//! Q8_0 files are `hy_v4_flash_int_dot.rs` and `hy_v4_flash_engram_int_dot.rs`, Metal `hy_v4_flash_metal.rs`.
 
 mod common;
 use std::sync::Arc;
 
 use common::engine_golden::{
-    aperiodic_prompt, assert_engine_matches_golden, greedy, read_golden, worst_rows, STEPS,
+    aperiodic_prompt, aperiodic_prompt_of, assert_engine_matches_golden, greedy, read_golden,
+    worst_rows, STEPS,
 };
 use common::{tolerance, GRAPH_PROMPT};
 use frink_core::attention::FlashAttn;
 use frink_core::kv_store::KvDtype;
+use frink_models::engram::{Dead, Delta, Engram, Scaled};
 use frink_models::mla_dsa::attn::LatentAttn;
 use frink_models::mla_dsa::index::{BlockPool, Indexer, Projected};
 use frink_models::mla_dsa::Ffn;
-use frink_models::MlaDsaEngine;
+use frink_models::{Engine, MlaDsaEngine};
 use frink_moe::GluAct;
 
 /// With the limits over an f32 cache and an f16 one: at most twice what the
 /// last bit of every F32 weight moves libllama's own logits, over 64 copies
-/// (1.1e-4 and 4.9e-3 on the first file, 9.2e-5 and 8.8e-3 on the second).
-const FILES: [(&str, f32, f32); 2] = [
+/// (1.1e-4 and 4.9e-3 on the first file, 9.2e-5 and 8.8e-3 on the second,
+/// 8.3e-5 and 5.3e-3 on the third).
+const FILES: [(&str, f32, f32); 3] = [
     ("hy_v4_flash", 2.2e-4, 9.8e-3),
     ("hy_v4_flash_plain", 1.8e-4, 1.7e-2),
+    ("hy_v4_flash_engram", 1.6e-4, 1.0e-2),
 ];
 
 /// `-ctk f32 -ctv f32 -fa off`.
@@ -189,5 +194,101 @@ fn every_form_of_its_own_is_visible() {
         let worst = worst_rows(&rows, &golden.logits);
         eprintln!("{name} without {what}: {worst:e}");
         assert!(worst > 0.1, "{name}: {what} does not show: {worst:e}");
+    }
+}
+
+/// The n-gram of a batch's first tokens reaches into the batch before, and
+/// into more than one where they are shorter than it. Every split of six
+/// tokens.
+#[test]
+fn a_split_inside_an_n_gram_changes_nothing() {
+    let (name, tol, _) = FILES[2];
+    let engine = load(name);
+    let golden = read_golden(name);
+    for cuts in 0..32u32 {
+        let mut batches = vec![1];
+        for at in 0..5 {
+            match cuts & (1 << at) {
+                0 => *batches.last_mut().expect("one") += 1,
+                _ => batches.push(1),
+            }
+        }
+        let rows = greedy(&engine, &golden.prompt, &batches, STEPS);
+        let worst = worst_rows(&rows, &golden.logits);
+        assert!(worst < tolerance(tol), "{batches:?}: {worst:e}");
+    }
+}
+
+/// A prompt past one ubatch, which the engine cuts at 512 itself, against
+/// the same tokens cut elsewhere around that place.
+#[test]
+fn an_n_gram_over_the_end_of_a_ubatch_is_whole() {
+    let (name, tol, _) = FILES[2];
+    let engine = load(name);
+    let prompt = aperiodic_prompt_of(600);
+    let of = |batches: &[usize]| greedy(&engine, &prompt, batches, 4);
+    let whole = of(&[600]);
+    for batches in [&[511, 89][..], &[513, 87], &[510, 1, 1, 1, 87]] {
+        let worst = worst_rows(&of(batches), &whole);
+        eprintln!("{batches:?}: {worst:e}");
+        assert!(worst < tolerance(tol), "{batches:?}: {worst:e}");
+    }
+}
+
+/// A sequence cannot go on from an earlier place: the tokens that n-gram
+/// needs are gone.
+#[test]
+#[should_panic(expected = "a sequence is fed in order")]
+fn a_sequence_taken_back_is_stopped() {
+    let engine = load(FILES[2].0);
+    let mut state = engine.new_state();
+    engine.prefill(&GRAPH_PROMPT, 0, &mut state);
+    engine.prefill(&GRAPH_PROMPT[4..], 4, &mut state);
+}
+
+/// What Engram has of its own here shows in the golden too.
+#[test]
+fn every_rule_of_engram_is_visible() {
+    fn scaled(e: &mut Engram, edit: impl Fn(&mut Scaled)) {
+        for site in &mut e.sites {
+            match &mut site.delta {
+                Delta::Scaled(s) => edit(s),
+                Delta::Value => panic!("not Hy4 Flash's"),
+            }
+        }
+    }
+    type Edit = fn(&mut Engram);
+    let edits: [(&str, Edit); 9] = [
+        ("its first layer", |e| e.sites[0].layer = usize::MAX),
+        ("its own epsilon", |e| e.eps = 1e-5),
+        ("the older tokens of a dead place", |e| {
+            e.hash.dead = Dead::WithOlder;
+        }),
+        ("the mask of a dead token", |e| {
+            let pad = e.hash.token_map[e.hash.pad_id];
+            let dead = e.hash.token_map.iter_mut().filter(|id| **id == -1);
+            dead.for_each(|id| *id = pad);
+        }),
+        ("the rows' weights", |e| {
+            scaled(e, |s| s.lookup_norm.iter_mut().for_each(|w| w.fill(1.0)));
+        }),
+        ("the projection's bias", |e| scaled(e, |s| s.bias.fill(0.0))),
+        ("the value's weights", |e| scaled(e, |s| s.gamma.fill(1.0))),
+        ("the channels' own gates", |e| {
+            scaled(e, |s| s.scale.fill(0.0))
+        }),
+        ("the streams' gates", |e| {
+            e.sites.iter_mut().for_each(|s| s.gate.fill(0.0));
+        }),
+    ];
+    let (name, tol, _) = FILES[2];
+    let golden = read_golden(&format!("{name}_long"));
+    for (what, edit) in edits {
+        let mut engine = load(name);
+        edit(engine.weights.engram.as_mut().expect("Engram"));
+        let rows = greedy(&engine, &golden.prompt, &[230], STEPS);
+        let worst = worst_rows(&rows, &golden.logits);
+        eprintln!("{name} without {what}: {worst:e}");
+        assert!(worst > 20.0 * tol, "{what} does not show: {worst:e}");
     }
 }

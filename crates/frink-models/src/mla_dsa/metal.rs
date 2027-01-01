@@ -289,6 +289,9 @@ pub(super) struct DevicePlan {
 impl MlaDsaEngine {
     fn plan(&self) -> Result<&DevicePlan, Refused> {
         let built = self.device_plan.get_or_init(|| {
+            if self.weights.engram.is_some() {
+                return Err("Engram is not in the device run");
+            }
             let layers = self.weights.layers.iter().map(|l| {
                 let routed = l.ffn.routed().map(RoutedPlan::new).transpose()?;
                 let mixer = match &l.mixer {

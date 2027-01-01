@@ -24,6 +24,8 @@ use super::streams::{Back, StreamDims, Streams};
 use crate::decoder::{MoeWeights, StepFailed};
 use crate::delta_attn::Kda;
 use crate::engine::{Engine, ExpertMap, Placement};
+use crate::engram::load::{load_engram, EngramHeader};
+use crate::engram::{Engram, Found, History};
 use crate::loader::routed_experts::{GateAhead, RoutedExperts};
 use crate::loader::LoadError;
 use crate::models::deepseek4::graph::{mul_mat, walk, BatchExec, N_UBATCH};
@@ -86,6 +88,8 @@ pub struct Header {
     /// Whether each block's answers are normed before the residual takes
     /// them ([`PostNorms`]).
     pub post_norms: bool,
+    /// The n-gram memory, where there is one. Only beside `streams`.
+    pub(crate) engram: Option<EngramHeader>,
 }
 
 /// `post_attention_norm` and `post_ffw_norm`: RMS norms of a block's two
@@ -112,6 +116,7 @@ pub struct MlaDsaWeights {
     pub looped: Option<Looped>,
     pub residual: Option<Residual>,
     pub streams: Option<Streams>,
+    pub engram: Option<Engram>,
 }
 
 impl MlaDsaWeights {
@@ -165,6 +170,8 @@ pub struct MlaDsaState {
     n_past: usize,
     /// A layer each, then one for each second pass.
     layers: Vec<Held>,
+    /// What Engram's hash of the next token reads.
+    recent: History,
     #[cfg(feature = "metal")]
     device: Option<frink_metal::mla_dsa::MlaDsaDevice>,
     /// Set by the batch the device did not finish, and by a device with no
@@ -239,6 +246,8 @@ impl MlaDsaEngine {
         let mut matrices = vec![(&w.tok_embd, "token_embd"), (&w.output, "output")];
         matrices.extend(w.looped.iter().flat_map(Looped::matrices));
         matrices.extend(w.streams.iter().flat_map(Streams::matrices));
+        let sites = w.engram.iter().flat_map(|e| &e.sites);
+        matrices.extend(sites.map(|s| (&s.kv, "engram_kv")));
         for l in &w.layers {
             matrices.extend(l.mixer.matrices());
             matrices.extend(l.ffn.matrices());
@@ -287,8 +296,10 @@ impl MlaDsaEngine {
         if let Some(streams) = &self.weights.streams {
             rows = streams.start(&rows, hp.n_embd);
         }
+        let engram = self.weights.engram.as_ref();
         let host = Host {
             engine: self,
+            engram: engram.map(|e| (e, e.lookup(&mut state.recent, tokens))),
             layers: &mut state.layers,
             tokens,
             start: start_pos,
@@ -307,6 +318,8 @@ impl MlaDsaEngine {
 /// The batch on the host.
 struct Host<'a> {
     engine: &'a MlaDsaEngine,
+    /// What Engram's table holds for the batch.
+    engram: Option<(&'a Engram, Found)>,
     layers: &'a mut [Held],
     tokens: &'a [usize],
     start: usize,
@@ -391,6 +404,9 @@ impl BatchExec for Host<'_> {
         if let (Some(pass), Some(looped)) = (begins, &weights.looped) {
             self.began = Some(Began::new(looped, pass, &self.rows));
         }
+        if let Some((engram, found)) = &self.engram {
+            engram.add(il, found, &mut self.rows);
+        }
         let layer = &engine.weights.layers[il];
         let post = layer.post.as_ref().map(|p| &p.attn);
         let x = self.read(Place::Block(il, 0), &layer.attn_norm);
@@ -471,6 +487,7 @@ impl Engine for MlaDsaEngine {
         let mut state = MlaDsaState {
             n_past: 0,
             layers: Vec::new(),
+            recent: History::default(),
             #[cfg(feature = "metal")]
             device,
             failed,
@@ -594,6 +611,10 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
         layers.iter_mut().map(|l| l.ffn.routed_mut()).collect();
     routed.attach(file, &mut moes, GateAhead::Never("a resident engine"))?;
     let top = Reader::top(file);
+    let streams = match header.streams {
+        None => None,
+        Some(dims) => Some(Streams::load(file, dims, hp.rms_eps, hp.n_layer, d)?),
+    };
     let weights = MlaDsaWeights {
         tok_embd: top.mat("token_embd", &[d, hp.n_vocab])?,
         layers,
@@ -607,10 +628,12 @@ pub fn load(file: &ShardedGguf, header: Header) -> Result<MlaDsaEngine, LoadErro
             None => None,
             Some(block) => Some(Residual::load(file, block, hp.n_layer, d)?),
         },
-        streams: match header.streams {
+        engram: match header.engram.zip(streams.as_ref()) {
             None => None,
-            Some(dims) => Some(Streams::load(file, dims, hp.rms_eps, hp.n_layer, d)?),
+            // `HY_V4_FLASH_ENGRAM_EPS`, whatever the file's own epsilon is.
+            Some((of, s)) => Some(load_engram(file, of, (s.count(), d), f32::EPSILON)?),
         },
+        streams,
     };
     crate::loader::assert_every_tensor_consumed(file)?;
     let engine = MlaDsaEngine {

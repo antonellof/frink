@@ -41,7 +41,7 @@ use frink_core::weight_matrix::{HostScope, WeightMatrix};
 
 use crate::decoder::{ExpertBacking, StepFailed};
 use crate::engine::{Engine, ExpertMap, Placement};
-use crate::engram::Engram;
+use crate::engram::{Engram, History};
 pub use crate::models::deepseek41::DEEPSEEK41_ARCH;
 use frink_moe::WeightNorm;
 
@@ -160,8 +160,8 @@ pub struct Deepseek4Engine {
 pub struct Deepseek4State {
     n_past: usize,
     layers: Vec<cache::LayerCache>,
-    /// The last tokens an Engram hash of the next one reads.
-    recent: Vec<usize>,
+    /// What Engram's hash of the next token reads.
+    recent: History,
     #[cfg(feature = "metal")]
     device: Option<frink_metal::deepseek4::Deepseek4Device>,
     /// Layers the next batch runs ahead of its routers ([`streamed`]).
@@ -294,7 +294,7 @@ impl Engine for Deepseek4Engine {
         let mut state = Deepseek4State {
             n_past: 0,
             layers: Vec::new(),
-            recent: Vec::new(),
+            recent: History::default(),
             #[cfg(feature = "metal")]
             device,
             #[cfg(feature = "metal")]

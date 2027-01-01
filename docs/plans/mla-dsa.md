@@ -298,11 +298,30 @@ Hy4, with two kinds of layer over one latent geometry.
 text token the same position on all four of them, so for text the key changes nothing: a
 fixture with it and with an MTP block gives the file's without. The MTP block is skipped.
 
-Refused by name: a file whose `ple.layers` is not empty (the Engram n-gram memory, #1159);
-an image, whose encoder Frink does not have; `kpool_select_tail` other than true, with which a
-token would not read itself; and what Hy4 refuses.
+**Engram** (`engram.rs`, shared with DeepSeek-V4.1): on the layers of
+`ple.layers`, hashes of the last 2 to `ple.ngram_size` tokens name rows of a table that stays
+on disk. What they hold is added to the streams before the layer's attention reads them. It
+differs from DeepSeek-V4.1's in this:
 
-On Metal every number runs on the device, as in libllama.
+- A token without an id in the hashed vocabulary hashes as the pad token, and the older ones
+  of its n-gram keep theirs; in DeepSeek-V4.1 they become pad tokens too.
+- Such a token adds nothing when it is the current one. The comment in `hy-v4-flash.cpp` says
+  that only an embedding position does not; the code masks a token that `engram.token_map`
+  sends to -1 as well, and Frink follows the code.
+- Each row is normed and weighted a channel, the projection has a bias, the value is normed,
+  and every channel of a stream has a gate of its own beside the stream's. The norms' epsilon
+  is `FLT_EPSILON`, not the file's.
+- The multipliers have no limit in number. DeepSeek-V4.1 has room for 8.
+
+A sequence keeps the last `ple.ngram_size - 1` tokens for the next hash and cannot be cut back:
+what would serve a prefix cache or drafts has to restore them (`engram::History`).
+
+Refused by name: an image, whose encoder Frink does not have; `kpool_select_tail` other than
+true, with which a token would not read itself; and what Hy4 refuses.
+
+On Metal every number of a file without Engram runs on the device, as in libllama. Engram is
+not in the device run yet (#1159): with `-ngl` the n-gram memory and the layers of such a file
+run on the host, and the larger products on the GPU. The run says so.
 
 The chat template is the file's own, as for Hy4.
 

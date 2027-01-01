@@ -164,6 +164,26 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
     }
 }
 
+/// The device run has no Engram: the host answers, its larger products on
+/// the device, and says why.
+///
+/// Sabotage: drop the refusal from `MlaDsaEngine::plan`.
+#[test]
+fn an_offload_with_engram_is_explained() {
+    let fixture = "hy_v4_flash_engram_tiny";
+    let said = |flags: &[&str]| {
+        let err = decode(fixture, flags).stderr;
+        let err = String::from_utf8_lossy(&err).into_owned();
+        err.matches("Engram is not in the device run").count()
+    };
+    let host = answers(fixture, &["-ngl", "0"]);
+    assert_eq!(said(&["-ngl", "0"]), 0);
+    if cfg!(feature = "metal") {
+        assert_eq!(answers(fixture, &["-ngl", "all"]), host);
+        assert_eq!(said(&["-ngl", "all"]), 1);
+    }
+}
+
 fn an_offload_is_done_or_explained(fixture: &str) {
     let f32_cache = ["-ctk", "f32", "-ctv", "f32"];
     let host = answers(fixture, &["-ngl", "0"]);

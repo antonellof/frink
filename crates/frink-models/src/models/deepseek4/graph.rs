@@ -12,7 +12,7 @@ use super::hc::{collapse, redistribute, reduce, HcParams, HcSite, HC_MULT};
 use super::select::Selections;
 use super::{Deepseek4Engine, Deepseek4State};
 use crate::decoder::StepFailed;
-use crate::engram::Engram;
+use crate::engram::{Engram, Found};
 use crate::models::inkling2::graph::f32_mul_mat;
 
 /// llama.cpp's default `n_batch`: what one `llama_decode` is given.
@@ -157,13 +157,8 @@ pub(super) fn forward(
             Vec::new()
         });
     }
-    let engram = w.engram.as_ref().map(|e| {
-        state.recent.extend_from_slice(tokens);
-        let found = e.lookup(&state.recent, tokens.len());
-        let old = state.recent.len().saturating_sub(e.reach());
-        state.recent.drain(..old);
-        (e, found)
-    });
+    let engram = w.engram.as_ref();
+    let engram = engram.map(|e| (e, e.lookup(&mut state.recent, tokens)));
     let host = Host {
         engine,
         caches: &mut state.layers,
@@ -195,7 +190,7 @@ struct Host<'a> {
     /// `[n][HC_MULT][n_embd]`.
     streams: Vec<f32>,
     /// The Engram table's rows for the batch.
-    engram: Option<(&'a Engram, Vec<Vec<f32>>)>,
+    engram: Option<(&'a Engram, Found)>,
     /// The last sublayer's pre gates where they are lagged: before the
     /// first, stream 0 alone.
     lagged: Option<Vec<Pre>>,
@@ -237,7 +232,7 @@ impl BatchExec for Host<'_> {
             return;
         }
         if let Some((e, found)) = &self.engram {
-            e.add(il, found, &mut self.streams, n, hp.rms_eps);
+            e.add(il, found, &mut self.streams);
         }
         let (caches, selections) = (&mut *self.caches, &mut self.selections);
         let start_pos = self.start;

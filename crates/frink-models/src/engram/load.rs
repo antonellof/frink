@@ -3,32 +3,48 @@
 
 use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
 
-use super::{Engram, Hash, Site};
+use super::{Dead, Delta, Engram, Hash, Scaled, Site};
 use crate::loader::required::{opt_integers, refuse, req_u64};
 use crate::loader::LoadError;
-use crate::models::deepseek4::hc::HC_MULT;
 use crate::models::deepseek4::load::Reader;
 use crate::row_table::RowTable;
 
-/// `LLAMA_MAX_PLE_NGRAM` and `LLAMA_MAX_PLE_HEADS`: what upstream has
-/// room for over all Engram layers.
-const MAX_MULTIPLIERS: usize = 8;
+/// `LLAMA_MAX_PLE_HEADS`: what upstream has room for over all Engram layers
+/// (`deepseek41.cpp:105`, `hy-v4-flash.cpp:177`).
 const MAX_COLUMNS: usize = 64;
 
+/// What an architecture's graph makes of the keys and tensors.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Kind {
+    pub arch: &'static str,
+    pub dead: Dead,
+    /// The multipliers upstream has room for over all Engram layers, where
+    /// it has a limit: `LLAMA_MAX_PLE_NGRAM` in `deepseek41.cpp:105`, whose
+    /// multipliers go into a fixed array, and none in `hy-v4-flash.cpp:195`,
+    /// which keeps them in a vector.
+    pub max_multipliers: Option<usize>,
+    /// Whether the file has [`Scaled`]'s tensors.
+    pub scaled: bool,
+}
+
 /// The Engram header: the layers, the hash and the table's row width.
+#[derive(Clone, Debug)]
 pub(crate) struct EngramHeader {
     pub layers: Vec<usize>,
     hash: Hash,
     width: usize,
+    kind: Kind,
 }
 
-/// `ple.*` and `engram.*` (`deepseek41.cpp:84-128`), each bound upstream
-/// throws on refused by the key that breaks it.
+/// `ple.*` and `engram.*` (`deepseek41.cpp:84-128`,
+/// `hy-v4-flash.cpp:155-199`), each bound upstream throws on refused by the
+/// key that breaks it.
 pub(crate) fn engram_header(
     file: &impl TensorSource,
-    arch: &str,
+    kind: Kind,
     n_layer: usize,
 ) -> Result<Option<EngramHeader>, LoadError> {
+    let arch = kind.arch;
     let no = |why: String| refuse(arch, why);
     let key = |name: &str| format!("{arch}.{name}");
     let counts = |name: &str| opt_integers(file, arch, name, GgufValue::as_u64);
@@ -59,24 +75,27 @@ pub(crate) fn engram_header(
         )));
     }
     let n = layers.len();
-    let sized = |name: &str, per_layer: Option<usize>, max: usize| {
+    let sized = |name: &str, per_layer: Option<usize>, max: Option<usize>| {
         let values = array(name)?;
         let want = per_layer.and_then(|p| p.checked_mul(n));
-        if want != Some(values.len()) || values.len() > max {
+        if want != Some(values.len()) || max.is_some_and(|max| values.len() > max) {
             return Err(no(format!(
-                "`{}` has {} entries; {n} Engram layers need {} and llama.cpp has room \
-                 for {max}",
+                "`{}` has {} entries; {n} Engram layers need {}{}",
                 key(name),
                 values.len(),
                 want.map_or("more than it can count".into(), |w| w.to_string()),
+                max.map_or(String::new(), |max| {
+                    format!(" and llama.cpp has room for {max}")
+                }),
             )));
         }
         Ok(values)
     };
     let columns = (n_gram - 1).checked_mul(heads_per_ngram);
-    let multipliers = sized("ple.layer_multipliers", Some(n_gram), MAX_MULTIPLIERS)?;
-    let offsets = sized("ple.head_offsets", columns, MAX_COLUMNS)?;
-    let buckets = sized("ple.head_vocab_sizes", columns, MAX_COLUMNS)?;
+    let max_columns = Some(MAX_COLUMNS);
+    let multipliers = sized("ple.layer_multipliers", Some(n_gram), kind.max_multipliers)?;
+    let offsets = sized("ple.head_offsets", columns, max_columns)?;
+    let buckets = sized("ple.head_vocab_sizes", columns, max_columns)?;
     for (i, (&offset, &bucket)) in offsets.iter().zip(&buckets).enumerate() {
         if bucket < 2 {
             return Err(no(format!(
@@ -121,24 +140,28 @@ pub(crate) fn engram_header(
             offsets: offsets.into_iter().map(|o| o as u32).collect(),
             token_map,
             pad_id,
+            dead: kind.dead,
         },
         width,
+        kind,
     }))
 }
 
-/// The Engram weights, and the table opened but not read.
+/// The Engram weights over `streams` streams `n_embd` wide, and the table
+/// opened but not read. `eps` is that of the norms.
 pub(crate) fn load_engram(
     file: &ShardedGguf,
-    arch: &str,
     header: EngramHeader,
-    n_embd: usize,
+    (streams, n_embd): (usize, usize),
+    eps: f32,
 ) -> Result<Engram, LoadError> {
     let EngramHeader {
         layers,
         hash,
         width,
+        kind,
     } = header;
-    let table = RowTable::open(file, arch, width, hash.n_rows())?;
+    let table = RowTable::open(file, kind.arch, width, hash.n_rows())?;
     let sites = layers
         .into_iter()
         .map(|layer| {
@@ -147,11 +170,28 @@ pub(crate) fn load_engram(
                 layer,
                 kv: r.mat(
                     "engram_kv",
-                    &[hash.columns() * width, (HC_MULT + 1) * n_embd],
+                    &[hash.columns() * width, (streams + 1) * n_embd],
                 )?,
-                gate: r.vec("engram_gate", &[n_embd, HC_MULT])?,
+                gate: r.vec("engram_gate", &[n_embd, streams])?,
+                delta: match kind.scaled {
+                    false => Delta::Value,
+                    true => {
+                        let norm = r.vec("engram_lookup_norm", &[width, hash.columns()])?;
+                        Delta::Scaled(Box::new(Scaled {
+                            lookup_norm: norm.chunks_exact(width).map(<[f32]>::to_vec).collect(),
+                            bias: r.vec("engram_kv_b", &[n_embd, streams + 1])?,
+                            gamma: r.vec("engram_pre_gamma", &[n_embd])?,
+                            scale: r.vec("engram_hc_scale", &[n_embd, streams])?,
+                        }))
+                    }
+                },
             })
         })
         .collect::<Result<_, LoadError>>()?;
-    Ok(Engram { hash, table, sites })
+    Ok(Engram {
+        hash,
+        table,
+        sites,
+        eps,
+    })
 }

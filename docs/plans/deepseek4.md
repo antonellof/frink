@@ -305,7 +305,8 @@ the last 4 tokens of a prompt as a batch of their own when it keeps context
 checkpoints (its default), so its logits after a prompt can differ from
 those of `llama-completion` and of frink.
 
-**The Engram table is never loaded.** The converter writes it in BF16: two
+**The Engram table is never loaded**, and neither is
+[Hy4 Flash's](mla-dsa.md#hy4-flash). The converter writes it in BF16: two
 Engram layers of about 384 million rows of 256 values, about 393 GB for both.
 `row_table::RowTable` opens the file and reads each row a batch's hashes name with
 one positional read through `frink_core::expert_store::RangeFile`, the
