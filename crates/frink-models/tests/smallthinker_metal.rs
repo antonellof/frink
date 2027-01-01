@@ -21,9 +21,8 @@
 
 mod common;
 
-use common::engine_golden::{median_row, metal_limit, read_golden, worst_rows, STEPS};
-use common::{argmax, graph_caches, load_graph_fixture, pin_backend, worst_vs, Backend};
-use frink_models::Decoder;
+use common::engine_golden::{greedy, median_row, metal_limit, read_golden, worst_rows, STEPS};
+use common::{argmax, load_graph_fixture, pin_backend, worst_vs, Backend};
 
 /// How far libllama's 64 copies with the last bit of every F32 weight moved
 /// are from its answer, with tensor units and without: the prompt's row, the
@@ -63,19 +62,6 @@ const CASES: [Case; 3] = [
     },
 ];
 
-/// The prompt as one batch, as `frink` and the server feed it, then a token at
-/// a time. `engine_golden::greedy` would feed the prompt by single tokens too:
-/// `Engine::prefill` is not `Decoder`'s batch.
-fn decoded(d: &Decoder, prompt: &[usize]) -> Vec<Vec<f32>> {
-    let mut caches = graph_caches(d);
-    let mut rows = vec![d.forward_batch_last(prompt, 0, &mut caches)];
-    while rows.len() < STEPS {
-        let next = argmax(&rows[rows.len() - 1]);
-        rows.push(d.forward_token(next, prompt.len() + rows.len() - 1, &mut caches));
-    }
-    rows
-}
-
 /// llama.cpp's tokens, and its logits within its own spread.
 #[test]
 #[ignore = "needs Metal"]
@@ -90,7 +76,7 @@ fn equal_router_scores_take_llama_cpps_experts() {
         assert_eq!(g.prompt.len(), case.tokens, "{name}");
         let limits =
             [case.prompt_row, case.worst_row, case.median_row].map(|l| metal_limit(l[simd]));
-        let got = decoded(&d, &g.prompt);
+        let got = greedy(&d, &g.prompt, &[g.prompt.len()], STEPS);
         let far = [
             worst_vs(&got[0], &g.logits[0]),
             worst_rows(&got, &g.logits),
