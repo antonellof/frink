@@ -113,7 +113,9 @@ fn a_block_in_a_file_of_its_own_drafts_the_same() {
         let seen = target.rows(&GRAPH_PROMPT, drafter.target_layers());
         drafter.observe_target(0, &GRAPH_PROMPT, &seen.features);
         let anchor = argmax(seen.logits.last().unwrap());
-        drafter.draft_after(anchor, GRAPH_PROMPT.len(), N_MAX)
+        drafter
+            .draft_after(anchor, GRAPH_PROMPT.len(), N_MAX)
+            .unwrap()
     });
     assert_eq!(drafts[0].len(), N_MAX);
     assert_eq!(drafts[0], drafts[1]);

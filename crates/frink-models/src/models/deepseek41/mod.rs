@@ -14,31 +14,30 @@
 //! | a sublayer is reduced with the previous one's gates | `Deepseek4Hparams::lagged_gates` |
 //! | the last layers run only the end of a batch | `Deepseek4Hparams::tail_start` |
 //! | weights over `sum + 1e-20` | `frink_moe::WeightNorm` |
-//! | Engram | [`engram`] |
+//! | Engram | [`crate::engram`] |
 //!
 //! Evidence: `tests/deepseek41_graphs.rs` (libllama goldens at the pin)
 //! and the oracle's `frink parity` rows for the `deepseek41*` fixtures.
 //! No real checkpoint has been run. Plan: `docs/plans/deepseek4.md`.
 
-pub mod engram;
+use frink_gguf::{GgufValue, TensorSource};
 
-use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
-
+use crate::engram::load::Kind;
+use crate::engram::Dead;
 use crate::loader::required::{opt_integers, refuse, req_u64};
 use crate::loader::LoadError;
 use crate::models::deepseek4::compress::Geometry;
-use crate::models::deepseek4::hc::HC_MULT;
-use crate::models::deepseek4::load::Reader;
 use crate::models::deepseek4::select::{Candidates, History};
-use crate::row_table::RowTable;
-use engram::{Engram, Hash, Site};
 
 pub const DEEPSEEK41_ARCH: &str = "deepseek41";
 
-/// `LLAMA_MAX_PLE_NGRAM` and `LLAMA_MAX_PLE_HEADS`: what upstream has
-/// room for over all Engram layers.
-const MAX_MULTIPLIERS: usize = 8;
-const MAX_COLUMNS: usize = 64;
+/// Its Engram (`deepseek41.cpp:84-128,540-580`).
+pub(super) const ENGRAM: Kind = Kind {
+    arch: DEEPSEEK41_ARCH,
+    dead: Dead::WithOlder,
+    max_multipliers: Some(8),
+    scaled: false,
+};
 
 fn no(why: impl Into<String>) -> LoadError {
     refuse(DEEPSEEK41_ARCH, why)
@@ -207,141 +206,6 @@ pub(super) fn tail_start(
         && engram_layers.iter().all(|&il| il < tail)
         && tail < histories.len();
     ready.then_some(tail)
-}
-
-/// The Engram header: the layers, the hash and the table's row width.
-pub(super) struct EngramHeader {
-    pub layers: Vec<usize>,
-    hash: Hash,
-    width: usize,
-}
-
-/// `ple.*` and `engram.*` (`deepseek41.cpp:84-128`), each bound upstream
-/// throws on refused by the key that breaks it.
-pub(super) fn engram_header(
-    file: &impl TensorSource,
-    n_layer: usize,
-) -> Result<Option<EngramHeader>, LoadError> {
-    let layers = counts(file, "ple.layers")?.unwrap_or_default();
-    if layers.is_empty() {
-        return Ok(None);
-    }
-    let ascending = layers.is_sorted_by(|a, b| a < b);
-    if !ascending || layers.iter().any(|&il| il >= n_layer as u64) {
-        return Err(no(format!(
-            "`{}` = {layers:?} must ascend and stay below {n_layer} layers",
-            key("ple.layers")
-        )));
-    }
-    let count = |name: &str| match req_u64(file, &key(name))? {
-        0 => Err(no(format!("`{}` = 0", key(name)))),
-        v => Ok(v as usize),
-    };
-    let array = |name: &str| required(name, counts(file, name)?);
-    let n_gram = count("ple.ngram_size")?;
-    let heads_per_ngram = count("ple.heads_per_ngram")?;
-    let width = count("embedding_length_per_layer_input")?;
-    if n_gram < 2 {
-        return Err(no(format!(
-            "`{}` = {n_gram}: the hash needs at least 2",
-            key("ple.ngram_size")
-        )));
-    }
-    let n = layers.len();
-    let sized = |name: &str, per_layer: Option<usize>, max: usize| {
-        let values = array(name)?;
-        let want = per_layer.and_then(|p| p.checked_mul(n));
-        if want != Some(values.len()) || values.len() > max {
-            return Err(no(format!(
-                "`{}` has {} entries; {n} Engram layers need {} and llama.cpp has room \
-                 for {max}",
-                key(name),
-                values.len(),
-                want.map_or("more than it can count".into(), |w| w.to_string()),
-            )));
-        }
-        Ok(values)
-    };
-    let columns = (n_gram - 1).checked_mul(heads_per_ngram);
-    let multipliers = sized("ple.layer_multipliers", Some(n_gram), MAX_MULTIPLIERS)?;
-    let offsets = sized("ple.head_offsets", columns, MAX_COLUMNS)?;
-    let buckets = sized("ple.head_vocab_sizes", columns, MAX_COLUMNS)?;
-    for (i, (&offset, &bucket)) in offsets.iter().zip(&buckets).enumerate() {
-        if bucket < 2 {
-            return Err(no(format!(
-                "`{}` entry {i} is {bucket}; a hash needs at least 2 buckets",
-                key("ple.head_vocab_sizes")
-            )));
-        }
-        // Row ids are int32 upstream.
-        if offset
-            .checked_add(bucket)
-            .is_none_or(|end| end > i32::MAX as u64)
-        {
-            return Err(no(format!(
-                "`{}` entry {i}: rows {offset} and the {bucket} after it pass the largest \
-                 row id",
-                key("ple.head_offsets")
-            )));
-        }
-    }
-    let token_map = integers(file, "engram.token_map", |v| match v {
-        GgufValue::I32(t) => Some(*t),
-        v => v.as_u64().and_then(|t| i32::try_from(t).ok()),
-    })?;
-    let token_map = required("engram.token_map", token_map)?;
-    let pad_id = req_u64(file, &key("engram.pad_token_id"))? as usize;
-    if pad_id >= token_map.len() {
-        return Err(no(format!(
-            "`{}` = {pad_id} is outside the {}-entry `{}`",
-            key("engram.pad_token_id"),
-            token_map.len(),
-            key("engram.token_map")
-        )));
-    }
-    Ok(Some(EngramHeader {
-        layers: layers.into_iter().map(|il| il as usize).collect(),
-        hash: Hash {
-            n_gram,
-            heads_per_ngram,
-            multipliers,
-            // Both fit: their sum is below `i32::MAX`.
-            buckets: buckets.into_iter().map(|b| b as u32).collect(),
-            offsets: offsets.into_iter().map(|o| o as u32).collect(),
-            token_map,
-            pad_id,
-        },
-        width,
-    }))
-}
-
-/// The Engram weights, and the table opened but not read.
-pub(super) fn load_engram(
-    file: &ShardedGguf,
-    header: EngramHeader,
-    n_embd: usize,
-) -> Result<Engram, LoadError> {
-    let EngramHeader {
-        layers,
-        hash,
-        width,
-    } = header;
-    let table = RowTable::open(file, DEEPSEEK41_ARCH, width, hash.n_rows())?;
-    let sites = layers
-        .into_iter()
-        .map(|layer| {
-            let r = Reader::block(file, layer);
-            Ok(Site {
-                layer,
-                kv: r.mat(
-                    "engram_kv",
-                    &[hash.columns() * width, (HC_MULT + 1) * n_embd],
-                )?,
-                gate: r.vec("engram_gate", &[n_embd, HC_MULT])?,
-            })
-        })
-        .collect::<Result<_, LoadError>>()?;
-    Ok(Engram { hash, table, sites })
 }
 
 #[cfg(test)]

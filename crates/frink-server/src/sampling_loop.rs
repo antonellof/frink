@@ -120,7 +120,7 @@ fn speculate(
         ctx.prompt_ids,
         &choice.answer.generated_ids,
         draft_max.min(room),
-    );
+    )?;
     if draft.is_empty() {
         return Ok(false);
     }
@@ -197,8 +197,13 @@ pub(crate) trait DecodeEngine {
     fn step(&mut self, token: usize, pos: usize) -> Result<Vec<f32>, DecodeError>;
 
     /// Up to `max` tokens continuing `history`, or empty for none.
-    fn draft(&mut self, _prompt: &[usize], _history: &[usize], _max: usize) -> Vec<usize> {
-        Vec::new()
+    fn draft(
+        &mut self,
+        _prompt: &[usize],
+        _history: &[usize],
+        _max: usize,
+    ) -> Result<Vec<usize>, DecodeError> {
+        Ok(Vec::new())
     }
 
     /// Feed `tokens` at `pos`, one logit row per token.
@@ -324,10 +329,15 @@ mod tests {
             Ok(self.row(pos + 1))
         }
 
-        fn draft(&mut self, _p: &[usize], _h: &[usize], max: usize) -> Vec<usize> {
+        fn draft(
+            &mut self,
+            _p: &[usize],
+            _h: &[usize],
+            max: usize,
+        ) -> Result<Vec<usize>, DecodeError> {
             let d = self.drafts.get(self.round).cloned().unwrap_or_default();
             self.round += 1;
-            d.into_iter().take(max).collect()
+            Ok(d.into_iter().take(max).collect())
         }
         fn batch(&mut self, tokens: &[usize], pos: usize) -> Option<Vec<Vec<f32>>> {
             self.batches += 1;

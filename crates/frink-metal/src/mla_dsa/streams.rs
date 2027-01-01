@@ -96,7 +96,12 @@ mod slot {
 }
 
 impl StreamsMetal<'_> {
-    fn count(&self) -> usize {
+    /// The streams themselves, `[n][count][d]`.
+    pub(super) fn rows(sc: &Scratch) -> &Buffer {
+        sc.buf(slot::STREAMS)
+    }
+
+    pub(super) fn count(&self) -> usize {
         match self {
             Self::Chart(c) => c.count,
             Self::Apart(a) => a.count,

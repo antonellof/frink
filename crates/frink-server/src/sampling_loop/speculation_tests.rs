@@ -69,9 +69,14 @@ impl DecodeEngine for Hashed {
 
     /// The right continuation, cut at a random length and most often
     /// with one token wrong.
-    fn draft(&mut self, _prompt: &[usize], history: &[usize], max: usize) -> Vec<usize> {
+    fn draft(
+        &mut self,
+        _prompt: &[usize],
+        history: &[usize],
+        max: usize,
+    ) -> Result<Vec<usize>, DecodeError> {
         if self.answer.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         self.draws += 1;
         let r = mix(self.seed ^ (self.draws << 20));
@@ -83,12 +88,12 @@ impl DecodeEngine for Hashed {
             drafted: len,
             accepted: 0,
         });
-        (0..len)
+        Ok((0..len)
             .map(|i| match self.answer.get(history.len() + i) {
                 Some(&t) if i != wrong => t,
                 _ => other,
             })
-            .collect()
+            .collect())
     }
 
     fn batch(&mut self, tokens: &[usize], pos: usize) -> Option<Vec<Vec<f32>>> {
@@ -383,8 +388,8 @@ fn a_right_draft_earns_one_extra_token() {
         fn step(&mut self, t: usize, pos: usize) -> Result<Vec<f32>, DecodeError> {
             self.0.step(t, pos)
         }
-        fn draft(&mut self, _: &[usize], _: &[usize], _: usize) -> Vec<usize> {
-            self.1.clone()
+        fn draft(&mut self, _: &[usize], _: &[usize], _: usize) -> Result<Vec<usize>, DecodeError> {
+            Ok(self.1.clone())
         }
         fn batch(&mut self, t: &[usize], pos: usize) -> Option<Vec<Vec<f32>>> {
             self.0.batch(t, pos)

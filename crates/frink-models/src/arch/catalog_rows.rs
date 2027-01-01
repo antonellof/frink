@@ -227,8 +227,8 @@ pub(super) const ROWS: &[ArchProfile] = &[
     ArchProfile::dedicated(
         "hy_v4_flash",
         "runs on frink_models::mla_dsa (Hy4 with layers that read a window beside layers with an \
-         indexer over blocks), not on the generic GQA Decoder. Missing: the Engram n-gram memory \
-         some files carry (src/models/hy-v4-flash.cpp:348-391,508-563)",
+         indexer over blocks, and in some files the Engram n-gram memory), not on the generic GQA \
+         Decoder",
     ),
     ArchProfile::dedicated(
         "kimi-k31",

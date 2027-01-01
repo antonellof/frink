@@ -90,6 +90,10 @@ fn a_greedy_run_reports_each_step_as_it_is_waited_for() {
         for step in 0..6 {
             assert!(run.launch_next());
             let next = run.wait_oldest().expect("the device finished");
+            let next: Vec<usize> = next
+                .into_iter()
+                .map(|id| id.expect("finite scores"))
+                .collect();
             let after = known(&d);
             if watched {
                 let delta: Vec<Vec<u64>> = after
@@ -277,6 +281,7 @@ fn the_dedicated_device_runs_report_what_the_host_chooses() {
         "xing4_0",
         "hy_v4",
         "hy_v4_flash",
+        "hy_v4_flash_engram",
     ] {
         let mut engine = common::mla_dsa::load(name).expect("loads");
         let mut state = engine.new_state();

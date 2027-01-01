@@ -184,8 +184,8 @@ a device are refused on every build. Inkling 2, Qwen4, GLM-5.3-Flash and DeepSee
 whole on Metal, and another device is refused. Qwen4, GLM-5.3-Flash and DeepSeek-V4 also refuse `-ngl` above 0 when the
 run cannot be on Metal, as with `--ctk f32`, and without the flag run on the CPU and say why. For Qwen4 and
 GLM-5.3-Flash streamed experts are such a case; DeepSeek-V4 streams them on Metal.
-GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, DeepSeek-V3.2, dots3-note and Mistral Large 4 run whole on Metal, or, as with `--ctk f32 --ctv f32`, on the CPU with its larger matrix
-products on the device, and say so.
+GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, DeepSeek-V3.2, dots3-note and Mistral Large 4 run whole on Metal, or, as with `--ctk f32 --ctv f32`, on the CPU with the
+products of quantized matrices on the device, and say so.
 
 A `CONTROL` or `UNKNOWN` token is not printed, as in llama-completion.
 `--special` prints it, and the token that ends the answer. A
@@ -528,6 +528,12 @@ fill-in-the-middle separators, less the two texts llama.cpp takes out
 `--ignore-eos` bans the whole set, so the next best token is taken in its
 place, and is refused beside a grammar or a JSON schema, as in llama.cpp.
 `frink-server` uses the same set.
+
+A run also ends, with an error and a failure as its exit status, where the
+model's scores hold a NaN or +infinity, or nothing finite: the model's
+numbers left their range on that backend, and there is no token to draw.
+The error names the position. What was printed stays. llama.cpp goes on
+there (ADR 0009, #1205).
 
 ### T5
 

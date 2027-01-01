@@ -29,8 +29,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   no real checkpoint has been run (#1159).
 - Hy4 Flash (`hy_v4_flash`) runs, on the CPU and whole on Metal: Hy4 with layers that read a
   sliding window beside layers that choose blocks of positions. Held to libllama on synthetic
-  files; no real checkpoint has been run. Files with the Engram memory and images are refused
-  by name (#1159).
+  files; no real checkpoint has been run. Images are refused by name (#1159).
+- Hy4 Flash files with the Engram n-gram memory run, on the CPU and whole on Metal. The table
+  stays on disk and is read row by row, as DeepSeek-V4.1's is (#1159).
 
 ### Fixed
 
@@ -43,6 +44,16 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   lengths and larger at others, so this is not what separates the two there. Other GPUs are
   as they were. A step that halved the size of the activations is gone on an M5; what that
   does to its speed has not been measured.
+- A model whose numbers leave their range (a NaN or +infinity among its scores, or none
+  finite) ends the request with an error that names the position, the token and the backend
+  (#1205). `frink run` printed text drawn from such scores and exited with 0, and the
+  server answered 200. In a batch only that request ends, and what was already sent stays
+  sent. The same error names a draft model whose own scores are unusable. llama.cpp goes on.
+- A NaN that reaches the router of a mixture of experts no longer panics on the CPU,
+  which under continuous batching ended every request. On Metal it no longer picks one
+  expert several times for a token (#1205).
+- `/v1/embeddings`, `/v1/rerank` and `/v1/score` answer 500 where a vector or a score is
+  not finite (#1205). They answered 200 with `null` in its place.
 - On Metal an F32, F16 or BF16 matrix in a layer that no fused stack takes multiplies on
   the GPU in batches of 9 tokens or more, on half tiles (bfloat for BF16), as ggml-metal
   does (#1181). Frink multiplied it on the host in f32. This moves the logits of a prompt

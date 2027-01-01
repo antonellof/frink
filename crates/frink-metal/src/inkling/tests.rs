@@ -310,6 +310,38 @@ fn route_selects_on_the_biased_probs_and_weighs_the_plain_ones() {
     close(&read(&wb, rows * k), &w, 1e-5, "route weights");
 }
 
+/// A NaN is taken, so that it reaches the logits, where it is refused
+/// (#1205), and no expert twice.
+///
+/// Sabotage: compare the scores as floats; red.
+#[test]
+#[ignore = "needs Metal"]
+fn the_router_takes_a_nan() {
+    let (n, k) = (40, 4);
+    let plain: Vec<f32> = (0..n).map(|e| ((e * 7) % n) as f32 * 0.05).collect();
+    let mut rows = plain.repeat(4);
+    rows[33] = f32::NAN;
+    rows[n + 33] = -f32::NAN;
+    rows[2 * n..3 * n].fill(f32::NAN);
+    let shared = shared_metal().unwrap();
+    let dev = &shared.device;
+    let logits = buf(dev, &rows);
+    let (ids, w) = (buf(dev, &[0.0; 16]), buf(dev, &[0.0; 16]));
+    run(|enc, dev| {
+        let [l, i, w] = [&logits, &ids, &w].map(|b| At::of(b));
+        kernels::encode_route(enc, dev, l, None, i, w, n, k, 1.0, 4).unwrap()
+    });
+    let ids = crate::host_copy::read::<u32>(&ids, 16);
+    // 7e mod 40 is 39, 38, 37 and 36 at these.
+    let best = [17, 34, 11, 28];
+    assert_eq!(&ids[..4], [33, 17, 34, 11]);
+    assert_eq!(&ids[4..8], [33, 17, 34, 11]);
+    assert_eq!(&ids[8..12], [0, 1, 2, 3]);
+    assert_eq!(&ids[12..], best);
+    let w = read(&w, 16);
+    assert!(w[..12].iter().all(|w| w.is_nan()) && w[12..].iter().all(|w| w.is_finite()));
+}
+
 #[test]
 #[ignore = "needs Metal"]
 fn situ_moe_sum_control_and_add_match_the_host() {

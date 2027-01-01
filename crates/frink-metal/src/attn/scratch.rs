@@ -19,7 +19,7 @@ pub(crate) struct DecodeScratch {
     pub(crate) down: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub(crate) logits: Option<Retained<ProtocolObject<dyn MTLBuffer>>>,
     /// Single u32 slot for greedy argmax-in-stack (always resident; 4 bytes).
-    pub(crate) argmax_idx: Retained<ProtocolObject<dyn MTLBuffer>>,
+    pub(crate) chosen: crate::argmax::Choices,
     /// What `x` currently holds, when the dense stack has said so.
     ///
     /// Lives HERE, inside the thing the mutex protects, so the claim
@@ -345,7 +345,7 @@ pub(crate) fn borrow_decode_scratch(
             act: alloc_f32_buffer(device, caps.max_gate)?,
             down: alloc_f32_buffer(device, caps.hidden)?,
             logits,
-            argmax_idx: alloc_u32_buffer(device, 1)?,
+            chosen: crate::argmax::Choices::alloc(device, 1)?,
             resident: None,
             hidden_cap: caps.hidden,
             max_q_cap: caps.max_q,

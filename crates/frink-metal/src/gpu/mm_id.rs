@@ -215,7 +215,23 @@ pub(crate) fn encode_mul_mm_id_f16(
     Ok(())
 }
 
-/// Batched softmax top-k routing (`n ≤ 256`, `k ≤ 8`), one simdgroup per
+/// What `moe_take_best` needs to have a score left at every call and a bit
+/// for each: no more experts taken than there are, and no more of them than
+/// llama.cpp's `LLAMA_MAX_EXPERTS`. The loader refuses both
+/// (`frink_models::expert_counts`).
+fn topk_fits(n: usize, k: usize) -> Result<(), MetalError> {
+    if k > n {
+        return Err(MetalError::Unsupported("more experts taken than there are"));
+    }
+    if n > 1024 {
+        return Err(MetalError::Unsupported(
+            "a router over more than 1024 experts",
+        ));
+    }
+    Ok(())
+}
+
+/// Batched softmax top-k routing within [`topk_fits`], one simdgroup per
 /// token. Writes `ids [n_tokens, k]` and `weights [n_tokens, k]`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_moe_topk_softmax_batch(
@@ -231,6 +247,7 @@ pub(crate) fn encode_moe_topk_softmax_batch(
     // gpt-oss's router bias, `[n]`, added to every token's logits.
     bias: Option<&ProtocolObject<dyn MTLBuffer>>,
 ) -> Result<(), MetalError> {
+    topk_fits(n as usize, k as usize)?;
     let name = if bias.is_some() {
         "moe_topk_softmax_bias_batch"
     } else {
@@ -258,7 +275,8 @@ pub(crate) fn encode_moe_topk_softmax_batch(
                 idx,
             );
         }
-        enc.setThreadgroupMemoryLength_atIndex((n as usize) * 4, 0);
+        // Metal takes threadgroup memory in multiples of 16 bytes.
+        enc.setThreadgroupMemoryLength_atIndex((n as usize * 4).next_multiple_of(16), 0);
     }
     dispatch_counted(
         enc,
@@ -295,6 +313,9 @@ pub(crate) fn encode_moe_topk_score_batch(
     given: bool,
 ) -> Result<(), MetalError> {
     use crate::bind::{bind, size, u, At};
+    if !given {
+        topk_fits(n, k)?;
+    }
     let pipe = ensure_pipeline(device, Q4_0_MOE_TOPK_KERNEL_SRC, "moe_topk_score_batch")?;
     enc.setComputePipelineState(&pipe.0);
     let bias = match selection_bias {

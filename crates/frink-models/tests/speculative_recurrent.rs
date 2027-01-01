@@ -8,6 +8,7 @@
 mod common;
 
 use common::{graph_caches, load_graph_fixture, GRAPH_PROMPT};
+use frink_models::sampling::usable_row::UnusableRow;
 use frink_models::sampling::SamplingParams;
 use frink_models::speculative::{speculative_decode_with, Drafter, SpeculativeOptions};
 use frink_models::Decoder;
@@ -22,7 +23,12 @@ struct Scripted {
 }
 
 impl Drafter for Scripted {
-    fn propose(&mut self, history: &[usize], _hidden: &[f32], max_len: usize) -> Vec<usize> {
+    fn propose(
+        &mut self,
+        history: &[usize],
+        _hidden: &[f32],
+        max_len: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
         let next = history.len();
         let mut tokens: Vec<usize> = self
             .answer
@@ -35,7 +41,7 @@ impl Drafter for Scripted {
             tokens.push((want + 1) % self.vocab);
         }
         tokens.truncate(max_len);
-        tokens
+        Ok(tokens)
     }
 }
 
@@ -82,7 +88,8 @@ fn assert_speculation_is_greedy(name: &str) {
                 sampling: SamplingParams::default(),
                 seed: 0,
             },
-        );
+        )
+        .unwrap();
         assert_eq!(
             result.generated_tokens, plain,
             "{name}, {right} right per block: speculation changed the answer"

@@ -301,7 +301,9 @@ mod tests {
                 bits(&scores),
                 "{name}: {got:?}, libllama {scores:?}"
             );
-            let token = crate::sampling::Sampler::new(1).sample(&logits, &params, window);
+            let token = crate::sampling::Sampler::new(1)
+                .sample(&logits, &params, window)
+                .unwrap();
             let greedy = want["greedy"].as_u64().unwrap() as usize;
             assert_eq!(token, greedy, "{name}");
             let point = crate::sampling::sampling_distribution(&logits, &params, window, None);
@@ -315,7 +317,9 @@ mod tests {
                 ..params.clone()
             };
             let mut sampler = crate::sampling::Sampler::new(1);
-            let (_, probs) = sampler.sample_reporting(&logits, &sampled, window, None, true);
+            let (_, probs) = sampler
+                .sample_reporting(&logits, &sampled, window, None, true)
+                .unwrap();
             let total: f32 = scores.iter().map(|s| s.exp()).sum();
             for (p, s) in probs.unwrap().iter().zip(&scores) {
                 assert!((p - s.exp() / total).abs() < 1e-6, "{name}: {p} for {s}");

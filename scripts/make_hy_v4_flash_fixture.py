@@ -33,13 +33,27 @@ bands turn by the fourth position, which the graph makes the first
 router, the indexer's `proj`, the places' bias and every vector stay F32. It
 has two layers, one of each kind, which hold every kind of matrix once.
 
+`--engram` is the first file with the Engram n-gram memory on layer 0, which
+reads a window, and on layer 2, which has an indexer; `--engram-q8` the Q8_0
+one with it on its second layer. Every other tensor is that file's:
+
+  * the hash is over 3 tokens, with 2 heads for each of its two orders, and
+    its multipliers are the converter's, which pass 32 bits;
+  * the token map is no identity, sends two tokens to one id and two to -1,
+    11 of them, which is the third token of `GRAPH_PROMPT`; the pad token's
+    own id in it is another number than the pad token;
+  * the rows of one head of each layer are a sixteenth as large as the
+    others, so that the epsilon they are normed with shows;
+  * the table is F32 in the first and BF16 in the second, as the converter
+    writes it for either file type.
+
 A row is 96 wide with a latent of 64, which ggml-metal has kernels for.
 
 Weights are pseudo-random from a fixed seed so the files are byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_hy_v4_flash_fixture.py OUT.gguf [--plain | --vl | --q8]
+        python3 scripts/make_hy_v4_flash_fixture.py OUT.gguf [--plain | --vl | --q8 | --engram | --engram-q8]
 """
 
 import sys
@@ -64,7 +78,8 @@ N_SHARED = 2
 N_VOCAB = 48
 CTX = 1024
 # F32 beside every vector.
-EXACT = ("exp_probs_b", "norm", "hc_", "sinks", "ffn_gate_inp", "indexer.proj", "_ape")
+EXACT = ("exp_probs_b", "norm", "hc_", "sinks", "ffn_gate_inp", "indexer.proj", "_ape",
+         "engram_kv_b", "engram_gate")
 # Chosen by libllama alone (ADR 0009, "One golden for every host"): the first from 0x5700 on
 # (`--plain`) and from 0x5800 on (the others) whose file it answers alike when the last bit of
 # every F32 weight moves, over 64 copies. The others had five layers at first and no seed of 235
@@ -72,10 +87,64 @@ EXACT = ("exp_probs_b", "norm", "hc_", "sinks", "ffn_gate_inp", "indexer.proj", 
 # may be near ties, and each Q8_0 product adds activations that may round the other way.
 SEEDS = {"": 0x5800, "--plain": 0x5700, "--q8": 0x5801}
 SEEDS["--vl"] = SEEDS[""]
+SEEDS["--engram"] = SEEDS[""]
+SEEDS["--engram-q8"] = SEEDS["--q8"]
+
+ENGRAM_NGRAM = 3
+ENGRAM_HEADS = 2
+ENGRAM_HEAD_DIM = 32
+ENGRAM_PAD = 2
+# Bucket counts, primes, one a head and layer.
+ENGRAM_PRIMES = [53, 59, 61, 67, 71, 73, 79, 83]
+COMPRESSED_VOCAB = 40
+# The seeds of Engram's own tensors, the other tensors being those of the file without it.
+# The rule is the one above, and this is its order, written and committed before any result and
+# before Frink reads such a file: the first seed from 0x5910 on that passes every row. (0x5900
+# showed that libllama loads the files, and is no candidate.)
+#   --engram: tokens 3 7 11 19 23 5; `aperiodic_prompt`'s 230; the 100 of `frink parity`. On the
+#     CPU over f32 K/V and over f16 with flash attention, and the first two on Metal too, the 230
+#     there in sevens.
+#   --engram-q8: the same 6 tokens on the CPU, over both. Then, for its golden, the first row of
+#     `default_rng(0x5901).integers(3, 48, (200, 6))`, its third token made 11, that passes over
+#     f32 and on Metal.
+#   No two scores of an indexer may tie at a cut.
+#   A prompt in one batch on Metal, for --engram: the first row of
+#     `default_rng(0x5902).integers(3, 48, (200, 20))`, its fifth token made 11, where no copy
+#     moves the KL by more than 1e-4, with tensor units and without.
+# What came of it: --engram took the first seed and the first wide prompt. --engram-q8 took its
+# second, a copy of the first moving the KL by 8e-4, and the fourth prompt, 17 39 11 24 9 32.
+# That prompt did not hold on x86. libllama's answer there is 6.6e-2 from the one on ARM at step
+# 27, the same tokens, where a value lies next to a rounding of Q8_0. The 64 copies had moved no
+# bit, a last bit of the weights being less than what another order of summation moves. Moved by up
+# to 2, 4 and 8 last bits, 3, 21 and 38 of 64 copies part by a KL above 1e-5. So the search goes on
+# with the next row of the same list, which has to pass these first, over f32 on the CPU:
+#   libllama built with ggml's generic kernels, which sum in another order;
+#   64 copies with every F32 weight moved by up to 8 last bits. No row of the list passes that. So
+#   by up to 4, and if no row passes that either, by up to 2.
+# Neither may part by a KL above 1e-5. CI's libllama on x86 has the last word.
+# What came of it: no row at 8 or at 4; at 2 the eighth, 5 5 11 28 25 40.
+ENGRAM_SEEDS = {"--engram": 0x5910, "--engram-q8": 0x5911}
+
+
+def engram_multipliers(layers: list[int]) -> list[int]:
+    """`_engram_multipliers` of conversion/hy_v4_flash.py, with a seed of 0."""
+    bound = (np.iinfo(np.int64).max // COMPRESSED_VOCAB) // 2
+    of = [np.random.default_rng(10007 * (il + 1)).integers(0, bound, size=ENGRAM_NGRAM)
+          for il in layers]
+    return [int(m) * 2 + 1 for layer in of for m in layer]
+
+
+def engram_token_map() -> list[int]:
+    mapped = [(i * 7 + 3) % COMPRESSED_VOCAB for i in range(N_VOCAB)]
+    mapped[19] = mapped[7]
+    mapped[11] = mapped[30] = -1
+    return mapped
 
 
 def main(out_path: str, flag: str) -> None:
-    q8, plain, vl = (flag == f for f in ("--q8", "--plain", "--vl"))
+    plain, vl = (flag == f for f in ("--plain", "--vl"))
+    q8 = flag.endswith("q8")
+    engram = {"--engram": [0, 2], "--engram-q8": [1]}.get(flag, [])
     slides = [0, 1, 0] if plain else [1, 0] if q8 else [1, 0, 0]
     trunk = len(slides)
     # The MTP block is a layer without a window.
@@ -149,6 +218,18 @@ def main(out_path: str, flag: str) -> None:
     w.add_indexer_types([not s for s in slides[:trunk]])
     w.add_indexer_kpool(kpool)
     w.add_indexer_kpool_select_tail(True)
+    columns = (ENGRAM_NGRAM - 1) * ENGRAM_HEADS
+    primes = ENGRAM_PRIMES[:len(engram) * columns]
+    if engram:
+        w.add_ple_layers(engram)
+        w.add_ple_ngram_size(ENGRAM_NGRAM)
+        w.add_ple_heads_per_ngram(ENGRAM_HEADS)
+        w.add_embedding_length_per_layer_input(ENGRAM_HEAD_DIM)
+        w.add_ple_layer_multipliers(engram_multipliers(engram))
+        w.add_ple_head_offsets([sum(primes[:i]) for i in range(len(primes))])
+        w.add_ple_head_vocab_sizes(primes)
+        w.add_engram_pad_token_id(ENGRAM_PAD)
+        w.add_engram_token_map(engram_token_map())
     w.add_file_type(gguf.LlamaFileType.MOSTLY_Q8_0 if q8 else gguf.LlamaFileType.ALL_F32)
 
     w.add_tokenizer_model("llama")
@@ -222,6 +303,28 @@ def main(out_path: str, flag: str) -> None:
             for norm in ("enorm", "hnorm", "shared_head_norm"):
                 put(p + f"nextn.{norm}.weight", near_one(n_embd))
             put(p + "nextn.eh_proj.weight", rnd(n_embd, 2 * n_embd))
+
+    if engram:
+        # Draws of its own: the rest of the file stays as it is.
+        rng = np.random.default_rng(ENGRAM_SEEDS[flag])
+        table = rnd(sum(primes), ENGRAM_HEAD_DIM, s=0.5)
+        for e in range(len(engram)):
+            at = e * columns + 1
+            table[sum(primes[:at]):sum(primes[:at + 1])] /= 16
+        name = "per_layer_token_embd.weight"
+        bf16 = gguf.GGMLQuantizationType.BF16
+        if q8:
+            w.add_tensor(name, gguf.quants.quantize(table, bf16), raw_dtype=bf16)
+        else:
+            w.add_tensor(name, table)
+        for i in engram:
+            p = f"blk.{i}.engram_"
+            put(p + "kv.weight", rnd((hc + 1) * n_embd, columns * ENGRAM_HEAD_DIM, s=0.1))
+            put(p + "kv_b.weight", rnd(hc + 1, n_embd, s=0.5))
+            put(p + "gate.weight", rnd(hc, n_embd, s=1.0))
+            put(p + "lookup_norm.weight", near_one(columns, ENGRAM_HEAD_DIM))
+            put(p + "pre_gamma.weight", 0.7 * near_one(n_embd))
+            put(p + "hc_scale.weight", rnd(hc, n_embd, s=0.3))
 
     w.write_header_to_file()
     w.write_kv_data_to_file()

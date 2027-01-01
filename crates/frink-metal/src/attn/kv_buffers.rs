@@ -382,7 +382,7 @@ pub(crate) fn alloc_f32_buffer(
         .ok_or(MetalError::BufferAllocFailed)
 }
 
-pub(super) fn alloc_u32_buffer(
+pub(crate) fn alloc_u32_buffer(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     n: usize,
 ) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {

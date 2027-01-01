@@ -1,6 +1,7 @@
 //! The private decode loop: one request, start to finish.
 
 use super::*;
+use frink_models::sampling::usable_row::UnusableRow;
 
 #[allow(clippy::too_many_arguments)]
 // one clear parameter per concern; a
@@ -604,6 +605,10 @@ pub fn generate<'p>(
     }
     .finish();
 
+    // Scored by `logprobs::render_prompt`, past no sampler.
+    for (position, row) in prompt_rows.iter().enumerate() {
+        UnusableRow::check(row, position, false)?;
+    }
     let scored_ids = if prompt_rows.is_empty() {
         Vec::new()
     } else {

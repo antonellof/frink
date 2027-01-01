@@ -444,7 +444,7 @@ An expected tok/s range from this host's own curve remains.
 ([`deepseek4.md`](deepseek4.md)) whose experts go through this store, on the
 CPU and, for `deepseek4`, on the GPU and the CPU together
 ([how](deepseek4.md#experts-from-disk-on-metal)).
-`deepseek41`'s Engram table, larger than its experts, goes through no cache:
+The Engram table of `deepseek41` and `hy_v4_flash`, larger than the experts, goes through no cache:
 each row a token names is one positional read by the store's own reader.
 `nemochonk` ([`nemochonk.md`](nemochonk.md)) runs on a second one, its
 experts through this store too, and `qwen4exp`

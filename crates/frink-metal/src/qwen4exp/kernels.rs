@@ -21,9 +21,13 @@ use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, MetalError};
 use objc2_metal::MTLComputeCommandEncoder;
 
-pub(crate) const QWEN4EXP_KERNEL_SRC: &str = r#"
+pub(crate) const QWEN4EXP_KERNEL_SRC: &str = concat!(
+    r#"
 #include <metal_stdlib>
 using namespace metal;
+"#,
+    signed_root_gate_msl!(),
+    r#"
 
 static inline float q4x_sigmoid(float x) {
     return 1.0f / (1.0f + exp(-x));
@@ -115,7 +119,7 @@ kernel void q4x_match(
     if (lane == 0u) part[sg] = s;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     s = simd_sum(lane < n_sg ? part[lane] : 0.0f) * scale;
-    const float g = q4x_sigmoid(sign(s) * sqrt(max(fabs(s), 1e-6f)));
+    const float g = signed_root_gate(s, 0.0f);
     device const float* v = values + (size_t)(row / streams) * d;
     for (uint i = tid; i < d; i += tg) {
         out[at + i] = v[i] * g;
@@ -141,7 +145,8 @@ kernel void q4x_pool(
     out[i] = sum * (1.0f / float(block));
 }
 
-"#;
+"#
+);
 
 fn pipe(enc: &Enc, dev: &Dev, name: &'static str) -> Result<(), MetalError> {
     let p = ensure_pipeline(dev, QWEN4EXP_KERNEL_SRC, name)?;

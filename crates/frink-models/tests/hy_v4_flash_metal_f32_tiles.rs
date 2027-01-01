@@ -36,7 +36,11 @@ fn load(name: &str) -> MlaDsaEngine {
 #[ignore = "needs Metal"]
 fn a_wide_batch_is_as_close_as_a_narrow_one() {
     let _turn = turn();
-    for (name, tol) in [("hy_v4_flash", 1.7e-2), ("hy_v4_flash_plain", 2.4e-2)] {
+    for (name, tol) in [
+        ("hy_v4_flash", 1.7e-2),
+        ("hy_v4_flash_plain", 2.4e-2),
+        ("hy_v4_flash_engram", 1.5e-2),
+    ] {
         let engine = load(name);
         let g = read_golden(&format!("{name}_metal_long"));
         for batches in [&[230][..], &[227, 3]] {

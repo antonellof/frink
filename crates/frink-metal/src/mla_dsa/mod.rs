@@ -22,6 +22,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::delta_attn::{KdaMetal, KdaStore};
+use crate::engram::EngramMetal;
 use crate::gdn_prefill::routed::PrefillRouted;
 use crate::gdn_prefill::{cols_of, PrefillFfnBlock};
 use crate::gpu::{shared_metal, MetalError, MulMmSgLaunch};
@@ -104,6 +105,8 @@ pub struct MlaDsaMetal<'a> {
     pub residual: Option<ResidualMetal<'a>>,
     /// Where the residual is several streams.
     pub streams: Option<StreamsMetal<'a>>,
+    /// The n-gram memory that writes into the streams, where there is one.
+    pub engram: Option<EngramMetal<'a>>,
 }
 
 impl MlaDsaMetal<'_> {
@@ -151,6 +154,11 @@ impl MlaDsaMetal<'_> {
             let alone = self.looped.is_none() && self.residual.is_none();
             let fits = alone && s.fits(d, self.layers.len());
             ok(fits, "the residual streams")?;
+        }
+        if let Some(e) = &self.engram {
+            let count = self.streams.as_ref().map(StreamsMetal::count);
+            let fits = count.is_some_and(|count| e.fits(self.layers.len(), count, d));
+            ok(fits, "the n-gram memory")?;
         }
         ok(
             self.output_norm.len() == d && cols_of(&self.output) == d,

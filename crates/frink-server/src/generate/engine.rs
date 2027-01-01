@@ -176,15 +176,20 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_, '_> {
         Ok(l)
     }
 
-    fn draft(&mut self, prompt: &[usize], history: &[usize], max: usize) -> Vec<usize> {
+    fn draft(
+        &mut self,
+        prompt: &[usize],
+        history: &[usize],
+        max: usize,
+    ) -> Result<Vec<usize>, DecodeError> {
         // A longer block could not be undone, and `batch` would refuse it.
         let max = max.min(self.kv.undoable(self.decoder));
         let proposal = ngram_draft(&mut self.ngram, prompt, history, max);
         if !proposal.is_empty() {
-            return proposal;
+            return Ok(proposal);
         }
         let mut proposal = match self.drafter.as_mut() {
-            None => return Vec::new(),
+            None => return Ok(Vec::new()),
             Some(ServerDrafter::Lookup(d)) => d.propose_tokens(history),
             // The draft model continues the whole sequence, prompt
             // included, and rolls its own KV back to it each round.
@@ -192,15 +197,15 @@ impl crate::sampling_loop::DecodeEngine for ServerEngine<'_, '_> {
                 let mut sequence = Vec::with_capacity(prompt.len() + history.len());
                 sequence.extend_from_slice(prompt);
                 sequence.extend_from_slice(history);
-                d.propose(&sequence, &[], max)
+                d.propose(&sequence, &[], max)?
             }
             Some(ServerDrafter::Tapped(d)) => match anchor(prompt, history) {
-                Some((anchor, at)) => d.draft_after(anchor, at, max),
-                None => return Vec::new(),
+                Some((anchor, at)) => d.draft_after(anchor, at, max)?,
+                None => return Ok(Vec::new()),
             },
         };
         proposal.truncate(max);
-        proposal
+        Ok(proposal)
     }
 
     fn batch(&mut self, tokens: &[usize], pos: usize) -> Option<Vec<Vec<f32>>> {

@@ -42,13 +42,17 @@ fn check(engine: &MlaDsaEngine, golden: &str, rows: usize, tol: f32) {
     assert!(worst < tol, "{what}: {worst:e}");
 }
 
-/// The limits are twice what the last bit of every F32 weight moves
+/// The limits are at most twice what the last bit of every F32 weight moves
 /// libllama's Metal by on the long prompt, over 64 copies: 8.9e-3 on the
-/// first file and 1.2e-2 on the second.
+/// first file, 1.2e-2 on the second and 7.9e-3 on the third, with Engram.
 #[test]
 #[ignore = "needs Metal"]
 fn a_greedy_decode_is_llama_cpps_own_metal() {
-    for (name, tol) in [("hy_v4_flash", 1.7e-2), ("hy_v4_flash_plain", 2.4e-2)] {
+    for (name, tol) in [
+        ("hy_v4_flash", 1.7e-2),
+        ("hy_v4_flash_plain", 2.4e-2),
+        ("hy_v4_flash_engram", 1.5e-2),
+    ] {
         let engine = load(name);
         check(&engine, &format!("{name}_metal"), 6, tol);
         for rows in [1, 7, 8] {
@@ -57,17 +61,20 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
     }
 }
 
-/// Q8_0 projections and experts; libllama's own move is 5.3e-3 (64
-/// copies), and twice that is the limit.
+/// Q8_0 projections and experts, without and with Engram. libllama's own
+/// move is 5.3e-3 and 7.4e-3 (64 copies), and at most twice that the limit.
 #[test]
 #[ignore = "needs Metal"]
 fn a_quantized_decode_is_llama_cpps_own_metal() {
-    check(&load("hy_v4_flash_q8"), "hy_v4_flash_q8_metal", 6, 1e-2);
+    for (name, tol) in [("hy_v4_flash_q8", 1e-2), ("hy_v4_flash_engram_q8", 1.4e-2)] {
+        check(&load(name), &format!("{name}_metal"), 6, tol);
+    }
 }
 
 /// Here the same change moves libllama by 3.2e-2 with tensor units and
-/// 1.4e-2 without on the first file, and by 1.6e-2 and 1.9e-2 on the second.
-/// The limits are twice the lesser of each.
+/// 1.4e-2 without on the first file, by 1.6e-2 and 1.9e-2 on the second, and
+/// by 3.8e-2 and 3.5e-2 on the third, where the median copy is at 2.5e-2 and
+/// 2.0e-2. The limits are twice the lesser of each.
 #[test]
 #[ignore = "needs Metal"]
 fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
@@ -75,13 +82,17 @@ fn a_prompt_in_one_batch_is_llama_cpps_own_metal() {
         true => "metal_wide",
         false => "metal_wide_simd",
     };
-    for (name, tol) in [("hy_v4_flash", 2.8e-2), ("hy_v4_flash_plain", 3.2e-2)] {
+    for (name, tol) in [
+        ("hy_v4_flash", 2.8e-2),
+        ("hy_v4_flash_plain", 3.2e-2),
+        ("hy_v4_flash_engram", 7.0e-2),
+    ] {
         check(&load(name), &format!("{name}_{kind}"), 20, tol);
     }
 }
 
 /// One command buffer and one wait a batch, a prompt past one ubatch being
-/// two.
+/// two. With Engram: `hy_v4_flash_engram_metal.rs`.
 #[test]
 #[ignore = "needs Metal"]
 fn a_batch_is_one_submission() {

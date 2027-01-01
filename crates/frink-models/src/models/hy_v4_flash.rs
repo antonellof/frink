@@ -16,12 +16,16 @@
 //! `rope.dimension_sections` splits the rotation between the axes of an
 //! image. A text token stands at the same place on each, which leaves the
 //! rotation of a file without the key. The MTP block a converter writes after
-//! the trunk is skipped, as in llama.cpp (`:235-238`). Files with the Engram
-//! n-gram memory are refused.
+//! the trunk is skipped, as in llama.cpp (`:235-238`).
+//!
+//! A file may have the Engram n-gram memory ([`crate::engram`]), which writes
+//! into the streams before a layer's attention reads them.
 
-use frink_gguf::{GgufValue, ShardedGguf, TensorSource};
+use frink_gguf::{ShardedGguf, TensorSource};
 
 use super::hy_v4::{clamp_experts, streams, HY_V4};
+use crate::engram::load::{engram_header, Kind};
+use crate::engram::Dead;
 use crate::layer_shapes::read_u64_per_layer;
 use crate::loader::LoadError;
 use crate::mla_dsa::engine::{Header, MlaDsaEngine};
@@ -45,6 +49,14 @@ pub const HY_V4_FLASH: Family = Family {
         optional: false,
     }),
     ..HY_V4
+};
+
+/// Its Engram (`:155-199,348-391,508-563`).
+const ENGRAM: Kind = Kind {
+    arch: HY_V4_FLASH_ARCH,
+    dead: Dead::Alone,
+    max_multipliers: None,
+    scaled: true,
 };
 
 /// The two kinds of layer (`:69-160`).
@@ -138,15 +150,6 @@ fn check_sections(file: &impl TensorSource, n_rot: usize) -> Result<(), LoadErro
 /// `load_arch_hparams` (`:46-219`).
 pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
     let f = HY_V4_FLASH;
-    let engram = f.key("ple.layers");
-    if let Some(at) = file.metadata(&engram) {
-        if !matches!(at, GgufValue::Array(layers) if layers.is_empty()) {
-            return Err(f.no(format!(
-                "`{engram}`: the Engram n-gram memory (hy-v4-flash.cpp:348-391,508-563) is not \
-                 implemented"
-            )));
-        }
-    }
     let mut header = f.read(file, |trunk| layers(file, trunk))?;
     f.one_expert_width(&header)?;
     let name = f.key("attention.head_count_kv");
@@ -165,6 +168,7 @@ pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
     let latent = file.metadata_u64(&f.key("expert_latent_length"));
     header.expert_latent = latent.filter(|&n| n > 0).map(|n| n as usize);
     header.post_norms = true;
+    header.engram = engram_header(file, ENGRAM, header.hp.n_layer)?;
     Ok(header)
 }
 
@@ -177,7 +181,7 @@ pub fn load_hy_v4_flash_engine(file: &ShardedGguf) -> Result<MlaDsaEngine, LoadE
 mod tests {
     use super::*;
     use crate::loader::required::testing::Edited;
-    use frink_gguf::GgufValue::{Array, Bool, F32, I32, U32};
+    use frink_gguf::GgufValue::{self, Array, Bool, F32, I32, U32};
     use frink_moe::{ClampForm, GluAct};
 
     type Edit<'a> = (&'a str, Option<GgufValue>);
@@ -238,7 +242,8 @@ mod tests {
         const KPOOL: &str = "attention.indexer.kpool";
         const TAIL: &str = "attention.indexer.kpool_select_tail";
         for (name, value, why) in [
-            ("ple.layers", ints(&[1]), "Engram"),
+            // One that says it has Engram, and nothing of it.
+            ("ple.layers", ints(&[1]), "ple.ngram_size"),
             ("attention.sliding_window", None, ""),
             ("rope.freq_base_swa", None, ""),
             (SLIDES, None, ""),
@@ -272,9 +277,37 @@ mod tests {
         ] {
             let err = read_of("hy_v4_flash", &[(name, value)]);
             let err = err.expect_err(name).to_string();
-            let named = name == TYPES || err.contains(name);
+            let named = [TYPES, "ple.layers"].contains(&name) || err.contains(name);
             assert!(named && err.contains(why), "{name}: {err}");
         }
+    }
+
+    /// Nine multipliers, which DeepSeek-V4.1 has no room for, and as many
+    /// columns as upstream has room for, but not one head more.
+    #[test]
+    fn engrams_limits_are_hy_v4_flash_cpps() {
+        let u64s = |of: Vec<u64>| Some(Array(of.into_iter().map(GgufValue::U64).collect()));
+        let header = |heads: u32| {
+            // Three layers, two orders each.
+            let columns = 6 * u64::from(heads);
+            read_of(
+                "hy_v4_flash_engram",
+                &[
+                    ("ple.layers", Some(Array([0, 1, 2].map(U32).to_vec()))),
+                    ("ple.heads_per_ngram", Some(U32(heads))),
+                    ("ple.layer_multipliers", u64s((1..=9).collect())),
+                    (
+                        "ple.head_offsets",
+                        u64s((0..columns).map(|i| 2 * i).collect()),
+                    ),
+                    ("ple.head_vocab_sizes", u64s(vec![2; columns as usize])),
+                ],
+            )
+        };
+        let engram = header(10).expect("loads").engram.expect("Engram");
+        assert_eq!(engram.layers, [0, 1, 2]);
+        let err = header(11).expect_err("66 columns").to_string();
+        assert!(err.contains("room for 64"), "{err}");
     }
 
     /// What says nothing is no reason to refuse.

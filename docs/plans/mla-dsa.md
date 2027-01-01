@@ -298,11 +298,30 @@ Hy4, with two kinds of layer over one latent geometry.
 text token the same position on all four of them, so for text the key changes nothing: a
 fixture with it and with an MTP block gives the file's without. The MTP block is skipped.
 
-Refused by name: a file whose `ple.layers` is not empty (the Engram n-gram memory, #1159);
-an image, whose encoder Frink does not have; `kpool_select_tail` other than true, with which a
-token would not read itself; and what Hy4 refuses.
+**Engram** (`engram.rs`, shared with DeepSeek-V4.1): on the layers of
+`ple.layers`, hashes of the last 2 to `ple.ngram_size` tokens name rows of a table that stays
+on disk. What they hold is added to the streams before the layer's attention reads them. It
+differs from DeepSeek-V4.1's in this:
 
-On Metal every number runs on the device, as in libllama.
+- A token without an id in the hashed vocabulary hashes as the pad token, and the older ones
+  of its n-gram keep theirs; in DeepSeek-V4.1 they become pad tokens too.
+- Such a token adds nothing when it is the current one. The comment in `hy-v4-flash.cpp` says
+  that only an embedding position does not; the code masks a token that `engram.token_map`
+  sends to -1 as well, and Frink follows the code.
+- Each row is normed and weighted a channel, the projection has a bias, the value is normed,
+  and every channel of a stream has a gate of its own beside the stream's. The norms' epsilon
+  is `FLT_EPSILON`, not the file's.
+- The multipliers have no limit in number. DeepSeek-V4.1 has room for 8.
+
+A sequence keeps the last `ple.ngram_size - 1` tokens for the next hash and cannot be cut back:
+what would serve a prefix cache or drafts has to restore them (`engram::History`).
+
+Refused by name: an image, whose encoder Frink does not have; `kpool_select_tail` other than
+true, with which a token would not read itself; and what Hy4 refuses.
+
+On Metal every number runs on the device, as in libllama. Of Engram the host hashes the tokens
+and reads the table's rows, and uploads them; the rest is in the batch's command buffer
+(`frink_metal::engram`).
 
 The chat template is the file's own, as for Hy4.
 
@@ -334,11 +353,11 @@ bound as K and as V, the attention kernel answers in the row's whole width, and
 the rotated channels of the answer are dropped before `attn_v_b`. The choice is
 `block_index.rs`'s with blocks of one position.
 
-On the host: the tokens' embedding rows and sampling.
+On the host: the tokens' embedding rows, the hashes and table rows of Engram, and sampling.
 
-A model on `engine.rs` that cannot run whole runs on the host, and its larger
-matrix products go to the device. The run says so once on stderr, with the
-reason:
+A model on `engine.rs` that cannot run whole runs on the host, and its products
+of quantized matrices go to the device; those of F32 and BF16 ones stay on the
+host. The run says so once on stderr, with the reason:
 
 - a K/V store that is not f16 (`-ctk f32 -ctv f32`);
 - experts chosen by group;
@@ -507,6 +526,11 @@ resident, and a run with it set says so.
 | `hy_v4_flash` and `_plain`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 2.0e-3, 9.3e-3 |
 | `hy_v4_flash`, `_plain` and `_q8`, 40 prompts of 48 in one batch against Frink's own sevens, f32 tiles | f16, flash attention | | 4.7e-3 |
 | `hy_v4_flash_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 2.9e-3 |
+| `hy_v4_flash_engram`, 6 and 230 tokens | f32, no flash attention | 1.1e-5, 2.1e-5 | |
+| `hy_v4_flash_engram`, 6 and 230 tokens | f16, flash attention | 1.6e-3, 9.4e-4 | 1.4e-3, 2.7e-3 |
+| `hy_v4_flash_engram`, 20 tokens in one batch | f16, flash attention | | 8.1e-3 with tensor units, 4.5e-3 without |
+| `hy_v4_flash_engram`, 230 tokens in one batch, Frink's GEMM over f32 tiles | f16, flash attention | | 2.1e-3 |
+| `hy_v4_flash_engram_q8`, 6 tokens | f32 without flash attention on the CPU, f16 with it on Metal | 0 | 4.4e-3 |
 
 **A matrix a head in a wide batch.** `attn_k_b` and `attn_v_b` go through the routed
 experts' Metal kernel here (`frink_metal::by_head`), and through the plain one in
@@ -523,6 +547,10 @@ libllama itself moves by up to 1.6e-4 (f32) and 1.6e-2 (f16 on Metal) on the Kim
 files, by up to 4.0e-4 and 2.0e-2 on Xing's, by up to 1.9e-4 and 1.1e-2 on Hy4's, and by up to 1.1e-4 and 1.2e-2 on Hy4 Flash's, when the last bit of every weight does,
 which is where the tests' limits come from. Kimi K3's
 files amplify rounding more.
+A prompt of 20 tokens in one batch moves it further, because the GEMM rounds both operands to
+half. With Engram the worst of 64 copies is at 3.8e-2 with tensor units and 3.5e-2 without, the
+median copy at 2.5e-2 and 2.0e-2, and no copy changes a token. That test's limit, 7.0e-2, is
+twice the 3.5e-2.
 
 **Prompts for these files' Metal goldens** are chosen by libllama alone
 (`tools/oracle/prompt_margin.py`): one is taken when batches of 1 to 8, the GPU's tensor
