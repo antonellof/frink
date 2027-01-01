@@ -698,6 +698,11 @@ Then Frink was compared, on an M5 Max:
   these goldens would not catch it. `minimax_01_wide`, with heads of 128, holds the
   default run.
 
+**One step of `minimax_01_output` is not explained** (#1232). Over a prompt of 20 tokens on Metal
+without tensor units, Frink is 2.8e-3 (KL) from libllama's Metal at one greedy step, with the
+same tokens and the same experts. libllama's 64 copies move by at most 7e-5 there, but its own
+modes are about 8e-2 apart.
+
 **dots3-note at other lengths**: before Metal's RoPE took ggml-metal's order (#1157), over
 prompts of 30, 60, 120, 230 and 460 tokens, the worst step was 6.7e-5, 1.1e-3, 1.7e-5,
 3.6e-4 and 2.9e-4 off. The 230 token prompt is 2.7e-5 off since; the others were not
