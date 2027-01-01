@@ -25,6 +25,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `ffn_up.bias`, `ffn_down.bias`) was computed without them: a wrong answer, and no message.
   Those layers now run one at a time, with their biases. In every version since 0.22.0; the CPU
   was right (#1257).
+- On Metal the residual streams of DeepSeek-V4, GLM-5.3-Flash, Xing 4.0, Hy4 and Hy4 Flash, and
+  the kernels of Gemma 3n and Qwen4 around theirs, round and sum as ggml-metal's do, where some took
+  a product and a sum in one rounding. On the small files they are tested with, Hy4, DeepSeek-V4,
+  Hy4 Flash, GLM-5.3-Flash and Gemma 3n answer closer to llama.cpp on average, Xing 4.0 and Qwen4
+  slightly farther, and all within the limits of their goldens (#1245).
 
 ## [0.99.0] - 2027-01-01
 

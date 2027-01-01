@@ -291,9 +291,20 @@ frink uses.
   less. In Metis 1.6 the cause was mostly in kernels that other models share: a
   matrix narrower than 32 was summed over the lanes of a simdgroup, and the
   state-space scan fused the input's product where ggml-metal's compiled
-  kernel fuses the decay's. Left as they were (#1245): the kernels of the
-  residual streams there, attention with fewer than 20 queries, and the order
-  within a row of 32 or more in the f32 and f16 matvecs.
+  kernel fuses the decay's. The residual streams of DeepSeek-V4, GLM-5.3-Flash,
+  Xing 4.0, Hy4 and Hy4 Flash, Gemma 3n's and Qwen4's follow the same rule
+  (#1245). The distance from libllama's Metal on their small files, as the
+  geometric mean of after over before: Hy4 0.72, DeepSeek-V4 0.84, Hy4 Flash
+  0.89, Gemma 3n 0.90, GLM-5.3-Flash 0.91, Xing 4.0 1.03 and Qwen4 1.06, with
+  every golden inside the limit it had. Left as they were: attention with fewer
+  than 20 queries (#1239), the order within a row of 32 or more in the f32 and
+  f16 matvecs, and the lookup of Hy4 Flash and DeepSeek-V4.1, one kernel for
+  several of ggml's (#1245).
+- A test holds such a kernel to the bit on every GPU only where all of its
+  steps go through `rounded` and `added`. What upstream leaves to fast math is
+  held within a bound everywhere, and to the bit where ggml-metal multiplies
+  (`close_and_upstreams`): on GitHub's virtual GPU the same line gave the next
+  float (#1247).
 - A GELU, plain or gated, is `ggml_gelu` on the CPU (`frink_core::ggml_gelu`, #969):
   the input rounded to f16 and looked up in a table of the tanh form, 0 at
   or below -10 and the input itself at or above 10. Every decoder with a

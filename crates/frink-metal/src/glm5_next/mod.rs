@@ -161,8 +161,9 @@ impl Glm5NextDevice {
         })
     }
 
-    /// Room for `n` more positions in every store.
-    fn reserve(&mut self, n: usize) -> Result<(), MetalError> {
+    /// Room for `n` more positions in every store. A batch makes its own; a
+    /// caller that knows how long the sequence gets spares it the growth.
+    pub fn reserve(&mut self, n: usize) -> Result<(), MetalError> {
         let device = &shared_metal()?.device;
         let (held, total) = (self.n_past, self.n_past + n);
         for l in &mut self.layers {

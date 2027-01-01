@@ -164,7 +164,7 @@ pub fn read_hparams(file: &impl TensorSource) -> Result<Header, LoadError> {
     let rope = header.attn[0].shape.rope.as_ref();
     check_sections(file, rope.map_or(0, |r| r.n_rot))?;
     clamp_experts(f, file, &mut header)?;
-    header.streams = Some(streams(f, file)?);
+    header.streams = Some(streams(f, file, true)?);
     let latent = file.metadata_u64(&f.key("expert_latent_length"));
     header.expert_latent = latent.filter(|&n| n > 0).map(|n| n as usize);
     header.post_norms = true;

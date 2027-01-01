@@ -9,9 +9,11 @@ use std::sync::Arc;
 
 use super::kernels::{self, Blocks, Shape};
 use crate::attn::{AttnLane, AttnMask, KeptBlocks, MetalKvBuffers, MetalKvDtype};
-use crate::bind::testing::{buf, close, noise, read, run};
-use crate::bind::At;
+use crate::bind::testing::{buf, close, launch, noise, read, run};
+use crate::bind::{u, At};
 use crate::block_index::Own;
+use crate::error_bound::{self as bound, close_and_upstreams, mul, sum, v, V};
+use crate::streams::Steps;
 
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
@@ -76,12 +78,209 @@ fn streams_are_reduced_and_written_as_the_host_does() {
     run(|enc, dev| {
         let (xb, g, i) = (buf(dev, &x), buf(dev, &gate), buf(dev, &inject));
         let out = buf(dev, &vec![9.0; s.n * s.d]);
-        kernels::encode_reduce(enc, dev, At::of(&xb), At::of(&g), At::of(&out), s).unwrap();
+        kernels::encode_reduce(
+            enc,
+            dev,
+            At::of(&xb),
+            At::of(&g),
+            At::of(&out),
+            s,
+            Steps::Fused,
+        )
+        .unwrap();
         kernels::encode_write(enc, dev, At::of(&xb), At::of(&out), At::of(&i), s).unwrap();
         got = vec![out, xb];
     });
     close(&read(&got[0], cur.len()), &cur, 2e-6, "reduced");
     close(&read(&got[1], after.len()), &after, 2e-6, "written");
+}
+
+/// Upstream's steps where they are a kernel each: what its lines give, to the
+/// bit, of a row that has a simdgroup's fours and of a short one.
+const UPSTREAM_SRC: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+
+// SILU and SIGMOID (unary.metal), and `kernel_dsv4_hc_pre_gated_f32`'s gate.
+kernel void q4x_tests_silu(
+    device const float* x [[buffer(0)]],
+    device float* out [[buffer(1)]],
+    constant uint& n [[buffer(2)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i >= n) return;
+    out[i] = x[i] / (1 + exp(-x[i]));
+    out[n + i] = 1 / (1 + exp(-x[i]));
+}
+
+// SUM_ROWS (reduce.metal), SCALE, and ABS, CLAMP, SQRT: a gate's size.
+kernel void q4x_tests_sum(
+    device const float* x [[buffer(0)]],
+    device float* out [[buffer(1)]],
+    constant uint& d [[buffer(2)]],
+    uint r [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]]
+) {
+    device const float* row = x + r * d;
+    float s = 0.0f;
+    if (d <= 8) {
+        for (uint i = 0; i < d; ++i) s += row[i];
+    } else {
+        float4 by4 = simd_sum(lane < d / 4 ? ((device const float4*)row)[lane] : float4(0.0f));
+        by4 = simd_sum(lane == 0 ? by4 : float4(0.0f));
+        s = by4[0] + by4[1] + by4[2] + by4[3];
+    }
+    if (lane == 0) out[r] = s;
+}
+
+kernel void q4x_tests_sqrt(
+    device const float* x [[buffer(0)]],
+    device float* out [[buffer(1)]],
+    constant uint& n [[buffer(2)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) out[i] = sqrt(x[i]);
+}
+"#;
+
+/// `silu` of `x`, and its sigmoid.
+fn silu(x: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let (of, n) = ((UPSTREAM_SRC, "q4x_tests_silu"), x.len());
+    let mut all = launch(of, n.div_ceil(32), &[x], 2 * n, &[u(n)]);
+    let sigmoid = all.split_off(n);
+    (all, sigmoid)
+}
+
+#[test]
+#[ignore = "needs Metal"]
+fn a_mixs_steps_are_upstreams() {
+    // Three streams, so that the scale is rounded.
+    let s = Shape {
+        streams: 3,
+        ..SHAPE
+    };
+    let (rank, rest) = (10, 4);
+    let low = noise(s.n * (rank + rest), 21, 6.0);
+    let scaled: Vec<f32> = low.iter().map(|v| v * s.mean()).collect();
+    let (opened, _) = silu(&scaled);
+    let of = |v: &[f32], at: std::ops::Range<usize>| -> Vec<f32> {
+        let rows = v.chunks_exact(rank + rest);
+        rows.flat_map(|r| r[at.clone()].to_vec()).collect()
+    };
+    let (x, gate) = (noise(s.len(), 22, 2.0), noise(s.len(), 23, 4.0));
+    let (inject, out) = (noise(s.n * s.streams, 24, 3.0), noise(s.n * s.d, 25, 2.0));
+    let (open, weight) = (silu(&gate).1, silu(&inject).1);
+    type Step = fn(f32, f32, f32) -> f32;
+    let reduced = |step: Step| -> Vec<f32> {
+        let at = |i: usize, c: usize| (i / s.d * s.streams + c) * s.d + i % s.d;
+        let sum = |i| (0..s.streams).fold(0.0, |sum, c| step(x[at(i, c)], open[at(i, c)], sum));
+        (0..s.n * s.d).map(|i| sum(i) * s.mean()).collect()
+    };
+    let written: Vec<f32> = (0..s.len())
+        .map(|i| {
+            let row = i / s.d;
+            out[row / s.streams * s.d + i % s.d].mul_add(weight[row] * 2.0, x[i])
+        })
+        .collect();
+    let ways: [(Steps, Step); 2] = [
+        (Steps::Apart, |a, b, sum| sum + a * b),
+        (Steps::Fused, f32::mul_add),
+    ];
+    assert_ne!(reduced(ways[0].1), reduced(ways[1].1));
+    for (steps, step) in ways {
+        let mut got = Vec::new();
+        run(|enc, dev| {
+            let [l, xb, g, i, o] = [&low, &x, &gate, &inject, &out].map(|v| buf(dev, v));
+            let [mid, left] = [rank, rest].map(|w| buf(dev, &vec![9.0; s.n * w]));
+            let r = buf(dev, &vec![9.0; s.n * s.d]);
+            let at = [&l, &mid, &left, &xb, &g, &r, &o, &i].map(|b| At::of(b));
+            let [l, m, left_at, xa, g, ra, o, i] = at;
+            kernels::encode_low(enc, dev, l, m, left_at, s.n, (rank, rest), s.mean()).unwrap();
+            kernels::encode_reduce(enc, dev, xa, g, ra, s, steps).unwrap();
+            kernels::encode_write(enc, dev, xa, o, i, s).unwrap();
+            got = vec![mid, left, r, xb];
+        });
+        let got = |i: usize, n: usize| read(&got[i], n);
+        let near = of(&scaled, 0..rank).into_iter().map(|x| {
+            let x = v(x);
+            mul(x, bound::sigmoid(x))
+        });
+        let near: Vec<V> = near.collect();
+        let what = "the low rank";
+        close_and_upstreams(&got(0, s.n * rank), &near, &of(&opened, 0..rank), what);
+        let rows = of(&scaled, rank..rank + rest);
+        assert_eq!(got(1, s.n * rest), rows, "the write weights");
+        let near = (0..s.n * s.d).map(|i| {
+            let at = |c: usize| (i / s.d * s.streams + c) * s.d + i % s.d;
+            let of = |c| mul(v(x[at(c)]), bound::sigmoid(v(gate[at(c)])));
+            mul(
+                sum(&(0..s.streams).map(of).collect::<Vec<V>>()),
+                v(s.mean()),
+            )
+        });
+        let (near, what) = (near.collect::<Vec<V>>(), format!("{steps:?}: reduced"));
+        close_and_upstreams(&got(2, s.n * s.d), &near, &reduced(step), &what);
+        let near = (0..s.len()).map(|i| {
+            let row = i / s.d;
+            let by = mul(bound::sigmoid(v(inject[row])), v(2.0));
+            sum(&[mul(v(out[row / s.streams * s.d + i % s.d]), by), v(x[i])])
+        });
+        let near: Vec<V> = near.collect();
+        close_and_upstreams(&got(3, s.len()), &near, &written, "written");
+    }
+}
+
+/// MUL, SUM_ROWS, SCALE, ABS, CLAMP, SQRT, SGN, MUL, SIGMOID, MUL.
+#[test]
+#[ignore = "needs Metal"]
+fn a_match_is_a_sum_of_rounded_products() {
+    for d in [7, 8, 12, 40, 128] {
+        let s = Shape { d, n: 8, ..SHAPE };
+        let (keys, queries) = (noise(s.len(), 26, 2.0), noise(s.len(), 27, 2.0));
+        let (values, rows) = (noise(s.n * d, 28, 1.0), s.n * s.streams);
+        let products: Vec<f32> = keys.iter().zip(&queries).map(|(k, q)| k * q).collect();
+        let sums = launch(
+            (UPSTREAM_SRC, "q4x_tests_sum"),
+            rows,
+            &[&products],
+            rows,
+            &[u(d)],
+        );
+        let scale = 1.0 / (d as f32).sqrt();
+        let scaled: Vec<f32> = sums.iter().map(|s| s * scale).collect();
+        let clamped: Vec<f32> = scaled.iter().map(|s| s.abs().max(1e-6)).collect();
+        let of = (UPSTREAM_SRC, "q4x_tests_sqrt");
+        let roots = launch(of, rows.div_ceil(32), &[&clamped], rows, &[u(rows)]);
+        let signed: Vec<f32> = roots
+            .iter()
+            .zip(&scaled)
+            .map(|(r, s)| r * s.signum())
+            .collect();
+        let gate = silu(&signed).1;
+        let want: Vec<f32> = (0..s.len())
+            .map(|i| values[i / d / s.streams * d + i % d] * gate[i / d])
+            .collect();
+        let mut got = Vec::new();
+        run(|enc, dev| {
+            let [k, q, v] = [&keys, &queries, &values].map(|v| buf(dev, v));
+            let out = buf(dev, &vec![9.0; s.len()]);
+            let ins = [&k, &q, &v].map(|b| At::of(b));
+            kernels::encode_match(enc, dev, ins, At::of(&out), s).unwrap();
+            got = vec![out];
+        });
+        let exact: Vec<V> = products.iter().copied().map(v).collect();
+        let gates: Vec<V> = (exact.chunks_exact(d))
+            .map(|row| {
+                let s = mul(sum(row), v(scale));
+                let root = bound::sqrt(V(s.0.abs().max(1e-6), s.1));
+                bound::sigmoid(V(root.0 * s.0.signum(), root.1))
+            })
+            .collect();
+        let near: Vec<V> = (0..s.len())
+            .map(|i| mul(v(values[i / d / s.streams * d + i % d]), gates[i / d]))
+            .collect();
+        close_and_upstreams(&read(&got[0], s.len()), &near, &want, &format!("{d}"));
+    }
 }
 
 /// Every stream has a gamma of its own, taken again at the next token.

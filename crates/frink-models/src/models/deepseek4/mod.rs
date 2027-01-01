@@ -179,6 +179,15 @@ impl Deepseek4State {
         self.device.as_ref().map(|d| d.bytes())
     }
 
+    /// For tests: room on the device for `n` more tokens, so that the stores
+    /// do not grow on the way.
+    #[cfg(feature = "metal")]
+    #[doc(hidden)]
+    pub fn reserve_on_device(&mut self, n: usize) {
+        let device = self.device.as_mut().expect("a sequence on the device");
+        device.reserve(n).expect("room on the device");
+    }
+
     /// Whether the sequence runs on the device.
     pub fn on_device(&self) -> bool {
         #[cfg(feature = "metal")]
