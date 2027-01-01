@@ -54,9 +54,9 @@ a Q8_0 activation. It has a head of its own since.
 
 The conditions of the second test are GRAPH_PROMPT and @APERIODIC (230 tokens)
 over an F32 cache without flash attention and over an F16 cache with it, and
-@APERIODIC over the F16 cache in batches of 100, 1, 40 and 89. `--q8` is asked with GRAPH_PROMPT
-over the F16 cache, which is what its golden records. The seeds are 0x742D, 0x7522
-and 0x770C.
+@APERIODIC over the F16 cache in batches of 100, 1, 40 and 89. `--q8` is asked
+with GRAPH_PROMPT over the F16 cache, which is what its golden records. The
+seeds are 0x742D, 0x7522 and 0x770C.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\

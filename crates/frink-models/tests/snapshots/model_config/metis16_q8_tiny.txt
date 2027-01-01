@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/metis16_q8_tiny.gguf
+config: REFUSED: architecture 'metis16' cannot use the generic Decoder: use load_metis16_engine_from_path / ServedEngine::Metis16 (frink_models::models::metis16): Mamba-2 and attention layers run for several passes over the same weights, with several residual streams, a memory of the token's way through the layers and a router that reads it, which the generic GQA Decoder has no form of
