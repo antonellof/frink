@@ -52,7 +52,7 @@
 // rows or more on the GPU. The mtmd context is
 // always `mtmd_context_params_default()` on the CPU, as tools/oracle/
 // mtmd_embd.cpp builds it, so the image rows are the ones the mtmd
-// goldens hold.
+// goldens hold; `MTMD_GPU=1` puts the encoder on the GPU.
 
 #include "ggml-backend.h"
 #include "llama-cpp.h"
@@ -168,7 +168,7 @@ int main(int argc, char ** argv) {
     }
 
     mtmd_context_params cp = mtmd_context_params_default();
-    cp.use_gpu = false;
+    cp.use_gpu = std::getenv("MTMD_GPU") != nullptr;
     cp.print_timings = false;
     mtmd_context * ctx = mtmd_init_from_file(argv[1], model, cp);
     if (!ctx) {

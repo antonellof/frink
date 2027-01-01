@@ -177,7 +177,6 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// The routed experts (`:415-428`, `build_moe_ffn`): sigmoid gating,
 /// The experts of the `k` largest scores, a tie to the lower one.
 fn chosen(selection: &[f32], k: usize) -> Vec<usize> {
     let mut order: Vec<usize> = (0..selection.len()).collect();
@@ -186,6 +185,7 @@ fn chosen(selection: &[f32], k: usize) -> Vec<usize> {
     order
 }
 
+/// The routed experts (`:415-428`, `build_moe_ffn`): sigmoid gating,
 /// top-k on the gate plus `exp_probs_b`, weights normalised with an eps
 /// of `1e-20` (`:57`) and scaled, experts summed in selection order.
 fn moe(

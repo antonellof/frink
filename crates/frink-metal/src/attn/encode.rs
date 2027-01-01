@@ -230,19 +230,25 @@ impl<'a> From<&'a Retained<ProtocolObject<dyn MTLBuffer>>> for RowsAt<'a> {
 }
 
 /// One sequence's queries in an attention batch: `rows` of them from row
-/// `first`, over the `kv.seq_len` rows its own cache held before the
-/// batch and the `rows` appended to it.
+/// `first`, over the `held` rows its own cache has before them and the
+/// `rows` appended to it.
 #[derive(Clone, Copy)]
 pub(crate) struct AttnLane<'a> {
     pub(crate) kv: &'a MetalKvBuffers,
     pub(crate) first: usize,
     pub(crate) rows: usize,
+    pub(crate) held: usize,
 }
 
 impl<'a> AttnLane<'a> {
     /// A batch that is all one sequence's.
     pub(crate) fn whole(kv: &'a MetalKvBuffers, rows: usize) -> Self {
-        Self { kv, first: 0, rows }
+        Self {
+            kv,
+            first: 0,
+            rows,
+            held: kv.seq_len,
+        }
     }
 }
 
@@ -271,7 +277,7 @@ pub(crate) fn encode_kv_append_lanes(
             RowsAt::after_f32(k, lane.first * width),
             RowsAt::after_f32(v, lane.first * width),
             lane.kv,
-            (lane.kv.seq_len * width) as u32,
+            (lane.held * width) as u32,
             (lane.rows * width) as u32,
         )?;
     }
@@ -319,7 +325,7 @@ pub(crate) fn encode_gqa_prefill_with_kv(
             n_kv_heads,
             head_dim,
             lane.rows as u32,
-            lane.kv.seq_len as u32,
+            lane.held as u32,
             score,
             mask,
             PrefillAttnKernel::Auto,
@@ -339,7 +345,7 @@ pub(crate) fn encode_gqa_prefill_with_kv(
     }
     // One borrow, at the longest lane's size: growing it between lanes
     // would replace buffers the encoder already refers to.
-    let elems = |l: &AttnLane<'_>| (l.kv.seq_len + l.rows) * l.kv.elems_per_token();
+    let elems = |l: &AttnLane<'_>| (l.held + l.rows) * l.kv.elems_per_token();
     let most = |f: &dyn Fn(&AttnLane<'_>) -> usize| lanes.iter().map(f).max().unwrap_or(0);
     let mut guard = borrow_q8_attn_scratch(device, most(&elems), most(&|l| l.rows * q_width))?;
     let scratch = guard.as_mut().unwrap();

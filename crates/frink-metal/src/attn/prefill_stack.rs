@@ -78,25 +78,6 @@ impl<'a> PrefillFfnMetal<'a> {
     }
 }
 
-/// One sequence's part of a stack batch: `rows` consecutive rows, which
-/// continue its own device KV. The lanes' rows follow one another in the
-/// batch in the lanes' order. A prompt is one lane; the continuous
-/// batch's decode step has one per request.
-pub struct StackLane<'a> {
-    /// The sequence's caches, one per slot the layers name.
-    pub kvs: &'a mut [MetalKvBuffers],
-    pub rows: usize,
-}
-
-impl StackLane<'_> {
-    /// Its rows are in its KV, or will be before anything reads them.
-    pub(super) fn advance(&mut self) {
-        for kv in self.kvs.iter_mut() {
-            kv.seq_len += self.rows;
-        }
-    }
-}
-
 struct PrefillDenseLayerResident {
     attn_nw: std::sync::Arc<ResidentF32Buffer>,
     ffn_nw: std::sync::Arc<ResidentF32Buffer>,
@@ -226,15 +207,15 @@ fn encode_prefill_dense_layer(
     let gate_buf = &*scratch.gate;
     let up_buf = &*scratch.up;
     let down_buf = &*scratch.down;
-    let half_act = &*scratch.half_act;
+    let act_buf = &*scratch.act;
 
     // attn_norm: h → the activation plane, as half where only the GEMM
     // reads it.
     spans.span(cmd_buf, encoder, "pf_attn_norm")?;
-    mrs.begin_op(encoder, &[h_buf], &[half_act]);
+    mrs.begin_op(encoder, &[h_buf], &[act_buf]);
     let attn_nw = &resident.attn_nw.buffer;
     act.rms_norm(encoder, device, h_buf, attn_nw, hidden_dim, rms_eps)?;
-    mrs.end_op(&[h_buf], &[half_act]);
+    mrs.end_op(&[h_buf], &[act_buf]);
 
     // Q ∥ K ∥ V — one Concurrent set (shared src, disjoint dsts). Q alone
     // on a layer that reads another layer's KV.
@@ -244,13 +225,13 @@ fn encode_prefill_dense_layer(
     } else {
         &[q_buf]
     };
-    mrs.begin_op(encoder, &[half_act], qkv);
-    act.matmul(encoder, device, &layer.q, &resident.q_w, half_act, q_buf)?;
+    mrs.begin_op(encoder, &[act_buf], qkv);
+    act.matmul(encoder, device, &layer.q, &resident.q_w, act_buf, q_buf)?;
     if let Some(((k, v), (k_w, v_w))) = own_kv {
-        act.matmul(encoder, device, k, k_w, half_act, k_buf)?;
-        act.matmul(encoder, device, v, v_w, half_act, v_buf)?;
+        act.matmul(encoder, device, k, k_w, act_buf, k_buf)?;
+        act.matmul(encoder, device, v, v_w, act_buf, v_buf)?;
     }
-    mrs.end_op(&[half_act], qkv);
+    mrs.end_op(&[act_buf], qkv);
 
     // QKV bias / QK-norm, in place on q/k/v.
     spans.span(cmd_buf, encoder, "pf_attn_extras")?;
@@ -383,10 +364,10 @@ fn encode_prefill_dense_layer(
     let ffn_is_moe = matches!(layer.ffn, PrefillFfnMetal::Moe(_));
     spans.span(cmd_buf, encoder, "pf_ffn_norm")?;
     if resident.post_attn_w.is_none() && !ffn_is_moe {
-        mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf, half_act]);
+        mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf, act_buf]);
         let ffn_nw = &resident.ffn_nw.buffer;
         act.add_rms_norm(encoder, device, h_buf, o_buf, ffn_nw, hidden_dim, rms_eps)?;
-        mrs.end_op(&[h_buf, o_buf], &[h_buf, half_act]);
+        mrs.end_op(&[h_buf, o_buf], &[h_buf, act_buf]);
     } else {
         if resident.post_attn_w.is_none() {
             mrs.begin_op(encoder, &[h_buf, o_buf], &[h_buf, x2_buf]);
@@ -420,10 +401,10 @@ fn encode_prefill_dense_layer(
                 )?;
                 mrs.end_op(&[h_buf], &[x2_buf]);
             } else {
-                mrs.begin_op(encoder, &[h_buf], &[half_act]);
+                mrs.begin_op(encoder, &[h_buf], &[act_buf]);
                 let ffn_nw = &resident.ffn_nw.buffer;
                 act.rms_norm(encoder, device, h_buf, ffn_nw, hidden_dim, rms_eps)?;
-                mrs.end_op(&[h_buf], &[half_act]);
+                mrs.end_op(&[h_buf], &[act_buf]);
             }
         }
     }
@@ -439,22 +420,22 @@ fn encode_prefill_dense_layer(
         ) => {
             // gate ∥ up
             spans.span(cmd_buf, encoder, "pf_gate_up")?;
-            mrs.begin_op(encoder, &[half_act], &[gate_buf, up_buf]);
-            act.matmul(encoder, device, gate, gate_w, half_act, gate_buf)?;
-            act.matmul(encoder, device, up, up_w, half_act, up_buf)?;
-            mrs.end_op(&[half_act], &[gate_buf, up_buf]);
+            mrs.begin_op(encoder, &[act_buf], &[gate_buf, up_buf]);
+            act.matmul(encoder, device, gate, gate_w, act_buf, gate_buf)?;
+            act.matmul(encoder, device, up, up_w, act_buf, up_buf)?;
+            mrs.end_op(&[act_buf], &[gate_buf, up_buf]);
 
             // SwiGLU/GeGLU straight into the plane `down` reads.
             let ffn_elems = (batch * gate.rows) as u32;
             spans.span(cmd_buf, encoder, "pf_glu")?;
-            mrs.begin_op(encoder, &[gate_buf, up_buf], &[half_act]);
+            mrs.begin_op(encoder, &[gate_buf, up_buf], &[act_buf]);
             act.glu(encoder, device, gate_buf, up_buf, ffn_elems, gelu_ffn)?;
-            mrs.end_op(&[gate_buf, up_buf], &[half_act]);
+            mrs.end_op(&[gate_buf, up_buf], &[act_buf]);
 
             spans.span(cmd_buf, encoder, "pf_down")?;
-            mrs.begin_op(encoder, &[half_act], &[down_buf]);
-            act.matmul(encoder, device, down, down_w, half_act, down_buf)?;
-            mrs.end_op(&[half_act], &[down_buf]);
+            mrs.begin_op(encoder, &[act_buf], &[down_buf]);
+            act.matmul(encoder, device, down, down_w, act_buf, down_buf)?;
+            mrs.end_op(&[act_buf], &[down_buf]);
         }
         (
             PrefillFfnMetal::Moe(moe),
@@ -477,7 +458,7 @@ fn encode_prefill_dense_layer(
                 oai.as_ref(),
                 x2_buf,
                 x2_buf,
-                half_act,
+                act_buf,
                 down_buf,
                 batch,
             )?;
@@ -540,50 +521,16 @@ fn encode_prefill_dense_layer(
     Ok(())
 }
 
-/// `Err` where a lane has no room for its rows; panics where the lanes do
-/// not make up the batch or their caches differ in shape.
-fn check_lanes(
-    lanes: &[StackLane<'_>],
-    batch: usize,
-    positions: &RopePositions<'_>,
-) -> Result<(), MetalError> {
-    assert_eq!(
-        lanes.iter().map(|l| l.rows).sum::<usize>(),
-        batch,
-        "every row belongs to one lane"
-    );
-    assert!(
-        lanes.len() == 1 || !matches!(positions, RopePositions::Run(_)),
-        "the rows of several sequences are not one run of positions"
-    );
-    let first = &*lanes[0].kvs;
-    for lane in lanes {
-        assert!(lane.rows > 0, "a lane with no rows");
-        assert_eq!(lane.kvs.len(), first.len(), "one cache per slot, per lane");
-        // Every slot holds the same sequence, so its rows land at one row
-        // in all of them; their RoPE positions are `positions`, not that.
-        let held = lane.kvs.first().map_or(0, |kv| kv.seq_len);
-        for (kv, like) in lane.kvs.iter().zip(first) {
-            assert_eq!(kv.seq_len, held, "every slot holds the same rows");
-            assert_eq!(
-                (kv.n_kv_heads, kv.head_dim, kv.dtype, kv.k_rotated),
-                (like.n_kv_heads, like.head_dim, like.dtype, like.k_rotated),
-                "one cache shape for every lane"
-            );
-            if kv.seq_len + lane.rows > kv.capacity {
-                return Err(MetalError::CommandFailed);
-            }
-        }
-    }
-    Ok(())
-}
-
 /// A run of layers over one batch: what every launch of it checks and
 /// encodes, whatever feeds its first layer and reads its last.
+#[derive(Clone, Copy)]
 pub(super) struct StackRun<'a> {
     pub(super) layers: &'a [PrefillDenseLayerMetal<'a>],
     pub(super) n_heads: usize,
     pub(super) batch: usize,
+    /// Rows of the lane ahead of these that no layer here runs. They are
+    /// in its caches ([`OutputRows`]).
+    pub(super) skipped: usize,
     pub(super) rope_layout: MetalRope,
     pub(super) rms_eps: f32,
     pub(super) gelu_ffn: bool,
@@ -673,13 +620,18 @@ impl StackRun<'_> {
                 .max()
                 .unwrap_or(1),
             max_gate,
-            twins: self.twins(),
+            act: self.act_elem(),
         })
     }
 
-    /// Whether every GEMM the run's activation plane feeds reads half.
+    /// Whether every product the run's activation plane feeds is a GEMM that
+    /// reads half once the batch is past the few-row kernels. A matrix too
+    /// narrow for the GEMM reads f32 a row at a time in any batch.
     fn twins(&self) -> bool {
-        let one = |l: &MulMmSgLaunch<'_>| crate::gpu::mul_mm_sg_f16_fn(l.fn_name).is_some();
+        let one = |l: &MulMmSgLaunch<'_>| {
+            l.cols() >= crate::few_row::GEMM_COLS_MIN
+                && crate::gpu::mul_mm_sg_f16_fn(l.fn_name).is_some()
+        };
         self.ple.is_none_or(|p| one(&p.model_proj))
             && self.layers.iter().all(|l| {
                 one(&l.q)
@@ -690,9 +642,14 @@ impl StackRun<'_> {
             })
     }
 
+    /// What the run's activations are staged as.
+    fn act_elem(&self) -> ActElem {
+        ActElem::of_batch(self.batch, self.twins())
+    }
+
     /// The activation plane every step of the run stages into.
     pub(super) fn act_plane<'s>(&self, scratch: &'s PrefillScratch) -> ActPlane<'s> {
-        ActPlane::new(&scratch.half_act, self.batch, self.twins())
+        ActPlane::new(&scratch.act, self.batch, self.act_elem())
     }
 
     /// `positions` on the device, and the pipelines of the run's shape.
@@ -773,7 +730,8 @@ impl StackRun<'_> {
                     AttnLane {
                         kv: &lane.kvs[layer.kv.slot()],
                         first: at,
-                        rows: lane.rows,
+                        rows: lane.rows - self.skipped,
+                        held: lane.kvs[layer.kv.slot()].seq_len + self.skipped,
                     }
                 })
                 .collect();
@@ -823,6 +781,9 @@ impl StackRun<'_> {
 /// [`PrefillStackCbKey`] plus per-layer [`PrefillCbKey`] entries in the
 /// process [`MetalGraph`].
 ///
+/// `outputs` names the rows the caller reads, and those come back. The
+/// layers past the last that writes K/V run on them alone.
+///
 /// Timing: `FRINK_METAL_MM_TIMING=1` logs setup/gpu/readback totals.
 #[allow(clippy::too_many_arguments)]
 pub fn launch_prefill_dense_stack(
@@ -837,11 +798,13 @@ pub fn launch_prefill_dense_stack(
     gelu_ffn: bool,
     score: Score,
     ple: Option<&PleInputMetal<'_, MulMmSgLaunch<'_>>>,
+    outputs: OutputRows,
 ) -> Result<Vec<f32>, MetalError> {
     let run = StackRun {
         layers,
         n_heads,
         batch,
+        skipped: 0,
         rope_layout,
         rms_eps,
         gelu_ffn,
@@ -873,6 +836,14 @@ pub fn launch_prefill_dense_stack(
     if let (Some(p), Some(sc)) = (ple, ple_scratch) {
         p.upload_tok(sc);
     }
+    let whole = outputs.whole_batch_layers(layers, lanes.len(), &positions);
+    // The layers past `whole` run on the last row, at its own position.
+    let last_row = match positions {
+        RopePositions::Run(start) if outputs == OutputRows::Last && whole < layers.len() => {
+            Some(RopePositions::Run(start + batch - 1).upload(device, 1, 0)?)
+        }
+        _ => None,
+    };
     let positions = run.prepare(device, lanes[0].kvs, positions)?;
 
     let setup_us = t_setup.elapsed().as_micros();
@@ -885,7 +856,7 @@ pub fn launch_prefill_dense_stack(
     // One tracker for the whole stack: layer N+1's first dispatch only
     // barriers when it actually touches something layer N left dirty.
     let mut mrs = MemRanges::new();
-    let mut spans = crate::kernel_timing::SpanClock::begin(device, 24 * layers.len() + 2);
+    let mut spans = crate::kernel_timing::SpanClock::begin(device, 24 * layers.len() + 3);
     spans.span(&cmd_buf, &mut encoder, "(empty encoder)")?;
 
     if let (Some(p), Some(sc)) = (ple, ple_scratch) {
@@ -901,7 +872,12 @@ pub fn launch_prefill_dense_stack(
             rms_eps,
         )?;
     }
-    run.encode_layers(
+    let (head, tail) = layers.split_at(whole);
+    let on_the_batch = StackRun {
+        layers: head,
+        ..run
+    };
+    on_the_batch.encode_layers(
         &mut encoder,
         &mut spans,
         &cmd_buf,
@@ -912,6 +888,32 @@ pub fn launch_prefill_dense_stack(
         &positions,
         ple_scratch,
     )?;
+    if let Some(at) = &last_row {
+        spans.span(&cmd_buf, &mut encoder, "pf_output_row")?;
+        let mut planes = vec![(&*scratch.h, hidden_dim)];
+        planes.extend(
+            ple.zip(ple_scratch)
+                .map(|(p, sc)| (&*sc.plane, p.plane_elems(1))),
+        );
+        output_rows::encode_keep_last(&encoder, &mut mrs, device, &planes, batch)?;
+        let on_the_last = StackRun {
+            layers: tail,
+            batch: 1,
+            skipped: batch - 1,
+            ..run
+        };
+        on_the_last.encode_layers(
+            &mut encoder,
+            &mut spans,
+            &cmd_buf,
+            &mut mrs,
+            device,
+            scratch,
+            lanes,
+            at,
+            ple_scratch,
+        )?;
+    }
 
     encoder.endEncoding();
     let gpu_us =
@@ -924,7 +926,18 @@ pub fn launch_prefill_dense_stack(
     drop(ple_guard);
 
     let t_read = std::time::Instant::now();
-    let out = crate::host_copy::read::<f32>(&scratch.h, batch * hidden_dim);
+    let mut out = match outputs {
+        OutputRows::None => Vec::new(),
+        OutputRows::Last if last_row.is_some() => {
+            crate::host_copy::read::<f32>(&scratch.h, hidden_dim)
+        }
+        OutputRows::All | OutputRows::Last => {
+            crate::host_copy::read::<f32>(&scratch.h, batch * hidden_dim)
+        }
+    };
+    if outputs == OutputRows::Last {
+        out.drain(..out.len() - hidden_dim);
+    }
     if timing {
         crate::timing::mm_timing_add(setup_us, gpu_us, t_read.elapsed().as_micros());
     }
@@ -972,5 +985,6 @@ pub fn launch_prefill_dense_layer(
         gelu_ffn,
         score,
         None,
+        OutputRows::All,
     )
 }

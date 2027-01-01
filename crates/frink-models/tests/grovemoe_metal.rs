@@ -7,8 +7,9 @@
 //! The packed planes need a quantized bank, so the fixture is the Q8_0
 //! one, and the golden is libllama's own Metal build at the pin, `-ngl 99`:
 //! the CPU's Q8_0 product rounds the activations to Q8_0 and Metal's does
-//! not. Its attention ran on libllama's CPU, since ggml-metal has no kernel
-//! for heads this narrow. `tests/decode_step_graphs.rs` runs the F32 file on Metal.
+//! not. Flash attention is on auto there, which turns it off for heads this
+//! narrow: libllama computes the attention on the GPU as plain products and a
+//! softmax, where Frink runs the flash form (#1217). `tests/decode_step_graphs.rs` runs the F32 file on Metal.
 //!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]
@@ -18,7 +19,9 @@ use common::engine_golden::{greedy, read_golden, STEPS};
 use common::{argmax, load_graph_fixture, pin_backend, worst_vs, Backend};
 use frink_models::Decoder;
 
-/// 6.3e-5 on an M5 Max. libllama with an F32 cache, which neither keeps by
+/// 8.3e-5 on an M5 Max. Twice libllama's own spread is 3.0e-3, which is the
+/// limit if another GPU needs more (`docs/plans/mla-dsa.md`, "Limits on
+/// auto"). libllama with an F32 cache, which neither keeps by
 /// default, is 9e-3 away.
 const TOL: f32 = 1e-3;
 /// Dispatches a layer and token at least. Without the top-k launch the
