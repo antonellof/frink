@@ -1008,7 +1008,8 @@ the device arithmetic's rounding, measured:
 
   on values up to about 27, and against the CPU encoder the same to
   three digits (the CPU is libmtmd bit for bit). The bounds are 0.12
-  on the max and 0.015 on the mean. Each sabotage misses them: GELU
+  on the max and 0.015 on the mean, without tensor units; with them the
+  distances are printed and two other towers judge (#1199, below). Each sabotage misses them: GELU
   without its cubic term (max 0.10 to 0.54, mean 0.020 to 0.043 on
   every golden), the attention windows ignored (8.1), the M-RoPE's row
   and column swapped (7.2), its per-section divisor dropped (6.6),
@@ -1023,7 +1024,8 @@ the device arithmetic's rounding, measured:
   the host turns it red.
 - `frink-metal`'s `vision::tests` hold each op to a scalar twin in f64
   (`#[ignore]`, in CI's `frink-metal --ignored` run): the GEMM at K of
-  108, 588, 128 and 32 against the half-staged sum (2e-3; F16 weights
+  108, 588, 128 and 32 against ggml-metal's sum, the activations rounded to
+  half, or cut to 11 bits on tensor units (2e-3; F16 weights
   give the F32 weights' bits), LayerNorm at widths 32 to 4304 on rows
   with a mean of 40 (1e-4), GELU and quick GELU (2e-6), the vision
   M-RoPE at head widths 16, 72 and 80 (1e-4) and the ranged attention
@@ -1037,7 +1039,8 @@ the device arithmetic's rounding, measured:
   4.2e-3) and on Metal (`METAL_ENCODER_TOL` 3e-2: worst 2.02e-2, p50
   1.50e-2, max KL 2.8e-5), every token libmtmd's both times. Since #1160,
   over every golden: 5.3e-3 with the encoder on the host, and on Metal
-  2.8e-2 with tensor units and 2.3e-2 without. #1160 also gave
+  2.8e-2 with tensor units and 2.3e-2 without. Since #1199 the 3e-2
+  judges without tensor units only; with them the worst is 3.6e-2. #1160 also gave
   `qwen25vl_wide` another prompt: the old one's top two logits were 0.004
   apart at step 27, and libmtmd with its encoder on Metal left its CPU's
   tokens at step 22 with tensor units and at step 27 without;
@@ -1092,7 +1095,8 @@ a bfloat activation for `bf16`. Here:
   text model's) on the file's blocks, resident as they are. The
   activation is half, NOT quantized to Q8_0: ggml-metal never
   quantizes it, so its answer is not the CPU's.
-- **F16** stays half on the device (`f16_mul_mm_sg_f16`, a new
+- **F16** stays half on the device (`f16_mul_mm_sg_f16`, and `f16_mul_mm_sg`
+  over f32 activations on tensor units, a new
   `F16Dequant`), half the bytes of step 6b's widened copy and the same
   bits (the tile rounded the f32 back to the same half).
 - **BF16** (`bf16_mul_mm_sg`, `BF16Dequant`): both sides on bfloat
@@ -1156,7 +1160,108 @@ caught.
     | small | off | 5.08e-2 | 1.02e-1 | 5.22e-2 |
     | large | off | 6.29e-2 | 1.26e-1 | 4.98e-2 |
 
-    Sabotaged: half tiles go past the limit without tensor units (0.28 on
+    `a_qwen25vl_tower_on_metal_is_libmtmds_own_metal` holds the Qwen2.5-VL
+    tower the same way (`--qwen25vl --head64`, 64 seeds, #1199):
+
+    | image | tensor units | libmtmd's last bits | limit | Frink |
+    |---|---|---|---|---|
+    | wide | on | 8.53e-2 | 1.71e-1 | 2.03e-2 |
+    | grid | on | 4.81e-2 | 9.62e-2 | 1.49e-2 |
+    | wide | off | 1.39e-1 | 2.77e-1 | 7.0e-3 |
+    | grid | off | 7.08e-2 | 1.42e-1 | 1.30e-2 |
+
+    `a_minicpmv_tower_on_metal_is_libmtmds_own_metal` holds a MiniCPM-V tower
+    the same way (`--v40 --head72`), and
+    `towers_with_a_flash_kernel_decode_as_libmtmds_own_metal` the logits of 32
+    greedy steps through both towers, the text model on the host:
+
+    | image | tensor units | libmtmd's last bits | limit | Frink |
+    |---|---|---|---|---|
+    | MiniCPM-V, tall | on | 9.45e-3 | 1.89e-2 | 2.3e-3 |
+    | small | on | 7.99e-3 | 1.60e-2 | 1.6e-3 |
+    | tall | off | 3.45e-3 | 6.90e-3 | 2.1e-3 |
+    | small | off | 3.16e-3 | 6.32e-3 | 1.1e-3 |
+    | logits, Qwen2.5-VL, `wide` | on | 2.00e-2 | 4.00e-2 | 5.2e-3 |
+    | `adjacent` | on | 1.18e-2 | 2.36e-2 | 3.6e-3 |
+    | `wide` | off | 2.39e-2 | 4.78e-2 | 4.9e-3 |
+    | `adjacent` | off | 2.40e-2 | 4.80e-2 | 3.7e-3 |
+    | logits, MiniCPM-V, `two` | on | 2.89e-3 | 5.78e-3 | 5.3e-4 |
+    | `two` | off | 4.71e-4 | 9.42e-4 | 4.7e-4 |
+
+    Sabotaged: GELU without its cubic term misses every limit on MiniCPM-V
+    and every one on the logits, and `grid`'s on the Qwen2.5-VL embedding, but
+    not `wide`'s (0.15). Activations staged in half with tensor units, which is
+    what #1199 removed, go past `grid`'s limit alone (0.23): on MiniCPM-V they
+    are 1.1e-2 away and on the logits at most 2.0e-2, inside the limits.
+
+    The towers of step 6b have heads of 8 and 16, for which ggml-metal has no
+    flash attention, so libmtmd turns it off for the whole tower and runs two
+    plain products and a softmax, on the GPU. Frink runs the flash form.
+
+    **Which golden judges an image with tensor units** (#1199). Decided
+    before libmtmd was run with a flash kernel for these heads. It holds for every image, at the embedding and at the
+    logits:
+
+    1. Without tensor units nothing changes: libmtmd's CPU golden, 0.12 on an
+       embedding and 0.03 on a logit.
+    2. A tower whose head widths ggml-metal all has a flash kernel for is held
+       to libmtmd's own Metal, in both modes. Each image's limit is twice what
+       the last bit of the F32 weights moves libmtmd by, over 64 copies.
+    3. A tower with another head width is held to libmtmd's CPU golden, with
+       one limit for all embeddings and one for all logits: the farthest that
+       libmtmd's Metal is from those goldens over every such image and 64
+       copies of each, run with ggml-metal's flash kernel made for heads of 8
+       and 16 as well, which is the form Frink runs (ADR 0009). No factor on
+       it. Qwen4's images, the BF16 tower and the Q8_0 one keep the tests of
+       their own.
+    4. If a limit of 3 is not under the smallest miss of the sabotages with
+       tensor units, it cannot tell a fault: the distances are then printed and
+       only the towers of 2 judge.
+    5. The tokens, chunks, positions and the rows on the device are exact for
+       every image, as now. An image over its limit is a finding, not a reason
+       to change the limit.
+
+    Clarified after the limits were measured and before Frink was compared with
+    them or sabotaged: the limit on an embedding's mean (0.015 without tensor
+    units) follows 3 and 4 as the max does, by libmtmd's own worst mean. Qwen4's
+    three images have no other test of their rows, so they count at the
+    embedding; only its decodes keep a test of their own. An F16 tower's copies
+    move too little, since only its F32 tensors can be moved by an F32's last
+    bit: its limits under 2 come from a twin with the same values stored as F32,
+    whose unmoved answer must be the F16 file's.
+
+    The limits of 3, over 52 images at the embedding and 49 at the logits, by
+    libmtmd alone with tensor units: 1.41e-1 (max) and 1.38e-2 (mean) on an
+    embedding, 4.14e-2 on a logit. The shipped libmtmd, whose attention there is the
+    plain one, is at most 1.32e-1, 1.29e-2 and 3.02e-2 from the same goldens.
+
+    Rule 4 then leaves all of them to the towers of 2. GELU without its
+    cubic term misses an embedding by as little as 5.6e-3 (max) and 1.1e-3
+    (mean), on Muse Glimmer, and is over the limits on 14 and on 24 of the 52
+    images; on the logits its smallest miss seen is 3.73e-2, and that of a wrong
+    position rule 4.17e-2. So with tensor units a fault in a family's own
+    ops shows in the distances printed, not in a limit: the run with
+    `FRINK_METAL_TENSOR=0` judges those, on any Mac.
+
+    The kernel of 3 is `tools/oracle/flash_narrow.patch`, which goes onto a
+    copy of the pin's sources, never the oracle's (`patch -p1 <
+    flash_narrow.patch`), and acts only with `FLASH_NARROW=1`. It is ggml-metal's
+    own flash kernel for two more widths, reading Q in f32 there as Frink does.
+    `MTMD_GPU=1` puts `mtmd_decode`'s encoder on Metal, `MTMD_EMBD_GPU=1`
+    `mtmd_embd`'s.
+
+    Two towers are enough for 2. The attention differs between the families in
+    whether it is cut in windows and whether the queries are the keys' own
+    rows, and the products in the type of the weights. `--qwen25vl --head64`
+    has windows, whole layers and F32 weights. MiniCPM-V's `--v40 --head72`
+    has a resampler, whose 64 queries read another number of keys, F16
+    weights, and the width of SigLIP's heads, which takes another of Frink's
+    kernels than 64 does (`gqa_prefill`, as 80 does). With one head neither has
+    the work for the tensor units' attention kernel (`fa_tensor::selected`),
+    which the text models' tests hold. A Q8_0 tower is its F32 twin to the bit,
+    and a rotation, a norm or a pool does not touch what #1199 changed.
+
+    Sabotaged, the BF16 tower: half tiles go past the limit without tensor units (0.28 on
     the large image) and change nothing with them, since a BF16 weight is
     exact in half and the activation is read in place; there
     `frink-metal`'s `a_bf16_matrix_is_staged_as_bfloat` sees them. The
@@ -1176,7 +1281,7 @@ caught.
     tile in f64 (2e-3), and the refusal of a BF16 matrix where the device
     has no bfloat. Sabotaged: the
     BF16 activation unrounded (0.11), the Q8_0 activation bf16-rounded
-    (0.11), the refusal removed. `a_product_of_any_width_is_the_half_staged_sum`
+    (0.11), the refusal removed. `a_product_of_any_width_is_ggml_metals_sum`
     now holds the half-resident F16 path to the F32 one bit for bit; a
     misread F16 row turns it red.
 

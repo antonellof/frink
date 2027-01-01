@@ -69,7 +69,15 @@ include!("common/mmproj_minicpmv_goldens.rs");
 /// That was without the patch kernel's cut on tensor units (#1160). With it
 /// `qwen25vl_wide` is the worst there, at 0.104: farther from libmtmd's CPU
 /// and nearer its Metal (0.13 before, 0.06 after), which is itself 0.13 from
-/// that CPU (#1178). Without tensor units the table holds.
+/// that CPU (#1178). Without tensor units the table holds. Activations handed
+/// over in f32, which the tensor units cut to 11 bits, took 45 of the 54 images
+/// nearer libmtmd's Metal and 7 farther.
+///
+/// With tensor units none of this judges: every tower here has heads ggml-metal
+/// has no flash kernel for, and with such a kernel added libmtmd's own Metal is
+/// 0.141 (max) and 0.0138 (mean) from these goldens, past GELU without its
+/// cubic term (0.027 and 0.0070). The distances are printed, and two towers with
+/// a head that has the kernel judge ([`held_to_libmtmds_metal`]).
 const METAL_TOL: f32 = 0.12;
 
 /// The mean |Metal - libmtmd| over an image's values: rounding noise
@@ -456,8 +464,9 @@ fn metal() -> Option<MetalOps> {
 /// Every golden through the Metal encoder: within [`METAL_TOL`] of
 /// libmtmd, and of the CPU encoder, which is itself within [`TOL`] of
 /// libmtmd (bit for bit on Apple silicon). A BF16 tower has goldens of
-/// its own ([`a_bf16_tower_on_metal_is_libmtmds_own_metal`]). A tower with a
-/// BF16 tensor is the CPU encoder's on a GPU without bfloat, and held as that.
+/// its own ([`a_bf16_tower_on_metal_is_libmtmds_own_metal`]). With tensor
+/// units the distances are only printed ([`METAL_TOL`]). A tower with a BF16
+/// tensor is the CPU encoder's on a GPU without bfloat, and held as that.
 #[test]
 #[ignore = "needs Apple Metal GPU"]
 fn every_golden_on_metal_is_libmtmds_within_rounding() {
@@ -465,6 +474,8 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
         return;
     };
     let mut spread = Vec::new();
+    // Every tower is measured before any is judged.
+    let mut bad = Vec::new();
     for (name, mmproj, image, golden) in goldens() {
         let tower = VisionTower::open(fixture(mmproj)).unwrap();
         let (device, why) = tower.place(EncoderDevice::Metal);
@@ -499,18 +510,16 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
             worst(&cpu, golden) <= cpu_tol,
             "{name}: the CPU encoder left libmtmd"
         );
-        assert!(
-            vs_golden <= max_tol,
-            "{name}: max |metal - libmtmd| {vs_golden:e} over {max_tol:e}"
-        );
-        assert!(
-            vs_cpu <= max_tol,
-            "{name}: max |metal - cpu| {vs_cpu:e} over {max_tol:e}"
-        );
-        assert!(
-            mean <= mean_tol,
-            "{name}: mean |metal - libmtmd| {mean:e} over {mean_tol:e}"
-        );
+        let judged = !frink_metal::gemm_on_tensor_units();
+        for (what, d, tol) in [
+            ("max |metal - libmtmd|", vs_golden, max_tol),
+            ("max |metal - cpu|", vs_cpu, max_tol),
+            ("mean |metal - libmtmd|", mean, mean_tol),
+        ] {
+            if d > tol && judged {
+                bad.push(format!("{name}: {what} {d:e} over {tol:e}"));
+            }
+        }
         spread.push(vs_golden);
     }
     spread.sort_by(f32::total_cmp);
@@ -520,6 +529,7 @@ fn every_golden_on_metal_is_libmtmds_within_rounding() {
         spread[spread.len() / 2],
         spread.len()
     );
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// A BF16 tower against libmtmd's own Metal, a golden for each kind of GPU:
@@ -552,25 +562,85 @@ fn a_bf16_tower_on_metal_is_libmtmds_own_metal() {
         assert!(why.contains("without bfloat"), "{why}");
         return;
     }
-    let cases = match frink_metal::gemm_on_tensor_units() {
-        true => [("small", "", 1.07e-2), ("large", "", 3.63e-2)],
-        false => [("small", "_simd", 5.08e-2), ("large", "_simd", 6.29e-2)],
+    held_to_libmtmds_metal(
+        &mut ops,
+        "qwen2vl_mmproj_bf16_head64_tiny.gguf",
+        "qwen2vl_bf16_head64",
+        match frink_metal::gemm_on_tensor_units() {
+            true => [("small", 1.07e-2), ("large", 3.63e-2)],
+            false => [("small", 5.08e-2), ("large", 6.29e-2)],
+        },
+    );
+}
+
+/// The Qwen2.5-VL tower with one head of 64 against libmtmd's own Metal, in
+/// both modes: windows, whole layers and F32 weights. With tensor units this
+/// and the next test take the place of [`METAL_TOL`]; that half runs only on an
+/// M5 or later, which CI has not.
+///
+/// The spreads are over 64 seeds, measured before Frink ran on the file.
+///
+/// Sabotage: round the activations to half whatever the GPU; `grid` goes red
+/// with tensor units (0.23), and `wide` (0.10) does not.
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn a_qwen25vl_tower_on_metal_is_libmtmds_own_metal() {
+    let Some(mut ops) = metal() else {
+        return;
+    };
+    held_to_libmtmds_metal(
+        &mut ops,
+        "qwen25vl_mmproj_head64_tiny.gguf",
+        "qwen25vl_head64",
+        match frink_metal::gemm_on_tensor_units() {
+            true => [("wide", 8.53e-2), ("grid", 4.81e-2)],
+            false => [("wide", 1.386e-1), ("grid", 7.08e-2)],
+        },
+    );
+}
+
+/// The MiniCPM-V tower with one head of 72 and its resampler, whose 64 queries
+/// read another number of keys, against libmtmd's own Metal, in both modes: F16
+/// weights and learned positions.
+///
+/// The spreads are over 64 seeds on a twin with the same values stored as F32,
+/// whose answer is this file's to the bit: only an F32 tensor's last bit is
+/// moved. They were measured before Frink ran on the file.
+#[test]
+#[ignore = "needs Apple Metal GPU"]
+fn a_minicpmv_tower_on_metal_is_libmtmds_own_metal() {
+    let Some(mut ops) = metal() else {
+        return;
+    };
+    held_to_libmtmds_metal(
+        &mut ops,
+        "minicpmv40_mmproj_head72_tiny.gguf",
+        "minicpmv40_head72",
+        match frink_metal::gemm_on_tensor_units() {
+            true => [("tall", 9.45e-3), ("small", 7.99e-3)],
+            false => [("tall", 3.45e-3), ("small", 3.16e-3)],
+        },
+    );
+}
+
+/// `mmproj`'s images on Metal within twice the spread given for each of
+/// libmtmd's Metal answer on the same kind of GPU.
+fn held_to_libmtmds_metal(ops: &mut MetalOps, mmproj: &str, stem: &str, images: [(&str, f32); 2]) {
+    let simd = match frink_metal::gemm_on_tensor_units() {
+        true => "",
+        false => "_simd",
     };
     // Both are measured before either is judged.
-    let far = cases.map(|(image, simd, spread)| {
-        let golden = fixture(&format!("mtmd_metal/qwen2vl_bf16_head64_{image}{simd}.txt"));
+    let far = images.map(|(image, spread)| {
+        let golden = fixture(&format!("mtmd_metal/{stem}_{image}{simd}.txt"));
         let golden: Vec<f32> = std::fs::read_to_string(golden)
             .unwrap()
             .split_whitespace()
             .map(|v| v.parse().unwrap())
             .collect();
-        let got = encode(
-            &mut ops,
-            "qwen2vl_mmproj_bf16_head64_tiny.gguf",
-            &format!("{image}.ppm"),
-        );
+        let got = encode(ops, mmproj, &format!("{image}.ppm"));
         let (max, mean) = (worst(&got, &golden), mean_abs(&got, &golden));
-        eprintln!("bf16 {image}{simd}: |metal - libmtmd's metal| max {max:.3e} mean {mean:.3e}");
+        eprintln!("{stem} {image}{simd}: |metal - libmtmd's metal| max {max:.3e} mean {mean:.3e}");
         (image, max, 2.0 * spread)
     });
     assert!(far.iter().all(|(_, d, tol)| d <= tol), "{far:?}");

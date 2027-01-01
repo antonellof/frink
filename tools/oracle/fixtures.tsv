@@ -158,7 +158,9 @@ gemma4_kv_as_v_tiny                      match                        make_gemma
 gemma4_kv_heads_tiny                     match                        make_gemma4_fixture.py OUT --kv-heads-full 2
 gemma4_norope_freqs_tiny                 both-fail                    make_gemma4_fixture.py OUT --no-rope-freqs  # refusal evidence: gemma4.cpp:73,101-104 create rope_freqs.weight REQUIRED on the first full-attention layer; frink rotated without it (#729)
 gemma4_partial_rope_tiny                match                        make_gemma4_fixture.py OUT --rope-dim 4
+gemma4_q8_tiny                           match                        make_gemma4_fixture.py OUT --q8
 gemma4_tiny                              match                        make_gemma4_fixture.py OUT
+gemma4_wide_tiny                         match                        make_gemma4_fixture.py OUT --wide
 gemma_embedding2_cls_tiny                refused                      make_gemma_embedding2_fixture.py OUT --cls
 gemma_embedding2_last_tiny               refused                      make_gemma_embedding2_fixture.py OUT --last
 gemma_embedding2_mean_tiny               refused                      make_gemma_embedding2_fixture.py OUT
@@ -418,6 +420,7 @@ minicpm_declared_tiny                    match                        make_minic
 minicpm_tiny                             match                        make_minicpm_fixture.py OUT
 minicpmv25_mmproj_tiny                   both-fail                    make_minicpmv_mmproj_fixture.py OUT --v25  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 minicpmv26_mmproj_tiny                   both-fail                    make_minicpmv_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
+minicpmv40_mmproj_head72_tiny            both-fail                    make_minicpmv_mmproj_fixture.py OUT --v40 --head72  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 minicpmv40_mmproj_tiny                   both-fail                    make_minicpmv_mmproj_fixture.py OUT --v40  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 minicpmv_text_tiny                       match                        make_minicpmv_mmproj_fixture.py OUT --text
 minicpmv_text_qwen2_tiny                 match                        make_minicpmv_mmproj_fixture.py OUT --text-qwen2
@@ -493,6 +496,7 @@ plamo_tiny                               match                        make_plamo
 plm_decoy_output_tiny                    both-fail                    make_plm_fixture.py OUT --decoy-output  # refusal evidence
 plm_tiny                                 match                        make_plm_fixture.py OUT
 qwen25o_mmproj_refused_tiny              both-fail                    make_qwen2vl_mmproj_fixture.py OUT --projector qwen2.5o  # an mmproj, not a text model (libllama cannot load `clip`); frink's refusal of the projector is tests/mmproj_qwen2vl_graphs.rs
+qwen25vl_mmproj_head64_tiny              both-fail                    make_qwen2vl_mmproj_fixture.py OUT --qwen25vl --head64  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen25vl_mmproj_tiny                     both-fail                    make_qwen2vl_mmproj_fixture.py OUT --qwen25vl  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen2vl_mmproj_bf16_head64_tiny          both-fail                    make_qwen2vl_mmproj_fixture.py OUT --bf16 --head64  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen2vl_mmproj_bf16_tiny                 both-fail                    make_qwen2vl_mmproj_fixture.py OUT --bf16  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)

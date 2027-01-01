@@ -69,6 +69,9 @@ MACROS = {
     "@APERIODIC": aperiodic_prompt,
     # For DeepSeek-V4; goldens.tsv says why, beside the rows.
     "@APERIODIC_8": lambda: aperiodic_prompt(8),
+    # Past one ubatch, for the wide Gemma 4 files.
+    "@APERIODIC1_600": lambda: aperiodic_prompt(1, 600),
+    "@APERIODIC2_600": lambda: aperiodic_prompt(2, 600),
     "@APERIODIC_16": lambda: aperiodic_prompt(16),
     # For Metal goldens on which `prompt_margin.py` finds @APERIODIC a tie.
     "@APERIODIC_2": lambda: aperiodic_prompt(2),

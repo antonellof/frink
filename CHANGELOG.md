@@ -31,6 +31,26 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   of their own would read a layer of the other kind, is refused by name. llama.cpp loads
   neither; Frink took 1e-6 for the first and failed on the second while decoding, or answered
   from the wrong layer (#1212).
+- **A Gemma 4 file with F32, F16 or BF16 matrices runs its prompt on Metal in batches of up
+  to 512 tokens, as llama.cpp does, and is no longer drafted for there** (#1192). Frink ran
+  such a prompt one token at a time, without the rounding of ggml-metal's batched product,
+  and was up to three times further from llama.cpp's Metal than llama.cpp is from itself on
+  small files; the tokens were right. **Drafting for such a file on Metal
+  (`--spec-type draft-mtp` or the n-gram types) worked before and is refused now**, as it
+  already was for quantized files: the prompt's K/V stays on the device, where the drafter
+  does not reach it. Run without the draft, or on the CPU with `-ngl 0`. No real checkpoint
+  has been compared.
+- In every Gemma 4 on Metal, the layers that reuse another layer's K/V run on the last token
+  of a prompt only, as in llama.cpp (#1192). The last bits of a prompt's logits move.
+- **On Macs with tensor units (M5) the logits of prompts of more than 16 tokens change on
+  Metal, and an answer's tokens may change with them** (#1199). Frink rounded the activations
+  between two products to half, where ggml-metal's tensor kernels cut them to 11 bits. The
+  vision tower rounded them too: with the fix 45 of 54 small test images are nearer
+  llama.cpp's Metal, 7 are farther (#1200) and 2, in BF16, are unchanged. On
+  Llama-3.2-1B-Instruct Q4_K_M the distance to llama.cpp's Metal gets smaller at some prompt
+  lengths and larger at others, so this is not what separates the two there. Other GPUs are
+  as they were. A step that halved the size of the activations is gone on an M5; what that
+  does to its speed has not been measured.
 
 ## [0.97.0] - 2027-01-01
 

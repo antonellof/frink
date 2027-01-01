@@ -52,7 +52,7 @@
 //! environment variable.
 //!
 //! `FRINK_CTK` selects KV dtype ([`MetalKvDtype`]); see [`is_implemented`].
-use crate::act_plane::ActPlane;
+use crate::act_plane::{ActElem, ActPlane};
 use crate::argmax::encode_argmax;
 pub use crate::decode_dense::{
     launch_decode_dense_stack, AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal,
@@ -156,8 +156,10 @@ mod fa_src;
 mod greedy_step;
 mod host;
 mod kv_buffers;
+mod lanes;
 mod moe_decode;
 mod moe_layer;
+mod output_rows;
 mod prefill_src;
 mod prefill_stack;
 pub(crate) mod score;
@@ -169,8 +171,11 @@ use fa_src::*;
 pub use greedy_step::*;
 pub use host::*;
 pub use kv_buffers::*;
+use lanes::check_lanes;
+pub use lanes::StackLane;
 pub use moe_decode::*;
 pub use moe_layer::*;
+pub use output_rows::OutputRows;
 use prefill_src::*;
 pub use prefill_stack::*;
 pub use score::Score;

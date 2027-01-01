@@ -311,7 +311,8 @@ fn a_half_batch_only_ever_meets_the_gemm() {
             assert!(only_gemm, "{rows} rows are staged half");
         }
     }
-    assert!(!stages_half(ROWS_MAX) && stages_half(ROWS_MAX + 1));
+    assert!(!stages_half(ROWS_MAX));
+    assert_eq!(stages_half(ROWS_MAX + 1), gemm_rounds_activations());
 }
 
 /// Every kind the GEMM table has is in the rule's, with a matvec to fall
