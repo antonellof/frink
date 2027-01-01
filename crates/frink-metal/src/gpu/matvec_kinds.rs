@@ -138,6 +138,7 @@ pub fn matvec_launch_meta(kind: &str) -> Option<(&'static str, &'static str, usi
     match kind {
         // BF16 is widened to f32 at load; only its batches differ.
         "F32" | "BF16" => Some((F32_MATVEC_KERNEL_SRC, "f32_matvec", 4, 1, 1)),
+        "F16" => Some((F16_MATVEC_KERNEL_SRC, "f16_matvec", 2, 1, 1)),
         "Q8_0" => Some((Q8_0_MATVEC_KERNEL_SRC, "q8_0_matvec", 34, 32, 2)),
         "Q4_0" => Some((Q4_0_MATVEC_KERNEL_SRC, "q4_0_matvec", 18, 32, 8)),
         "Q5_0" => Some((Q5_0_MATVEC_KERNEL_SRC, "q5_0_matvec", 22, 32, 8)),
