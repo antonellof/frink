@@ -1,14 +1,12 @@
 //! GLM-5.2, GLM-5.4, DeepSeek-V3.2, dots3-note and Mistral Large 4 whole on Metal
 //! (`frink_metal::mla_dsa`), held to libllama's own Metal build at the pin over
-//! the same files: `-ngl 99`, its f16 cache and flash attention
+//! the same files: `-ngl 99`, its f16 cache and flash attention on auto
 //! (`fixtures/decode_steps/*_metal*.txt`, `tools/oracle/goldens.tsv`).
-//! There the attention and the indexer ran on the CPU: ggml-metal has no
-//! kernel for rows and keys as narrow as these files'. Frink's run on the
-//! GPU, so this holds them to ggml's CPU ones (`docs/plans/mla-dsa.md`).
-//! That is with flash attention asked for, as these goldens were recorded. A
-//! default run turns it off for such rows and computes the attention on the
-//! GPU, as plain products and a softmax.
-//! In `mistral_large4_wide` and `glm_loop` they ran on the GPU in libllama too.
+//! ggml-metal has no flash kernel for rows as narrow as these files', so there
+//! libllama computes the attention on the GPU as plain products and a softmax,
+//! and its indexer, which has no kernel for their keys, on the CPU. Frink runs
+//! the flash form and the indexer on the GPU (`docs/plans/mla-dsa.md`, #1217).
+//! In `mistral_large4_wide` and `glm_loop` libllama runs both there too.
 //!
 //! The long golden's prompt is cut in batches of 7. Up to 8 rows every
 //! product is f32 on both sides; a wider batch takes ggml-metal's GEMM,
@@ -53,6 +51,10 @@ fn check(engine: &MlaDsaEngine, golden: &str, batches: &[usize], tol: f32) {
     assert!(worst < tol, "{what}: {worst:e}");
 }
 
+/// Frink is within 3.1e-4 on an M5 Max. For `deepseek32_metal` and
+/// `mistral_large4_metal_long` this is under twice libllama's own spread, 2.7e-3
+/// and 4.6e-3: those, fixed before Frink was compared, are the limits if
+/// another GPU needs more (`docs/plans/mla-dsa.md`, "Limits on auto").
 const TOL: f32 = 1e-3;
 
 /// [`TOL`], but no closer than twice what one last bit of the weights moves
