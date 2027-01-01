@@ -41,7 +41,7 @@ macro_rules! rounded_msl {
     () => {
         r#"
 static inline float rounded(float a, float b) {
-    #pragma METAL fp contract(off)
+    #pragma clang fp reassociate(off) contract(off)
     return a * b;
 }
 
@@ -50,6 +50,63 @@ static inline float rounded(float a, float b) {
 static inline float added(float a, float b) {
     #pragma clang fp reassociate(off) contract(off)
     return a + b;
+}
+"#
+    };
+}
+
+/// What a softmax divides by, and a row's sum, in the order of the kernel
+/// ggml-metal has for a row of `n`: one by one in a single thread up to 8,
+/// by fours over the lanes, or by one over them. `lane` is the simdgroup's.
+/// Upstream takes more simdgroups for a row above 32 fours (or ones), and its
+/// order is then another. After `rounded_msl!`, which it uses.
+#[cfg(feature = "metal")]
+macro_rules! row_order_msl {
+    () => {
+        r#"
+// A term before the division. The kernel of short rows keeps `x * scale`, and
+// the two others contract it with the difference.
+static inline float softmax_term(float x, float scale, float most, uint n) {
+    return n <= 8u ? exp(added(rounded(x, scale), -most)) : exp(x * scale - most);
+}
+
+// The sum of a row's terms.
+template <typename Row>
+static inline float softmax_sum(Row row, uint n, float scale, float most, uint lane) {
+    float all = 0.0f;
+    if (n <= 8u) {
+        for (uint i = 0u; i < n; ++i) all += softmax_term(row[i], scale, most, n);
+        return all;
+    }
+    if (n % 4u == 0u) {
+        float4 by4 = 0.0f;
+        for (uint i = lane; i < n / 4u; i += 32u) {
+            by4 += exp(float4(row[4u * i], row[4u * i + 1u], row[4u * i + 2u], row[4u * i + 3u]) * scale - most);
+        }
+        return simd_sum(by4[0] + by4[1] + by4[2] + by4[3]);
+    }
+    for (uint i = lane; i < n; i += 32u) all += softmax_term(row[i], scale, most, n);
+    return simd_sum(all);
+}
+
+// SUM_ROWS: its fours are added up after the lanes.
+template <typename Row>
+static inline float row_sum(Row row, uint n, uint lane) {
+    float all = 0.0f;
+    if (n <= 8u) {
+        for (uint i = 0u; i < n; ++i) all += row[i];
+        return all;
+    }
+    if (n % 4u == 0u) {
+        float4 by4 = 0.0f;
+        for (uint i = lane; i < n / 4u; i += 32u) {
+            by4 += float4(row[4u * i], row[4u * i + 1u], row[4u * i + 2u], row[4u * i + 3u]);
+        }
+        by4 = simd_sum(by4);
+        return by4[0] + by4[1] + by4[2] + by4[3];
+    }
+    for (uint i = lane; i < n; i += 32u) all += row[i];
+    return simd_sum(all);
 }
 "#
     };
@@ -426,6 +483,9 @@ pub use tensor_mm::has_bfloat;
 /// Argument binding for the model runs' own kernels.
 #[cfg(feature = "metal")]
 mod bind;
+
+#[cfg(all(test, feature = "metal"))]
+mod msl_tests;
 
 #[cfg(feature = "metal")]
 pub use dispatch::{

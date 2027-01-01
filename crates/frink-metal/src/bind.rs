@@ -107,6 +107,29 @@ pub(crate) mod testing {
         crate::dispatch::wait_counted(&cmd);
     }
 
+    /// A test's own kernel `name`: `groups` of 32 threads over `ins`, its
+    /// `out` floats at the index after them and `consts` past that.
+    pub(crate) fn launch(
+        (src, name): (&'static str, &'static str),
+        groups: usize,
+        ins: &[&[f32]],
+        out: usize,
+        consts: &[[u8; 4]],
+    ) -> Vec<f32> {
+        let mut got: Option<Buf> = None;
+        run(|enc, dev| {
+            let mut bufs: Vec<Buf> = ins.iter().map(|x| buf(dev, x)).collect();
+            bufs.push(buf(dev, &vec![9.0; out]));
+            let pipeline = crate::gpu::ensure_pipeline(dev, src, name).expect("pipeline");
+            enc.setComputePipelineState(&pipeline.0);
+            let at: Vec<At<'_>> = bufs.iter().map(|b| At::of(b)).collect();
+            bind(enc, &at, consts);
+            enc.dispatchThreadgroups_threadsPerThreadgroup(size(groups, 1), size(32, 1));
+            got = bufs.pop();
+        });
+        read(&got.expect("ran"), out)
+    }
+
     /// A deterministic pseudo-random vector in `[-scale, scale)`.
     pub(crate) fn noise(n: usize, seed: u32, scale: f32) -> Vec<f32> {
         let mut s = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
