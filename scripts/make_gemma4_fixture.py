@@ -64,7 +64,19 @@ under 32 columns a row at a time. On the other files libllama turns flash
 attention off and multiplies the attention out, on the GPU; on this one it
 runs its flash kernel. `--q8` is that file with
 what a quantized release quantizes in Q8_0; the per-layer embedding's own
-matrices stay F32, as Gemma 4 E2B's are.
+matrices stay F32, as Gemma 4 E2B's are. Both take contexts of 1024, so that a
+prompt can pass one ubatch. `--seed N` replaces the weights' seed.
+
+How the seeds of those two are chosen, written before libllama ran on any of
+them but the first: file seeds 0x6E4A4, 1, 2 .. 8, and for each the prompts of
+`aperiodic_prompt` in `tools/oracle/goldens.py` from seeds 1 .. 8. The first
+pair is taken on which libllama's own Metal keeps all 32 tokens for 64 copies
+with the last bit of every F32 weight moved, with tensor units and without, at
+12, 20, 40, 40 in batches of 20, and 600 tokens. One file seed serves both
+files; the prompt is chosen for each. The Q8_0 file's copies are made from its
+twin with the same values stored as F32, since an F32's last bit is what can
+be moved, and the twin's own answer is compared with the file's. Frink had run
+on the files of seed 0x6E4A4, with 64 positions, before this was written.
 
 `--no-rope-freqs` leaves `rope_freqs.weight` out. `:73,101-104` create
 it with flag `0` on the first full-attention layer (layer 2 here), so
@@ -76,7 +88,7 @@ Weights are pseudo-random from a fixed seed so the file is byte-stable.
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_gemma4_fixture.py OUT.gguf [--no-full-attn-v] [--rope-dim N] \\
-        [--no-rope-freqs] [--kv-heads-full N] [--wide | --q8]
+        [--no-rope-freqs] [--kv-heads-full N] [--wide | --q8] [--seed N]
 """
 
 import sys
@@ -96,6 +108,8 @@ N_FF = 48
 N_VOCAB = 48
 N_EMBD_PER_LAYER = 4
 CTX = 64
+CTX_WIDE = 1024
+SEED = 0x6E4A4
 SWA_WINDOW = 4
 ROPE_BASE = 1_000_000.0
 ROPE_BASE_SWA = 10_000.0
@@ -114,6 +128,7 @@ def main(
     rope_freqs: bool = True,
     kv_heads_full: int | None = None,
     widths: str | None = None,
+    seed: int = SEED,
 ) -> None:
     q8 = widths == "--q8"
     n_embd, head_full, head_swa, n_ff, n_pl = (
@@ -123,7 +138,7 @@ def main(
     )
     n_layer = len(IS_SWA)
     n_kv_from_start = n_layer - SHARED_KV_LAYERS
-    rng = np.random.default_rng(0x6E4A4)
+    rng = np.random.default_rng(seed)
     kv_heads = [N_HEAD_KV if s else kv_heads_full or N_HEAD_KV for s in IS_SWA]
 
     def rnd(*shape: int, scale: float = 0.25) -> np.ndarray:
@@ -135,7 +150,7 @@ def main(
     w = gguf.GGUFWriter(out_path, ARCH)
     w.add_name("frink-gemma4-fixture")
     w.add_block_count(n_layer)
-    w.add_context_length(CTX)
+    w.add_context_length(CTX_WIDE if widths else CTX)
     w.add_embedding_length(n_embd)
     w.add_feed_forward_length(n_ff)
     w.add_head_count(N_HEAD)
@@ -230,12 +245,13 @@ def main(
     print(f"wrote {out_path}")
 
 
-def parse(argv: list[str]) -> tuple[bool, int | None, bool, int | None, str | None]:
+def parse(argv: list[str]) -> tuple[bool, int | None, bool, int | None, str | None, int]:
     no_full_attn_v = False
     rope_dim = None
     rope_freqs = True
     kv_heads_full = None
     widths = None
+    seed = SEED
     i = 0
     while i < len(argv):
         if argv[i] == "--no-full-attn-v":
@@ -253,9 +269,12 @@ def parse(argv: list[str]) -> tuple[bool, int | None, bool, int | None, str | No
         elif argv[i] in ("--wide", "--q8"):
             widths = argv[i]
             i += 1
+        elif argv[i] == "--seed" and i + 1 < len(argv):
+            seed = int(argv[i + 1], 0)
+            i += 2
         else:
             raise ValueError(argv[i])
-    return no_full_attn_v, rope_dim, rope_freqs, kv_heads_full, widths
+    return no_full_attn_v, rope_dim, rope_freqs, kv_heads_full, widths, seed
 
 
 if __name__ == "__main__":
