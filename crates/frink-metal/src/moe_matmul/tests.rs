@@ -10,7 +10,7 @@ use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
 /// Every kind an expert plane is packed in with id kernels.
 fn kinds() -> impl Iterator<Item = (&'static str, crate::few_row::tests::Dequant)> {
     ALL.into_iter()
-        .filter(|(n, _)| !["F32", "PTQ1_0"].contains(n))
+        .filter(|(n, _)| !["F32", "F16", "PTQ1_0"].contains(n))
 }
 
 /// `ggml_metal_op_mul_mat_id_use_mm` at the pin, one step either side of

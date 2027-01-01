@@ -16,6 +16,10 @@ fn f32_rows(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
         .map(|c| f32::from_le_bytes(*c))
         .collect())
 }
+fn f16_rows(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
+    let half = |c: &[u8; 2]| half::f16::from_le_bytes(*c).to_f32();
+    Ok(b.as_chunks::<2>().0.iter().map(half).collect())
+}
 fn tq1_0(b: &[u8]) -> Result<Vec<f32>, frink_quant::QuantError> {
     frink_quant::ternary::dequant_trits(b, frink_quant::ternary::TQ1_0)
 }
@@ -83,9 +87,10 @@ pub(crate) fn matvec_dequant(name: &str, b: &[u8]) -> Option<Vec<f32>> {
     }
 }
 
-/// Every kind with a GEMM, F32, and BF16 as the loader widens it.
-pub(crate) const ALL: [(&str, Dequant); 28] = [
+/// Every kind with a GEMM, F32, F16, and BF16 as the loader widens it.
+pub(crate) const ALL: [(&str, Dequant); 29] = [
     ("F32", f32_rows),
+    ("F16", f16_rows),
     ("BF16", f32_rows),
     ("Q4_0", frink_quant::dequant_q4_0),
     ("Q4_1", q4_1_half_quotient),
@@ -115,19 +120,21 @@ pub(crate) const ALL: [(&str, Dequant); 28] = [
     ("NVFP4", frink_quant::nvfp4::dequant_nvfp4),
 ];
 
-/// [`ALL`] is every kind with a matvec and BF16, whose matvec is F32's, so a new kind meets the rule and
-/// the kernels below.
+/// [`ALL`] is every kind a text model's matrices have, F16, which only a
+/// vision tower's keep, and BF16, whose matvec is F32's, so a new kind meets
+/// the rule and the kernels below.
 #[test]
 fn every_matvec_kind_is_listed() {
     for kind in crate::gpu::MATVEC_KINDS {
         assert!(ALL.iter().any(|(n, _)| n == kind), "{kind}");
     }
-    assert_eq!(ALL.len(), crate::gpu::MATVEC_KINDS.len() + 1);
+    assert_eq!(ALL.len(), crate::gpu::MATVEC_KINDS.len() + 2);
 }
 
 pub(crate) fn geometry(name: &str) -> (&'static str, usize, usize) {
     match name {
         "F32" => ("f32_mul_mm_sg", 128, 32),
+        "F16" => ("f16_mul_mm_sg", 64, 32),
         "BF16" => ("f32_bf16_mul_mm_sg", 128, 32),
         _ => mul_mm_sg_meta(name).expect("a GEMM row"),
     }
@@ -156,7 +163,7 @@ pub(crate) fn blocks(name: &str, seed: u32, n: usize) -> Vec<u8> {
         "Q3_K" => &[108],
         "Q6_K" => &[208],
         "PTQ1_0" => &[26],
-        "F32" | "BF16" | "MXFP4" => &[],
+        "F32" | "F16" | "BF16" | "MXFP4" => &[],
         other => panic!("{other}"),
     };
     for (b, block) in w.chunks_exact_mut(bb).enumerate() {
@@ -170,6 +177,12 @@ pub(crate) fn blocks(name: &str, seed: u32, n: usize) -> Vec<u8> {
         }
         match name {
             "MXFP4" => block[0] = 118 + (b % 6) as u8,
+            "F16" => {
+                for v in block.as_chunks_mut::<2>().0 {
+                    let x = f32::from(i16::from_le_bytes(*v)) / 65536.0;
+                    *v = half::f16::from_f32(x).to_le_bytes();
+                }
+            }
             "F32" | "BF16" => {
                 let kept = if name == "BF16" { !0xffff } else { !0 };
                 for v in block.as_chunks_mut::<4>().0 {
@@ -252,7 +265,7 @@ fn the_rule_is_ggmls_at_both_edges_for_every_kind() {
         let min = match name {
             "F32" => 6,
             "BF16" => 4,
-            "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" | "NVFP4" => 3,
+            "Q4_K" | "Q5_0" | "Q5_1" | "Q2_K" | "IQ4_NL" | "MXFP4" | "Q2_0" | "NVFP4" | "F16" => 3,
             "TQ2_0" => 5,
             "TQ1_0" | "PTQ1_0" => usize::MAX,
             "Q4_0" | "Q4_1" | "Q8_0" | "Q3_K" | "Q5_K" | "Q6_K" | "IQ1_S" | "IQ1_M" | "IQ2_XXS"

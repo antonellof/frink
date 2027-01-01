@@ -41,6 +41,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   lengths and larger at others, so this is not what separates the two there. Other GPUs are
   as they were. A step that halved the size of the activations is gone on an M5; what that
   does to its speed has not been measured.
+- **Images on Metal: a vision tower's small products are no longer rounded** (#1200). Up to
+  16 rows, as in the projector of a small image or a resampler with few queries, and over
+  matrices narrower than 32, ggml-metal multiplies in f32. Frink rounded both sides to half
+  there. What a model is given for such an image changes, and its answer may change with it.
+  Of 54 small test images 37 are nearer llama.cpp's Metal on an M5 and 3 farther, by 3% at
+  most; without tensor units 33 are nearer and none farther. No real checkpoint has been
+  compared.
 
 ## [0.97.0] - 2027-01-01
 
