@@ -77,6 +77,7 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `step35` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `mimo2` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `lfm3` | TextGeneration | Hybrid | Hybrid | generic-gqa |
+| `quark` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `hunyuan-dense` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `hunyuan-moe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `maincoder` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
@@ -133,6 +134,7 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `minicpm3` | TextGeneration | Mla | KvMla | dedicated |
 | `grovemoe` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `gemma4` | TextGeneration | GemmaFamily | KvIswa | dedicated |
+| `gemma3n` | TextGeneration | GemmaFamily | KvIswa | dedicated |
 | `phi4` | TextGeneration | PhiFamily | KvGqa | generic-gqa |
 | `minimax-m3` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `deepseek2` | TextGeneration | Mla | KvMla | dedicated |
@@ -144,7 +146,6 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `yi` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `glm-dsa` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `glm-loop` | TextGeneration | Dedicated | KvGqa | dedicated |
-| `quark` | TextGeneration | Hybrid | Hybrid | generic-gqa |
 | `deepseek4` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `deepseek41` | TextGeneration | Dedicated | KvGqa | dedicated |
 | `kimi-linear` | TextGeneration | Dedicated | KvGqa | dedicated |
@@ -210,7 +211,6 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `clip` | EnumOnly | StandardGqa | None | deferred |
 | `gptj` | EnumOnly | StandardGqa | None | deferred |
 | `(unknown)` | EnumOnly | StandardGqa | None | deferred |
-| `gemma3n` | TextGeneration | GemmaFamily | KvIswa | dedicated |
 | `ferroxtest` | TextGeneration | TestFixture | KvGqa | test-fixture |
 | `ferroxtestmoe` | TextGeneration | TestFixture | KvGqa | test-fixture |
 | `ferroxtestmixed` | TextGeneration | TestFixture | KvGqa | test-fixture |

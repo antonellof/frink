@@ -767,7 +767,7 @@ mod tests {
     /// ZAYA1 carries convolution rows beside its K and V, which no slot file
     /// holds: nothing is written and nothing read back.
     ///
-    /// Sabotage: none to drop here, `gguf_decoder` has no decoder to give.
+    /// Sabotage: answer another reason in `serving_identity`; red.
     #[tokio::test]
     async fn a_zaya1_has_no_slots_and_is_told_why() {
         let (_, _, dir) = served("zaya1");
