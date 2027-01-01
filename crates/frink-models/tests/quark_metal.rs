@@ -129,8 +129,9 @@ where
     })
 }
 
-/// One wait for a batch of any size from two rows, and for a token: a prompt fed to the decode stack token by token, or left to
-/// the host, can answer within the limits too.
+/// One wait for a batch of any size from two rows, and for a token: a prompt
+/// fed to the decode stack token by token, or left to the host, can answer
+/// within the limits too.
 #[test]
 #[ignore = "needs Metal"]
 fn a_batch_is_one_submission() {
