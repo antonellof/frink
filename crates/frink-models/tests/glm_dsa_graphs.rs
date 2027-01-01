@@ -38,8 +38,9 @@
 //! kept different zero-score keys (measured, then designed out).
 //! `_long` starts at 230 positions of `glm_dsa_topk`. The plain fixture is
 //! not run that far: its 64 kept positions reach down to the zeros there,
-//! and 3 of its 974 choices are ties, which libllama's CPU and Metal break
-//! differently.
+//! and 3 of its 974 choices are ties, which libllama's CPU breaks as its C++
+//! library does. Its Metal keeps the lowest, as Frink does, and
+//! `mla_dsa_metal.rs` holds that.
 //!
 //! ```text
 //! PYTHONPATH=$LLAMA/gguf-py python3 scripts/make_glm_dsa_fixture.py \

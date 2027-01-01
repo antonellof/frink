@@ -20,7 +20,7 @@
 mod common;
 use std::sync::atomic::Ordering::Relaxed;
 
-use common::engine_golden::{cut, greedy, greedy_of, read_golden, worst_rows, STEPS};
+use common::engine_golden::{cut, greedy, greedy_of, metal_limit, read_golden, worst_rows, STEPS};
 use common::{argmax, pin_backend, worst_vs, Backend, GRAPH_PROMPT};
 use frink_core::attention::FlashAttn;
 use frink_core::kv_store::KvDtype;
@@ -89,6 +89,27 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
         for rows in [1, 7, 8] {
             check(&engine, &golden, &cut(&long, rows), tol_of(&golden));
         }
+    }
+}
+
+/// `glm_dsa` keeps 64 positions, and three choices of this prompt fall among
+/// keys that all score 0. ggml-metal keeps the lowest of them, as it does of
+/// any more than 128 columns. libllama's CPU keeps others and ends elsewhere,
+/// which is its C++ library's doing and no want of margin: its Metal in batches
+/// of 1, 7 and 8 moves by 2.2e-4, and 64 copies with the last bit of every
+/// F32 weight moved by 2.8e-4, the limit (`tools/oracle/prompt_margin.py`).
+///
+/// Sabotage: the last of equals in `block_top`; red.
+#[test]
+#[ignore = "needs Metal"]
+fn equal_scores_at_the_cut_are_ggml_metals() {
+    let _alone = alone();
+    let engine = load("glm_dsa");
+    assert_eq!(engine.device_refusal(), None);
+    let golden = "glm_dsa_metal_long";
+    let long = read_golden(golden).prompt;
+    for rows in [1, 7, 8] {
+        check(&engine, golden, &cut(&long, rows), metal_limit(2.8e-4));
     }
 }
 

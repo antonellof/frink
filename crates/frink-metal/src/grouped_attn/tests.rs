@@ -47,7 +47,8 @@ fn each_kv_head_keeps_its_best_blocks_and_the_last_two() {
             let at = [At::of(&scores), At::of(&ids)];
             let consts = [width, stride, start + 1, LISTS];
             encode_best(enc, dev, At::of(&every), at[0], consts, (BLOCK, local), n).unwrap();
-            encode_top(enc, dev, at, stride, (n, start), (blocks(), LISTS)).unwrap();
+            let ties = TieOrder::LowestIndex;
+            encode_top(enc, dev, at, stride, (n, start), (blocks(), LISTS), ties).unwrap();
             got = vec![scores, ids];
         });
         let scores = read(&got[0], n * LISTS * stride);

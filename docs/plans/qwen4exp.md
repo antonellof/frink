@@ -49,7 +49,7 @@ executors share one order of layers (`graph.rs`, `BatchExec`).
 |---|---|
 | Delta net, gated attention, dense and routed FFN | the prefill stack's own blocks (`gdn_prefill.rs`, `gdn_prefill_attn.rs`), called without its residual add. The output gate's activation is a parameter of `gdn_gated_norm` |
 | Stream norms, the convolution | `rms_norm_rows` with one gamma a stream, and Mamba's convolution with a dilation |
-| Block choice | `q4x_pool`, then `block_score` and `block_top` (`block_index.rs`), which GLM-5.3-Flash shares; the attention kernel then reads the kept blocks and the unfinished one (`AttnMask::blocks`) |
+| Block choice | `q4x_pool`, then `block_score` and `block_top`, or `block_top_sorted` where ggml-metal sorts (up to 128 columns, #1220), all in `block_index.rs` and shared with GLM-5.3-Flash; the attention kernel then reads the kept blocks and the unfinished one (`AttnMask::blocks`) |
 | Stream reduction and write, the n-gram gate, the last row | `q4x_low`, `q4x_reduce`, `q4x_write`, `q4x_match`, `block_take` |
 | F32 experts, which the fixtures have | `f32` entries of the `mul_mv_id` and `mul_mm_id` kernels |
 

@@ -4,6 +4,7 @@
 //! `#[ignore]`d: `cargo test -p frink-metal --features metal -- --ignored
 //! qwen4exp`.
 
+use frink_quant::tie_order::{Columns, TieOrder};
 use std::sync::Arc;
 
 use super::kernels::{self, Blocks, Shape};
@@ -231,7 +232,8 @@ fn the_gated_norm_takes_either_gate() {
 
 /// The host's choice: every finished block scored, the best kept, a tie
 /// to the lower, ascending.
-fn choose(q: &[f32], keys: &[f32], finished: usize, ix: Blocks) -> Vec<u32> {
+/// `columns` are those ggml ranks, the finished blocks among them.
+fn choose(q: &[f32], keys: &[f32], finished: usize, columns: usize, ix: Blocks) -> Vec<u32> {
     let weight = 1.0 / (ix.dim as f32).sqrt();
     let score = |b: usize| -> f32 {
         let k = &keys[b * ix.dim..][..ix.dim];
@@ -240,9 +242,7 @@ fn choose(q: &[f32], keys: &[f32], finished: usize, ix: Blocks) -> Vec<u32> {
             .sum()
     };
     let scores: Vec<f32> = (0..finished).map(score).collect();
-    let mut ids: Vec<usize> = (0..finished).collect();
-    ids.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
-    ids.truncate(ix.kept);
+    let mut ids = TieOrder::of_metal_top_k(columns, 1024).top_k(&scores, ix.kept);
     ids.sort_unstable();
     ids.into_iter().map(|b| b as u32).collect()
 }
@@ -250,10 +250,14 @@ fn choose(q: &[f32], keys: &[f32], finished: usize, ix: Blocks) -> Vec<u32> {
 /// Blocks chosen for a batch whose tokens finish different counts of
 /// them, more than the kernel has threads, with ties: every fifth key is
 /// repeated, a run of them scores zero, and keys are small integers so
-/// that equal scores are equal bits.
+/// that equal scores are equal bits. Up to 128 columns ggml-metal sorts
+/// them, here of 64 and of 128; past that a tie keeps the lower.
+///
+/// Sabotage: `block_top` for every count; the kept blocks not put in
+/// order; another token's scores; each red.
 #[test]
 #[ignore = "needs Metal"]
-fn the_best_blocks_are_kept_in_order_and_a_tie_keeps_the_lower() {
+fn the_best_blocks_are_kept_in_order_and_a_tie_as_ggml_metal_keeps_it() {
     let ix = Blocks {
         block: 4,
         kept: 7,
@@ -262,7 +266,8 @@ fn the_best_blocks_are_kept_in_order_and_a_tie_keeps_the_lower() {
         dim: 16,
         own: Own::Scored,
     };
-    for (start, n) in [(29usize, 9usize), (1500, 40)] {
+    for (start, n) in [(29usize, 9usize), (260, 50), (1500, 40)] {
+        let columns = Columns::Pools.count(start + n, ix.block);
         let total = (start + n) / ix.block;
         let whole = |v: Vec<f32>| v.into_iter().map(f32::round).collect::<Vec<_>>();
         let mut keys = whole(noise(total * ix.dim, 15, 3.0));
@@ -291,7 +296,7 @@ fn the_best_blocks_are_kept_in_order_and_a_tie_keeps_the_lower() {
         for (t, got) in got.chunks_exact(ix.kept).enumerate() {
             let finished = (start + t + 1) / ix.block;
             if finished > ix.kept {
-                let want = choose(&q[t * width..][..width], &keys, finished, ix);
+                let want = choose(&q[t * width..][..width], &keys, finished, columns, ix);
                 assert_eq!(got, want, "token {t} of {n} from {start}");
                 chosen += 1;
             }

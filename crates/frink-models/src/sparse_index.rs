@@ -6,6 +6,8 @@
 use frink_core::ggml_f32::{running_sum, vec_dot};
 use frink_core::kv_store::KvBuf;
 use frink_core::par;
+use frink_moe::selection::TieOrder;
+use frink_moe::RankedOn;
 
 /// One query over the first `visible` rows of `keys`: the sum over the
 /// heads of `max(q . k, 0) * w`. `q` is `[heads][width]`, and `weights`
@@ -28,13 +30,21 @@ pub(crate) fn scores(q: &[f32], weights: &[f32], keys: &KvBuf, visible: usize) -
     scores
 }
 
-/// The `top_k` highest scores' indices, ascending. A tie keeps the lower
-/// one (ADR 0009: `ggml_top_k` leaves the order of ties unspecified).
-pub(crate) fn top(scores: &[f32], top_k: usize) -> Vec<usize> {
+/// The `top_k` highest scores' indices, ascending, as `ggml_top_k` chooses
+/// them of a row of `columns`: these scores, then masked ones. Of equal
+/// scores at the cut a CPU run keeps the lower (ADR 0009: ggml leaves their
+/// order to the C++ library), a Metal run what [`RankedOn::top_k`] says.
+pub(crate) fn top(scores: &[f32], top_k: usize, columns: usize, on: RankedOn) -> Vec<usize> {
     let mut ids: Vec<usize> = (0..scores.len()).collect();
     if top_k < ids.len() {
         if top_k == 0 {
             return Vec::new();
+        }
+        let ties = on.top_k(columns);
+        if ties != TieOrder::LowestIndex {
+            let mut ids = ties.top_k(scores, top_k);
+            ids.sort_unstable();
+            return ids;
         }
         ids.select_nth_unstable_by(top_k - 1, |&a, &b| {
             frink_moe::selection::descending(scores[a], scores[b]).then(a.cmp(&b))
@@ -52,10 +62,31 @@ mod tests {
     #[test]
     fn the_top_come_back_in_order_and_a_tie_keeps_the_lower() {
         let s = [0.5, 2.0, 0.0, 0.5, 3.0, 0.5];
-        assert_eq!(top(&s, 3), vec![0, 1, 4]);
-        assert_eq!(top(&s, 4), vec![0, 1, 3, 4]);
-        assert_eq!(top(&s, 9), (0..6).collect::<Vec<_>>());
-        assert_eq!(top(&s, 0), Vec::<usize>::new());
+        let top = |k| top(&s, k, 64, RankedOn::Host);
+        assert_eq!(top(3), vec![0, 1, 4]);
+        assert_eq!(top(4), vec![0, 1, 3, 4]);
+        assert_eq!(top(9), (0..6).collect::<Vec<_>>());
+        assert_eq!(top(0), Vec::<usize>::new());
+    }
+
+    /// The columns ggml ranks choose the kernel, however few of them the
+    /// token sees.
+    ///
+    /// Sabotage: ask for the order of `scores.len()` columns; red at 129.
+    #[test]
+    fn a_metal_run_cuts_a_tie_by_the_columns_ggml_ranks() {
+        let s = [0.0, 1.0, 1.0, 1.0, 1.0];
+        let sorted = {
+            let mut ids = TieOrder::MetalSort { threads: 1024 }.top_k(&s, 2);
+            ids.sort_unstable();
+            ids
+        };
+        assert_ne!(sorted, [1, 2]);
+        let on = RankedOn::Metal { threads: 1024 };
+        assert_eq!(top(&s, 2, 64, on), sorted);
+        assert_eq!(top(&s, 2, 128, on), sorted);
+        assert_eq!(top(&s, 2, 129, on), [1, 2]);
+        assert_eq!(top(&s, 2, 64, RankedOn::Host), [1, 2]);
     }
 
     /// The sum over the heads is fused on arm64 and rounded twice on x86,

@@ -459,7 +459,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
             score_stride(finished),
             n,
             start,
-            b,
+            (b, frink_quant::tie_order::Columns::Cells),
             HeadWeights::PerToken(At::of(weights)),
         )?;
         Ok(true)
