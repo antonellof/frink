@@ -4,6 +4,7 @@
 //! position the target decodes and takes back the ones it rejects, so a
 //! decode loop drives any of them the same way.
 
+use crate::sampling::usable_row::UnusableRow;
 use std::ops::Deref;
 
 use crate::decoder::Decoder;
@@ -21,13 +22,18 @@ pub enum TappedDrafter<T: Deref<Target = Decoder>> {
 impl<T: Deref<Target = Decoder>> TappedDrafter<T> {
     /// Up to `max` tokens after `anchor`, the token at `anchor_pos`, whether
     /// the target has decoded it yet or not.
-    pub fn draft_after(&mut self, anchor: usize, anchor_pos: usize, max: usize) -> Vec<usize> {
+    pub fn draft_after(
+        &mut self,
+        anchor: usize,
+        anchor_pos: usize,
+        max: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
         let block = match self {
             Self::DFlash(d) => d.draft_after(anchor, anchor_pos, max),
             Self::Eagle3(d) => d.draft_after(anchor, anchor_pos, max),
             Self::Mtp(d) => d.draft_after(anchor, anchor_pos, max),
-        };
-        block.into_iter().map(|(token, _)| token).collect()
+        }?;
+        Ok(block.into_iter().map(|(token, _)| token).collect())
     }
 
     /// A drafter for another completion of the prompt this one has seen.
@@ -70,7 +76,12 @@ impl<T: Deref<Target = Decoder>> TappedDrafter<T> {
 }
 
 impl<T: Deref<Target = Decoder>> Drafter for TappedDrafter<T> {
-    fn propose(&mut self, history: &[usize], target_hidden: &[f32], max_len: usize) -> Vec<usize> {
+    fn propose(
+        &mut self,
+        history: &[usize],
+        target_hidden: &[f32],
+        max_len: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
         self.as_drafter().propose(history, target_hidden, max_len)
     }
 

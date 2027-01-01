@@ -336,3 +336,50 @@ fn a_cancellation_and_a_new_request_are_met_between_steps() {
     assert_eq!(running.join().unwrap(), alone(&beside));
     assert_eq!(joined.join().unwrap(), alone(&late));
 }
+
+/// Where the device chooses, the scores never reach the host: the row it
+/// flags ends its request, and the steps already launched beside it stand.
+///
+/// Sabotage: leave the flag at 0 in `argmax_rows`; red.
+#[test]
+#[ignore = "needs an Apple Metal GPU"]
+fn a_row_the_device_flags_ends_alone() {
+    let Some(clean) = decoder() else { return };
+    let asks = [ask(1, 30), ask(5, 40), ask(7, 25)];
+    let want = answers(&clean, &asks, config(true)).0;
+    // A token the first answer reads late and nothing else reads.
+    let others: HashSet<usize> = asks
+        .iter()
+        .zip(&want)
+        .enumerate()
+        .flat_map(|(i, (a, w))| {
+            let ids = if i == 0 { &[][..] } else { &w.1[..] };
+            [&a.prompt[..], ids].concat()
+        })
+        .collect();
+    let ids = &want[0].1;
+    let found =
+        (2..ids.len() - 1).find(|&i| !others.contains(&ids[i]) && !ids[..i].contains(&ids[i]));
+    let at = found.expect("a token of its own");
+    let mut cfg = clean.config.clone();
+    cfg.vocab_size = 256;
+    let mut bad = Decoder::new_random_small_q8_0(cfg, 2, 256);
+    bad.poison_token(ids[at]);
+    let batcher = ContinuousBatcher::spawn_with_config(Arc::new(bad), letters(), config(true));
+    let jobs: Vec<_> = asks
+        .iter()
+        .map(|a| (a.prompt.clone(), a.params.clone()))
+        .collect();
+    let got = super::unusable::outcomes(&batcher, &jobs);
+    let why = got[0].0.as_ref().expect_err("a NaN");
+    let position = asks[0].prompt.len() + at;
+    assert!(
+        why.contains(&format!("after position {position}:")),
+        "{why}"
+    );
+    assert_eq!(got[0].1, want[0].2[..=at], "what was sent stays sent");
+    for i in [1, 2] {
+        assert_eq!(got[i].0.as_ref(), Ok(&want[i].1), "row {i}");
+    }
+    assert!(batcher.stats().decode_steps > 0);
+}

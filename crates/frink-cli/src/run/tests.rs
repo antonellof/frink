@@ -773,11 +773,16 @@ fn a_draft_changes_nothing_under_a_grammar_or_a_bias() {
     /// Drafts a known answer, wrong at every third token.
     struct Mostly(Vec<usize>);
     impl Drafter for Mostly {
-        fn propose(&mut self, history: &[usize], _hidden: &[f32], max: usize) -> Vec<usize> {
-            (history.len()..self.0.len())
+        fn propose(
+            &mut self,
+            history: &[usize],
+            _hidden: &[f32],
+            max: usize,
+        ) -> Result<Vec<usize>, frink_models::sampling::usable_row::UnusableRow> {
+            Ok((history.len()..self.0.len())
                 .take(max.min(4))
                 .map(|i| (self.0[i] + usize::from(i % 3 == 0)) % VOCAB)
-                .collect()
+                .collect())
         }
     }
 

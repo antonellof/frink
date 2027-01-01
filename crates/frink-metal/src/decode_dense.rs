@@ -495,7 +495,7 @@ pub fn launch_decode_dense_stack(
     let act_buf = &scratch.act;
     let down_buf = &scratch.down;
     let logits_buf = scratch.logits.as_ref();
-    let argmax_idx_buf = &scratch.argmax_idx;
+    let chosen = &scratch.chosen;
 
     // One resident buffer PER LAYER. `resident_f32_shared` keys its
     // cache on the plane's address, so the at-most-two distinct divisor sets
@@ -1091,9 +1091,9 @@ pub fn launch_decode_dense_stack(
             mrs.end_op(&[x_buf], &[logits.as_ref()]);
             if argmax_only {
                 spans.span(&cmd_buf, &mut encoder, "argmax")?;
-                mrs.begin_op(&encoder, &[logits.as_ref()], &[argmax_idx_buf]);
-                encode_argmax(&encoder, device, logits, argmax_idx_buf, out_l.rows, 1)?;
-                mrs.end_op(&[logits.as_ref()], &[argmax_idx_buf]);
+                mrs.begin_op(&encoder, &[logits.as_ref()], &[chosen.buffer()]);
+                encode_argmax(&encoder, device, logits, chosen, out_l.rows, 1)?;
+                mrs.end_op(&[logits.as_ref()], &[chosen.buffer()]);
                 (1, Download::ArgmaxId)
             } else {
                 (out_l.rows, Download::Logits)
@@ -1126,12 +1126,8 @@ pub fn launch_decode_dense_stack(
     let norm_resident = download == Download::NormedHidden;
     let src: &ProtocolObject<dyn MTLBuffer> = match download {
         Download::ArgmaxId => {
-            let ptr = argmax_idx_buf.contents();
-            // SAFETY: `argmax_idx` is a StorageModeShared buffer of at least
-            // one u32, written by the argmax dispatch of the command buffer
-            // waited on above.
-            let idx = unsafe { *(ptr.as_ptr() as *const u32) as usize };
-            return Ok(vec![idx as f32]);
+            // Written by the command buffer waited on above.
+            return Ok(chosen.read_folded());
         }
         Download::NormedHidden => x_buf,
         Download::Hidden => h_buf,

@@ -380,7 +380,7 @@ mod tests {
         };
 
         // 4.0 / 1.1 = 3.636, which is below 3.8.
-        let chosen = Sampler::new(7).sample(&logits, &params, history());
+        let chosen = Sampler::new(7).sample(&logits, &params, history()).unwrap();
         assert_eq!(chosen, 1, "the penalty demotes the raw argmax");
         assert_ne!(
             chosen,
@@ -398,7 +398,9 @@ mod tests {
         };
         assert!(neutral.greedy_equals_raw_argmax());
         assert_eq!(
-            Sampler::new(7).sample(&logits, &neutral, history()),
+            Sampler::new(7)
+                .sample(&logits, &neutral, history())
+                .unwrap(),
             super::super::argmax(&logits)
         );
     }

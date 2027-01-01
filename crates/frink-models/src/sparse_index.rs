@@ -37,10 +37,7 @@ pub(crate) fn top(scores: &[f32], top_k: usize) -> Vec<usize> {
             return Vec::new();
         }
         ids.select_nth_unstable_by(top_k - 1, |&a, &b| {
-            scores[b]
-                .partial_cmp(&scores[a])
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.cmp(&b))
+            frink_moe::selection::descending(scores[a], scores[b]).then(a.cmp(&b))
         });
         ids.truncate(top_k);
         ids.sort_unstable();

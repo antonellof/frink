@@ -34,6 +34,7 @@ pub mod target;
 
 use crate::decoder::{Decoder, StepFailed};
 use crate::penalty_window::PenaltyWindow;
+use crate::sampling::usable_row::UnusableRow;
 use crate::sampling::{Sampler, SamplingParams};
 use frink_core::cache::KvCache;
 use target::{DecoderSequence, VerifySequence};
@@ -56,7 +57,17 @@ pub trait Drafter {
     /// carries KV state across calls, and hiding that behind interior
     /// mutability would put a runtime borrow check on the hot path to
     /// buy nothing. A stateless drafter simply ignores it.
-    fn propose(&mut self, history: &[usize], target_hidden: &[f32], max_len: usize) -> Vec<usize>;
+    ///
+    /// `Err` where the drafter's own scores cannot be read
+    /// ([`crate::sampling::usable_row`]). Every draft is checked against the
+    /// target, so this is no wrong answer averted: it names a draft model
+    /// that does not run here, which would otherwise only draft badly.
+    fn propose(
+        &mut self,
+        history: &[usize],
+        target_hidden: &[f32],
+        max_len: usize,
+    ) -> Result<Vec<usize>, UnusableRow>;
 
     /// Target layers whose INPUT residual this drafter reads, ascending
     /// (llama.cpp's `llama_set_embeddings_layer_inp` indices). Empty,
@@ -93,12 +104,17 @@ pub struct MinDraft<'d, D: Drafter + ?Sized> {
 }
 
 impl<D: Drafter + ?Sized> Drafter for MinDraft<'_, D> {
-    fn propose(&mut self, history: &[usize], target_hidden: &[f32], max_len: usize) -> Vec<usize> {
-        let block = self.inner.propose(history, target_hidden, max_len);
+    fn propose(
+        &mut self,
+        history: &[usize],
+        target_hidden: &[f32],
+        max_len: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
+        let block = self.inner.propose(history, target_hidden, max_len)?;
         if block.len() < self.n_min {
-            Vec::new()
+            Ok(Vec::new())
         } else {
-            block
+            Ok(block)
         }
     }
     fn target_layers(&self) -> &[usize] {
@@ -168,10 +184,15 @@ impl PromptLookupSpeculator {
 }
 
 impl Drafter for PromptLookupSpeculator {
-    fn propose(&mut self, history: &[usize], _target_hidden: &[f32], max_len: usize) -> Vec<usize> {
+    fn propose(
+        &mut self,
+        history: &[usize],
+        _target_hidden: &[f32],
+        max_len: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
         let mut tokens = self.propose_tokens(history);
         tokens.truncate(max_len.min(self.max_draft_len));
-        tokens
+        Ok(tokens)
     }
 }
 
@@ -361,7 +382,7 @@ pub fn speculative_decode<D: Drafter + ?Sized>(
     max_new_tokens: usize,
     kv_caches: &mut [KvCache],
     drafter: &mut D,
-) -> SpeculativeDecodeResult {
+) -> Result<SpeculativeDecodeResult, StepFailed> {
     speculative_decode_with(
         decoder,
         prompt_tokens,
@@ -403,7 +424,7 @@ pub fn speculative_decode_with<D: Drafter + ?Sized>(
     kv_caches: &mut [KvCache],
     drafter: &mut D,
     options: &SpeculativeOptions,
-) -> SpeculativeDecodeResult {
+) -> Result<SpeculativeDecodeResult, StepFailed> {
     let mut target = DecoderSequence::new(decoder, kv_caches);
     assert_eq!(
         target.positions(),
@@ -418,9 +439,8 @@ pub fn speculative_decode_with<D: Drafter + ?Sized>(
         prompt_tokens,
         options.max_new_tokens,
         drafter,
-        |row, window| Ok::<_, StepFailed>(Drawn::Live(sampler.sample(row, sampling, window))),
+        |row, window| Ok::<_, StepFailed>(Drawn::Live(sampler.sample(row, sampling, window)?)),
     )
-    .expect("the generic decoder finishes its batches on the host")
 }
 
 /// [`speculative_decode_with`] for a caller with a decode step of its
@@ -506,7 +526,9 @@ where
 
         // The drafter is asked to continue a history that *includes*
         // the anchor, because the first drafted token lands at pos + 1.
-        let mut draft = drafter.propose(&history, &target_hidden, draft_budget);
+        let mut draft = drafter
+            .propose(&history, &target_hidden, draft_budget)
+            .map_err(StepFailed::from)?;
         draft.truncate(draft_budget);
 
         let mut batch = Vec::with_capacity(1 + draft.len());
@@ -616,12 +638,12 @@ mod tests {
             history: &[usize],
             target_hidden: &[f32],
             max_len: usize,
-        ) -> Vec<usize> {
+        ) -> Result<Vec<usize>, UnusableRow> {
             self.seen_history.borrow_mut().push(history.to_vec());
             self.seen_hidden_len.borrow_mut().push(target_hidden.len());
             let mut block = self.block.clone();
             block.truncate(max_len);
-            block
+            Ok(block)
         }
     }
 
@@ -635,7 +657,7 @@ mod tests {
         // "3 4 5 9" (capped at max_draft_len=4).
         let history = vec![1, 2, 3, 4, 5, 9, 9, 9, 1, 2];
         assert_eq!(spec.propose_tokens(&history), vec![3, 4, 5, 9]);
-        assert_eq!(spec.propose(&history, &[], 8), (vec![3, 4, 5, 9]));
+        assert_eq!(spec.propose(&history, &[], 8).unwrap(), (vec![3, 4, 5, 9]));
     }
 
     #[test]
@@ -672,7 +694,7 @@ mod tests {
     fn the_trait_caps_a_block_at_the_callers_budget() {
         let mut spec = PromptLookupSpeculator::new(2, 4);
         let history = vec![1, 2, 3, 4, 5, 9, 9, 9, 1, 2];
-        let block = spec.propose(&history, &[], 2);
+        let block = spec.propose(&history, &[], 2).unwrap();
         assert_eq!(block, &[3, 4]);
     }
 
@@ -715,7 +737,8 @@ mod tests {
         let mut caches_a = caches(&decoder_a);
         let mut speculator = PromptLookupSpeculator::new(2, 3);
         let result =
-            speculative_decode(&decoder_a, &prompt, max_new, &mut caches_a, &mut speculator);
+            speculative_decode(&decoder_a, &prompt, max_new, &mut caches_a, &mut speculator)
+                .unwrap();
 
         let decoder_b = Decoder::new_random_small(cfg, 2, vocab);
         let mut caches_b = caches(&decoder_b);
@@ -779,7 +802,9 @@ mod tests {
         let mut sampler = Sampler::new(7);
         let mut plain: Vec<usize> = Vec::new();
         for _ in 0..max_new {
-            let next = sampler.sample(&logits, &params, PenaltyWindow::new(&prompt, &plain));
+            let next = sampler
+                .sample(&logits, &params, PenaltyWindow::new(&prompt, &plain))
+                .unwrap();
             plain.push(next);
             logits = decoder.forward_token(next, pos, &mut kv);
             pos += 1;
@@ -798,7 +823,8 @@ mod tests {
                 seed: 7,
                 ..SpeculativeOptions::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(
             out.generated_tokens, plain,
             "speculation changed the text at --repeat-penalty {}",
@@ -819,7 +845,9 @@ mod tests {
         let mut sampler = Sampler::new(7);
         let mut unpenalised: Vec<usize> = Vec::new();
         for _ in 0..max_new {
-            let next = sampler.sample(&logits, &off, PenaltyWindow::new(&prompt, &unpenalised));
+            let next = sampler
+                .sample(&logits, &off, PenaltyWindow::new(&prompt, &unpenalised))
+                .unwrap();
             unpenalised.push(next);
             logits = decoder.forward_token(next, pos, &mut kv);
             pos += 1;
@@ -851,7 +879,9 @@ mod tests {
             let mut logits = decoder.forward_batch(&prompt, 0, &mut kv).pop().unwrap();
             let mut plain = Vec::new();
             for pos in (prompt.len()..).take(max_new) {
-                let t = sampler.sample(&logits, &sampling, PenaltyWindow::new(&prompt, &plain));
+                let t = sampler
+                    .sample(&logits, &sampling, PenaltyWindow::new(&prompt, &plain))
+                    .unwrap();
                 plain.push(t);
                 logits = decoder.forward_token(t, pos, &mut kv);
             }
@@ -866,7 +896,8 @@ mod tests {
                     seed,
                     ..SpeculativeOptions::default()
                 },
-            );
+            )
+            .unwrap();
             assert_eq!(out.generated_tokens, plain, "seed {seed}");
             agreed += out.accepted_tokens;
             refused += out.drafted_tokens - out.accepted_tokens;
@@ -887,7 +918,8 @@ mod tests {
         let decoder = Decoder::new_random_small(cfg, 2, vocab);
         let mut kv = caches(&decoder);
         let mut speculator = PromptLookupSpeculator::new(2, 4);
-        let result = speculative_decode(&decoder, &prompt, max_new, &mut kv, &mut speculator);
+        let result =
+            speculative_decode(&decoder, &prompt, max_new, &mut kv, &mut speculator).unwrap();
 
         assert_eq!(result.tokens_generated, max_new);
         // Plain sequential decode needs exactly `max_new` calls here:
@@ -914,7 +946,8 @@ mod tests {
         let decoder = Decoder::new_random_small(cfg, 2, vocab);
         let mut kv = caches(&decoder);
         let mut speculator = PromptLookupSpeculator::new(10, 4); // ngram far longer than any possible history
-        let result = speculative_decode(&decoder, &prompt, max_new, &mut kv, &mut speculator);
+        let result =
+            speculative_decode(&decoder, &prompt, max_new, &mut kv, &mut speculator).unwrap();
 
         assert_eq!(result.tokens_generated, max_new);
         assert_eq!(
@@ -942,7 +975,7 @@ mod tests {
         let prompt = vec![1usize, 2, 3];
         let mut drafter = FixedDrafter::new(vec![5, 6]);
 
-        let result = speculative_decode(&decoder, &prompt, 4, &mut kv, &mut drafter);
+        let result = speculative_decode(&decoder, &prompt, 4, &mut kv, &mut drafter).unwrap();
 
         let seen = drafter.seen_history.borrow();
         assert!(!seen.is_empty(), "the drafter must actually be consulted");
@@ -972,7 +1005,7 @@ mod tests {
         let mut kv = caches(&decoder);
         let mut drafter = FixedDrafter::new(vec![5, 6]);
 
-        speculative_decode(&decoder, &[1usize, 2, 3], 4, &mut kv, &mut drafter);
+        speculative_decode(&decoder, &[1usize, 2, 3], 4, &mut kv, &mut drafter).unwrap();
 
         let lens = drafter.seen_hidden_len.borrow();
         assert!(!lens.is_empty());
@@ -998,7 +1031,8 @@ mod tests {
         let max_new = 6;
 
         let mut fresh = caches(&decoder);
-        let cold = speculative_decode(&decoder, &full_prompt, max_new, &mut fresh, &mut speculator);
+        let cold = speculative_decode(&decoder, &full_prompt, max_new, &mut fresh, &mut speculator)
+            .unwrap();
 
         // Warm: feed the first 4 prompt tokens through the decoder
         // first, then resume speculative decoding from position 4.
@@ -1015,7 +1049,8 @@ mod tests {
                 start_pos: split,
                 ..SpeculativeOptions::default()
             },
-        );
+        )
+        .unwrap();
 
         assert_eq!(
             resumed.generated_tokens, cold.generated_tokens,
@@ -1053,7 +1088,8 @@ mod tests {
                 start_pos: context.len(),
                 ..SpeculativeOptions::default()
             },
-        );
+        )
+        .unwrap();
 
         assert_eq!(result.tokens_generated, max_new);
         // Exact invariant: the cache holds the context, the prompt and
@@ -1082,10 +1118,10 @@ mod tests {
         let prompt = vec![1usize, 2, 3, 4, 1, 2];
 
         let mut one = caches(&decoder);
-        let long = speculative_decode(&decoder, &prompt, 8, &mut one, &mut speculator);
+        let long = speculative_decode(&decoder, &prompt, 8, &mut one, &mut speculator).unwrap();
 
         let mut kv = caches(&decoder);
-        let first = speculative_decode(&decoder, &prompt, 4, &mut kv, &mut speculator);
+        let first = speculative_decode(&decoder, &prompt, 4, &mut kv, &mut speculator).unwrap();
         // The last generated token's KV is not in the cache yet, so it
         // is the first token of the continuation's "prompt".
         let resume_prompt = vec![*first.generated_tokens.last().unwrap()];
@@ -1100,7 +1136,8 @@ mod tests {
                 start_pos: start,
                 ..SpeculativeOptions::default()
             },
-        );
+        )
+        .unwrap();
 
         let mut stitched = first.generated_tokens.clone();
         stitched.pop(); // re-fed as the continuation's prompt
@@ -1120,7 +1157,7 @@ mod tests {
         let mut kv = caches(&decoder);
         decoder.forward_batch(&[1usize, 2, 3], 0, &mut kv);
         let mut speculator = PromptLookupSpeculator::new(2, 2);
-        speculative_decode(&decoder, &[4usize, 5], 2, &mut kv, &mut speculator);
+        speculative_decode(&decoder, &[4usize, 5], 2, &mut kv, &mut speculator).unwrap();
     }
 
     // ---- acceptance metrics ----
@@ -1155,7 +1192,8 @@ mod tests {
         // Token 7 against a random model: whatever happens, every
         // counted position must have been reachable.
         let mut drafter = FixedDrafter::new(vec![7, 7, 7, 7]);
-        let result = speculative_decode(&decoder, &[1usize, 2, 3], 6, &mut kv, &mut drafter);
+        let result =
+            speculative_decode(&decoder, &[1usize, 2, 3], 6, &mut kv, &mut drafter).unwrap();
 
         let evaluated = &result.evaluated_at_position;
         let accepted = &result.accepted_at_position;
@@ -1204,7 +1242,8 @@ mod tests {
         let mut kv = caches(&decoder);
         let mut speculator = PromptLookupSpeculator::new(2, 3);
         let result =
-            speculative_decode(&decoder, &[1usize, 2, 3, 1, 2], 6, &mut kv, &mut speculator);
+            speculative_decode(&decoder, &[1usize, 2, 3, 1, 2], 6, &mut kv, &mut speculator)
+                .unwrap();
 
         assert_eq!(result.verification_steps, result.forward_calls - 1);
         let length = result.acceptance_length().unwrap();
@@ -1237,6 +1276,7 @@ mod tests {
             &mut caches(&decoder),
             &mut PromptLookupSpeculator::new(2, 3),
         )
+        .unwrap()
         .generated_tokens;
         for at in 0..full.len() {
             for with_token in [true, false] {
@@ -1250,7 +1290,9 @@ mod tests {
                     6,
                     &mut drafter,
                     |row, window| {
-                        let t = Sampler::new(0).sample(row, &SamplingParams::default(), window);
+                        let t = Sampler::new(0)
+                            .sample(row, &SamplingParams::default(), window)
+                            .unwrap();
                         if seen.len() == at {
                             return Ok::<_, StepFailed>(Drawn::Ended(with_token.then_some(t)));
                         }
@@ -1268,13 +1310,53 @@ mod tests {
         }
     }
 
+    /// The target's bad row and the drafter's each end the decode, and the
+    /// error says whose it is.
+    ///
+    /// Sabotage: in `speculative_decode_drawn`, take an empty draft where
+    /// `propose` fails; red.
+    #[test]
+    fn an_unusable_row_ends_a_speculative_decode_and_says_whose_it_is() {
+        struct Lost;
+        impl Drafter for Lost {
+            fn propose(
+                &mut self,
+                history: &[usize],
+                _: &[f32],
+                _: usize,
+            ) -> Result<Vec<usize>, UnusableRow> {
+                UnusableRow::check(&[f32::NAN, 0.0], history.len() - 1, true)?;
+                unreachable!()
+            }
+        }
+        let cfg = tiny_test_config();
+        let mut decoder = Decoder::new_random_small(cfg, 2, 32);
+        let prompt = [1usize, 2, 3];
+        let run = |decoder: &Decoder, drafter: &mut dyn Drafter| {
+            let out = speculative_decode(decoder, &prompt, 6, &mut caches(decoder), drafter);
+            match out {
+                Err(StepFailed::Unusable(why)) => (why.drafter, why.position),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(run(&decoder, &mut Lost), (true, 3));
+        decoder.poison_token(3);
+        let mut lookup = PromptLookupSpeculator::new(2, 4);
+        assert_eq!(run(&decoder, &mut lookup), (false, 2));
+    }
+
     /// Drafts the rest of a known sequence, three tokens at a time.
     struct Right(Vec<usize>);
 
     impl Drafter for Right {
-        fn propose(&mut self, history: &[usize], _hidden: &[f32], max: usize) -> Vec<usize> {
+        fn propose(
+            &mut self,
+            history: &[usize],
+            _hidden: &[f32],
+            max: usize,
+        ) -> Result<Vec<usize>, UnusableRow> {
             let rest = self.0.iter().skip(history.len());
-            rest.take(max.min(3)).copied().collect()
+            Ok(rest.take(max.min(3)).copied().collect())
         }
     }
 }

@@ -649,16 +649,9 @@ pub fn launch_moe_decode_stack(
                     spans.span(&cmd_buf, &mut encoder, "argmax")?;
                     {
                         let srcs = [logits.as_ref()];
-                        let dsts = [scratch.argmax_idx.as_ref()];
+                        let dsts = [scratch.chosen.buffer().as_ref()];
                         mrs.begin_op(&encoder, &srcs, &dsts);
-                        encode_argmax(
-                            &encoder,
-                            device,
-                            logits,
-                            &scratch.argmax_idx,
-                            out_l.rows,
-                            1,
-                        )?;
+                        encode_argmax(&encoder, device, logits, &scratch.chosen, out_l.rows, 1)?;
                         mrs.end_op(&srcs, &dsts);
                     }
                     (1, false, true)
@@ -689,8 +682,7 @@ pub fn launch_moe_decode_stack(
         let all_ids = scratch.ids.harvest(layers.len(), top_k);
 
         if download_argmax {
-            let idx = crate::host_copy::read::<u32>(&scratch.argmax_idx, 1)[0];
-            return Ok((vec![idx as f32], all_ids));
+            return Ok((scratch.chosen.read_folded(), all_ids));
         }
 
         let src: &ProtocolObject<dyn MTLBuffer> = if download_logits {

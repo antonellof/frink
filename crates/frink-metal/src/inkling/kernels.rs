@@ -41,6 +41,7 @@ pub(crate) const MAX_TOP_K: usize = 64;
 
 pub(crate) const INKLING_KERNEL_SRC: &str = concat!(
     situ_msl!(),
+    crate::score_order::score_key_msl!(),
     r#"
 #define INK_MAX_STATES 64
 #define INK_MAX_CONV 64
@@ -254,7 +255,7 @@ kernel void ink_rel_table(
 // The router after its product (`build_moe_ffn`, sigmoid gating): the
 // probabilities `sigmoid(logits)`, the selection `probs + exp_probs_b`,
 // its top `k` (ties to the lower expert, as a stable descending sort
-// leaves them), the selected probabilities normalised by their sum plus
+// leaves them, and a NaN before all, so that it reaches the logits), the selected probabilities normalised by their sum plus
 // `1e-20` and scaled by `w_scale` unless it is 0 or 1. One thread a token:
 // 128 experts by 8 is a thousand compares.
 kernel void ink_route(
@@ -275,7 +276,7 @@ kernel void ink_route(
     device float* w = all_w + (size_t)t * k;
     for (uint j = 0u; j < k; ++j) {
         int best_e = -1;
-        float best = 0.0f;
+        uint best = 0u;
         for (uint e = 0u; e < n; ++e) {
             bool taken = false;
             for (uint i = 0u; i < j; ++i) {
@@ -284,8 +285,9 @@ kernel void ink_route(
             if (taken) continue;
             const float p = 1.0f / (1.0f + exp(-logits[e]));
             const float v = has_bias != 0u ? p + bias[e] : p;
-            if (best_e < 0 || v > best) {
-                best = v;
+            const uint key = moe_score_key(as_type<uint>(v));
+            if (key > best) {
+                best = key;
                 best_e = int(e);
             }
         }

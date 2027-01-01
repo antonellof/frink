@@ -115,7 +115,7 @@ pub trait Follower: Drafter {
 
 impl<H: StreamHead> Follower for HeadDrafter<H> {
     fn after(&mut self, anchor: usize, anchor_pos: usize) -> Vec<(usize, f32)> {
-        self.draft_after(anchor, anchor_pos, usize::MAX)
+        self.draft_after(anchor, anchor_pos, usize::MAX).unwrap()
     }
     fn take_back(&mut self, len: usize) {
         self.rollback(len);
@@ -124,7 +124,7 @@ impl<H: StreamHead> Follower for HeadDrafter<H> {
 
 impl Follower for Gemma4AssistantDrafter<'_> {
     fn after(&mut self, anchor: usize, anchor_pos: usize) -> Vec<(usize, f32)> {
-        self.draft_after(anchor, anchor_pos, usize::MAX)
+        self.draft_after(anchor, anchor_pos, usize::MAX).unwrap()
     }
     fn take_back(&mut self, len: usize) {
         self.rollback(len);

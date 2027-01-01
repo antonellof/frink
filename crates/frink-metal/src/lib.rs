@@ -200,6 +200,8 @@ pub mod ple;
 
 #[cfg(feature = "metal")]
 pub mod resident_act;
+#[cfg(feature = "metal")]
+mod score_order;
 
 #[cfg(feature = "metal")]
 mod resident_cache;

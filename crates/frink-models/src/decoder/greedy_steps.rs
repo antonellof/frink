@@ -9,6 +9,7 @@
 //! served: a cap or a scale can round two of them into a tie, and a bias or
 //! padding moves the maximum.
 
+use crate::sampling::usable_row::UnusableRow;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -26,18 +27,19 @@ type Step = std::convert::Infallible;
 
 /// What a step chose, its experts told to whoever watches `decoder`.
 #[cfg(feature = "metal")]
-fn chosen(decoder: &Decoder) -> impl Fn(Step) -> Result<Vec<usize>, StepFailed> + '_ {
+fn chosen(decoder: &Decoder) -> impl Fn(Step) -> Result<Vec<Option<usize>>, StepFailed> + '_ {
     |step| match step.wait() {
         Ok(choice) => {
             decoder.observe_routed(choice.routed);
-            Ok(choice.tokens.into_iter().map(|id| id as usize).collect())
+            let ids = choice.tokens.into_iter();
+            Ok(ids.map(|id| id.map(|id| id as usize)).collect())
         }
         Err(e) => Err(StepFailed::Device(e.to_string())),
     }
 }
 
 #[cfg(not(feature = "metal"))]
-fn chosen(_: &Decoder) -> impl Fn(Step) -> Result<Vec<usize>, StepFailed> {
+fn chosen(_: &Decoder) -> impl Fn(Step) -> Result<Vec<Option<usize>>, StepFailed> {
     |step| match step {}
 }
 
@@ -57,7 +59,7 @@ pub struct GreedyRun {
     decoder: Arc<Decoder>,
 }
 
-/// Why a step has no row.
+/// Why a step has no row, or none a token can be drawn from.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StepFailed {
     /// The device did not finish the step. Its tokens and the rows it wrote
@@ -72,6 +74,9 @@ pub enum StepFailed {
          takes the prompt, and the decoder's tokens follow in order)"
     )]
     NotEncoded { pos: usize, why: &'static str },
+    /// The step ran and its scores cannot be read.
+    #[error(transparent)]
+    Unusable(#[from] UnusableRow),
 }
 
 impl GreedyRun {
@@ -104,8 +109,11 @@ impl GreedyRun {
     }
 
     /// The token the oldest step chose for each sequence, once the device
-    /// has finished it. Panics when every step has been waited for.
-    pub fn wait_oldest(&mut self) -> Result<Vec<usize>, StepFailed> {
+    /// has finished it. `None` for a sequence whose scores cannot be read
+    /// ([`crate::sampling::usable_row`]): the others' tokens stand, and a
+    /// step launched after this one fed it an id nobody chose. Panics when
+    /// every step has been waited for.
+    pub fn wait_oldest(&mut self) -> Result<Vec<Option<usize>>, StepFailed> {
         let oldest = self.steps.pop_front().map(chosen(&self.decoder));
         oldest.expect("a launched step")
     }

@@ -17,6 +17,7 @@ pub mod selection;
 pub use selection::SelectionRule;
 
 use frink_core::weight_matrix::WeightMatrix;
+use selection::descending;
 use std::sync::Arc;
 
 /// Where a given expert's weights currently live. `GpuDevice`-placed
@@ -330,14 +331,14 @@ fn mask_unselected_groups(selection: &mut [f32], n_groups: usize, topk_group: us
     let mut group_scores: Vec<(usize, f32)> = (0..n_groups)
         .map(|g| {
             let mut members: Vec<f32> = selection[g * group_size..(g + 1) * group_size].to_vec();
-            members.sort_unstable_by(|a, b| b.partial_cmp(a).unwrap());
+            members.sort_unstable_by(|&a, &b| descending(a, b));
             (g, members.iter().take(2).sum::<f32>())
         })
         .collect();
     // Descending by score, ties broken by group index so the choice is
     // reproducible run to run (`torch.topk(..., sorted=False)` makes no
     // ordering promise, but a router must not be nondeterministic).
-    group_scores.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap().then(a.0.cmp(&b.0)));
+    group_scores.sort_unstable_by(|a, b| descending(a.1, b.1).then(a.0.cmp(&b.0)));
 
     let mut keep = vec![false; n_groups];
     for &(g, _) in group_scores.iter().take(topk_group) {
@@ -422,12 +423,7 @@ pub fn route_top_k_grouped_biased(
     // essentially never happen, but every masked-out expert is exactly
     // `-inf`, so a `k` larger than the surviving population would
     // otherwise pick arbitrary losers in unspecified order.
-    idx.sort_unstable_by(|&a, &b| {
-        selection[b]
-            .partial_cmp(&selection[a])
-            .unwrap()
-            .then(a.cmp(&b))
-    });
+    idx.sort_unstable_by(|&a, &b| descending(selection[a], selection[b]).then(a.cmp(&b)));
     let top = &idx[..k.min(idx.len())];
 
     RoutingDecision {
@@ -517,7 +513,7 @@ pub fn route_top_k_softmax(logits: &[f32], k: usize, norm_topk_prob: bool) -> Ro
     let probs = softmax(logits);
 
     let mut idx: Vec<usize> = (0..probs.len()).collect();
-    idx.sort_unstable_by(|&a, &b| probs[b].partial_cmp(&probs[a]).unwrap());
+    idx.sort_unstable_by(|&a, &b| descending(probs[a], probs[b]));
     let top = &idx[..k.min(idx.len())];
 
     let scores = top.iter().map(|&i| probs[i]).collect();
@@ -541,7 +537,7 @@ pub fn route_top_k_sigmoid(logits: &[f32], k: usize, norm_topk_prob: bool) -> Ro
     let scores: Vec<f32> = logits.iter().map(|&l| sigmoid(l)).collect();
 
     let mut idx: Vec<usize> = (0..scores.len()).collect();
-    idx.sort_unstable_by(|&a, &b| scores[b].partial_cmp(&scores[a]).unwrap());
+    idx.sort_unstable_by(|&a, &b| descending(scores[a], scores[b]));
     let top = &idx[..k.min(idx.len())];
 
     let mut weights: Vec<f32> = top.iter().map(|&i| scores[i]).collect();
@@ -591,11 +587,7 @@ pub fn route_top_k_sigmoid_with_bias(
     let scores_for_choice: Vec<f32> = scores.iter().zip(bias.iter()).map(|(s, b)| s + b).collect();
 
     let mut idx: Vec<usize> = (0..scores.len()).collect();
-    idx.sort_unstable_by(|&a, &b| {
-        scores_for_choice[b]
-            .partial_cmp(&scores_for_choice[a])
-            .unwrap()
-    });
+    idx.sort_unstable_by(|&a, &b| descending(scores_for_choice[a], scores_for_choice[b]));
     let top = &idx[..k.min(idx.len())];
 
     let mut weights: Vec<f32> = top.iter().map(|&i| scores[i]).collect();
@@ -950,7 +942,7 @@ pub fn swiglu_oai(gate: &[f32], up: &[f32], alpha: f32, limit: f32) -> Vec<f32> 
 /// picks the same experts but weights them wrong.
 pub fn route_top_k_softmax_weight(logits: &[f32], k: usize) -> RoutingDecision {
     let mut idx: Vec<usize> = (0..logits.len()).collect();
-    idx.sort_unstable_by(|&a, &b| logits[b].partial_cmp(&logits[a]).unwrap());
+    idx.sort_unstable_by(|&a, &b| descending(logits[a], logits[b]));
     let top = &idx[..k.min(idx.len())];
 
     let selected: Vec<f32> = top.iter().map(|&i| logits[i]).collect();

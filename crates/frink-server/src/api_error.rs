@@ -92,6 +92,26 @@ pub(crate) fn decode_error_response(e: generate::DecodeError) -> ApiError {
     (status, Json(body))
 }
 
+/// An encoder's error: the model's fault where its numbers left their range
+/// (#1205), and otherwise whatever `request` makes of it.
+pub(crate) fn embed_error_response(
+    e: frink_models::EmbedError,
+    request: impl FnOnce(String) -> ApiError,
+) -> ApiError {
+    match e {
+        frink_models::EmbedError::Unusable(why) => unusable_vector(why),
+        other => request(other.to_string()),
+    }
+}
+
+pub(crate) fn unusable_vector(why: frink_models::sampling::usable_row::UnusableVector) -> ApiError {
+    tracing::warn!("{why}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({"error": {"message": why.to_string(), "type": "server_error"}})),
+    )
+}
+
 pub(crate) fn join_error_response(e: tokio::task::JoinError) -> ApiError {
     tracing::error!("generation task panicked: {e}");
     (

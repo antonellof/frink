@@ -8,6 +8,7 @@
 //! target has seen and the head's own for one the head drafted. What the
 //! rows are, and where the head keeps them, is the [`StreamHead`]'s.
 
+use crate::sampling::usable_row::UnusableRow;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
@@ -25,12 +26,18 @@ pub(crate) const KEPT_ROWS: usize = 128;
 
 /// The likeliest token of a drafter's row and its logit, `None` where the
 /// drafter gives it less than `p_min` (`common_speculative_impl_draft_mtp`,
-/// `draft()`).
-pub(crate) fn likeliest(logits: &[f32], p_min: f32) -> Option<(usize, f32)> {
+/// `draft()`). `Err` where the row, which follows the token at `position`,
+/// has no likeliest token to speak of ([`crate::sampling::usable_row`]).
+pub(crate) fn likeliest(
+    logits: &[f32],
+    p_min: f32,
+    position: usize,
+) -> Result<Option<(usize, f32)>, UnusableRow> {
+    UnusableRow::check(logits, position, true)?;
     let mut candidates = Candidates::new(logits);
     candidates.top_k(DRAFT_TOP_K);
     let token = candidates.top();
-    (candidates.top_probability() >= p_min).then(|| (token, logits[token]))
+    Ok((candidates.top_probability() >= p_min).then(|| (token, logits[token])))
 }
 
 /// A head a [`HeadDrafter`] drives. Positions are the tokens' own.
@@ -161,45 +168,47 @@ impl<H: StreamHead> HeadDrafter<H> {
         anchor: usize,
         anchor_pos: usize,
         max_len: usize,
-    ) -> Vec<(usize, f32)> {
+    ) -> Result<Vec<(usize, f32)>, UnusableRow> {
         let budget = self.n_max.min(max_len);
         if budget == 0 || self.lost {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut h = if anchor_pos == self.len {
             let before = self.before();
             match self.step(anchor, &before, anchor_pos) {
                 Some(h) => h,
-                None => return Vec::new(),
+                None => return Ok(Vec::new()),
             }
         } else if anchor_pos + 1 == self.len {
             match self.rows.back() {
                 Some(row) => row.head.clone(),
-                None => return Vec::new(),
+                None => return Ok(Vec::new()),
             }
         } else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut draft = Vec::with_capacity(budget);
-        loop {
+        let unusable = loop {
             let Some(logits) = self.head.logits(&h) else {
                 self.lost = true;
-                break;
+                break None;
             };
-            let Some((token, score)) = likeliest(&logits, self.p_min) else {
-                break;
+            let (token, score) = match likeliest(&logits, self.p_min, anchor_pos + draft.len()) {
+                Ok(Some(chosen)) => chosen,
+                Ok(None) => break None,
+                Err(why) => break Some(why),
             };
             draft.push((token, score));
             if draft.len() == budget {
-                break;
+                break None;
             }
             match self.step(token, &h, anchor_pos + draft.len()) {
                 Some(next) => h = next,
-                None => break,
+                None => break None,
             }
-        }
+        };
         self.head.truncate(&mut self.kv, self.len);
-        draft
+        unusable.map_or(Ok(draft), Err)
     }
 
     fn step(&mut self, token: usize, before: &[f32], pos: usize) -> Option<Vec<f32>> {
@@ -211,12 +220,17 @@ impl<H: StreamHead> HeadDrafter<H> {
 }
 
 impl<H: StreamHead> Drafter for HeadDrafter<H> {
-    fn propose(&mut self, history: &[usize], _target_hidden: &[f32], max_len: usize) -> Vec<usize> {
+    fn propose(
+        &mut self,
+        history: &[usize],
+        _target_hidden: &[f32],
+        max_len: usize,
+    ) -> Result<Vec<usize>, UnusableRow> {
         let Some(&anchor) = history.last() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let draft = self.draft_after(anchor, self.len, max_len);
-        draft.into_iter().map(|(token, _)| token).collect()
+        let draft = self.draft_after(anchor, self.len, max_len)?;
+        Ok(draft.into_iter().map(|(token, _)| token).collect())
     }
 
     fn target_layers(&self) -> &[usize] {
@@ -253,5 +267,18 @@ impl<H: StreamHead> Drafter for HeadDrafter<H> {
         let stale = self.rows.len().saturating_sub(KEPT_ROWS);
         self.rows.drain(..stale);
         self.len = start_pos + tokens.len();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sabotage: drop the check from `likeliest`; red.
+    #[test]
+    fn a_heads_unusable_row_is_named_as_the_drafters() {
+        let why = likeliest(&[1.0, f32::NAN], 0.0, 7).unwrap_err();
+        assert!(why.drafter && why.position == 7, "{why}");
+        assert_eq!(likeliest(&[1.0, 2.0], 0.0, 7), Ok(Some((1, 2.0))));
     }
 }

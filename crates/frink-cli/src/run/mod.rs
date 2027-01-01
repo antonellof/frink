@@ -1,5 +1,6 @@
 //! llama.cpp-style GGUF completion (`-m` / `-p` / `-n` / …).
 
+use frink_models::sampling::constrained::DrawError;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
@@ -147,12 +148,17 @@ impl TokenStep {
         history: PenaltyWindow<'_>,
     ) -> anyhow::Result<Option<usize>> {
         let Some(grammar) = self.grammar.as_mut() else {
-            return Ok(Some(self.sampler.sample(logits, sampling, history)));
+            return Ok(Some(self.sampler.sample(logits, sampling, history)?));
         };
         let draw = self
             .sampler
             .sample_constrained(logits, sampling, history, &mut |_| {}, grammar, false)
-            .map_err(|e| anyhow::anyhow!("grammar refused every continuation: {e}"))?;
+            .map_err(|e| match e {
+                DrawError::Row(why) => anyhow::Error::from(why),
+                DrawError::Constraint(why) => {
+                    anyhow::anyhow!("grammar refused every continuation: {why}")
+                }
+            })?;
         let frink_models::sampling::constrained::Draw::Token { id: next, .. } = draw else {
             return Ok(None);
         };

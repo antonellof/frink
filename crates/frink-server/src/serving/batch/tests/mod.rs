@@ -54,6 +54,7 @@ mod recompute;
 mod rows;
 mod speculate;
 mod status;
+mod unusable;
 
 /// Bounds an image only, so no text prompt reads it.
 const N_BATCH: usize = 2048;
@@ -145,11 +146,13 @@ fn sequential_ids(decoder: &Decoder, prompt: &[usize], params: &GenerationParams
         // which is what the batcher goes through: this reference decode
         // has to make the SAME penalty-window choice the server makes,
         // or it stops being a reference. See the note there.
-        let next = sampler.sample(
-            &logits,
-            &params.sampling,
-            frink_models::PenaltyWindow::new(&[], &generated),
-        );
+        let next = sampler
+            .sample(
+                &logits,
+                &params.sampling,
+                frink_models::PenaltyWindow::new(&[], &generated),
+            )
+            .unwrap();
         generated.push(next);
         logits = decoder.forward_token(next, pos, &mut caches);
         pos += 1;

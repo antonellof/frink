@@ -269,7 +269,9 @@ fn embed_error(index: usize, e: EmbedError) -> ApiError {
         EmbedError::NoRankHead { .. }
         | EmbedError::NoPairInput { .. }
         | EmbedError::NoSegmentB { .. } => unsupported_feature(&e.to_string()),
-        other => bad_request(format!("document {index}: {other}")),
+        other => crate::api_error::embed_error_response(other, |why| {
+            bad_request(format!("document {index}: {why}"))
+        }),
     }
 }
 
