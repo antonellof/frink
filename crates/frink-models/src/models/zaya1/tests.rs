@@ -118,4 +118,6 @@ fn an_expert_is_skipped_only_by_a_strictly_better_class() {
     assert_eq!(pick(&tie, &[0.0, 0.0, 0.125], order), None);
     // And it picks among the experts.
     assert_eq!(pick(&tie, &[0.25, 0.0, 0.0], order), Some(0));
+    // `ggml_step(NaN)` is 0: a broken router is not a skipped expert.
+    assert!(pick(&[f32::NAN; 3], &[0.0; 3], order).is_some());
 }

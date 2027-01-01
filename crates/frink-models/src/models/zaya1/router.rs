@@ -59,7 +59,9 @@ pub(super) fn pick(probs: &[f32], bias: &[f32], ties: TieOrder) -> Option<usize>
     let scores: Vec<f32> = probs.iter().zip(bias).map(|(p, b)| p + b).collect();
     let (skip, experts) = scores.split_last().expect("E + 1 classes");
     let best = ties.top_k(experts, 1)[0];
-    (skip - experts[best] <= 0.0).then_some(best)
+    // A NaN is no step up, so its expert runs and the NaN shows.
+    let skipped = skip - experts[best] > 0.0;
+    (!skipped).then_some(best)
 }
 
 impl RoutedMoe {

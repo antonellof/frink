@@ -169,8 +169,9 @@ impl StoredTensorSpecs {
 
 /// Whether the store can hold `t` of an `arch` file: one of a layer's three
 /// routed-expert tensors, quantized, or the gate and up in one tensor where
-/// the engine reads it through the store (`RoutedExperts::load_fused_layer`). The names are the ones the loaders hand
-/// [`stored_expert_specs`], which decides by the same dtypes.
+/// the engine reads it through the store
+/// (`RoutedExperts::load_fused_layer`). The names are the ones the loaders
+/// hand [`stored_expert_specs`], which decides by the same dtypes.
 pub(crate) fn is_streamable_expert(arch: &str, t: &frink_gguf::TensorInfo) -> bool {
     let fused = (arch == crate::models::zaya1::ZAYA1_ARCH).then_some("gate_up");
     ["gate", "up", "down"]
