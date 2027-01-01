@@ -40,10 +40,17 @@ changed under us.
   libllama alone gives one answer over the cuts of the prompt, under
   last-bit changes of the f32 weights and, for an f32 file, on its CPU.
   Otherwise the golden is one of two right answers and the next GPU gives
-  the other. The prompt is never chosen by where frink passes. A golden is
-  held no closer than twice what the last bits move it. GitHub's macOS
-  runner cannot answer for a GPU: its virtual device has no simdgroup
-  matrix products, and ggml-metal leaves most of the graph to the CPU.
+  the other. The prompt is never chosen by where frink passes.
+- A Metal golden's limit comes from how far the last bits of the weights move
+  libllama: twice that, or that spread itself through `metal_limit`
+  (`tests/common/engine_golden.rs`), which doubles it on a GPU where
+  ggml-metal multiplies nothing. GitHub's macOS runner is one (`Apple
+  Paravirtual device`, family Apple5, no simdgroup reduction): libllama leaves
+  the matrix products, the softmax, the routers and the sorts between them to
+  the CPU there, so it cannot answer for a GPU, and frink, which does run on it,
+  has other last bits than on a real one. With six experts that tie, libllama
+  on that runner takes the CPU's order and not ggml-metal's. So a golden is
+  neither made nor questioned by a libllama on that runner.
 
 ## Consequences
 

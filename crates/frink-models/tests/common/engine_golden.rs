@@ -177,6 +177,19 @@ pub fn median_row(got: &[Vec<f32>], want: &[Vec<f32>], what: &str) -> f32 {
     median
 }
 
+/// The limit a Metal golden has on this GPU, from `spread`, what the last bits
+/// of the weights move libllama by. The golden is a real GPU's answer and is held
+/// to the spread itself on one. On a GPU where ggml-metal multiplies nothing
+/// (GitHub's virtual Mac) there is no libllama to ask, and Frink's own last bits
+/// differ from a real GPU's: there it is twice the spread (ADR 0011).
+#[cfg(feature = "metal")]
+pub fn metal_limit(spread: f32) -> f32 {
+    match frink_metal::ggml_multiplies_here() {
+        true => spread,
+        false => 2.0 * spread,
+    }
+}
+
 pub fn worst_rows(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
     assert_eq!(a.len(), b.len());
     a.iter()

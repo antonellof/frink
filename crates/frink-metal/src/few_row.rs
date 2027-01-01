@@ -52,6 +52,10 @@ const K_CHUNK: usize = 64;
 /// (`ggml_metal_op_mul_mat_use_mm`: `ne11 > 8`).
 const GEMM_ROWS_MIN: usize = 9;
 
+/// The narrowest weights the GEMM takes, at any number of rows
+/// (`ggml_metal_op_mul_mat_use_mm`: `ne00 >= 32`).
+pub(crate) const GEMM_COLS_MIN: usize = 32;
+
 /// Whether `rows` activation rows go to the device as one batch. One row
 /// is a decode step, with its own launches.
 pub fn takes_batch(rows: usize) -> bool {
@@ -118,8 +122,9 @@ const fn kind(gemm: &'static str, name: &'static str, dequant: &'static str) -> 
 
 /// The kinds written out by hand in `crate::gpu`; the generated ones
 /// come from [`crate::gen_kinds::KINDS`].
-const KINDS: [Kind; 14] = [
+const KINDS: [Kind; 15] = [
     kind("f32_mul_mm_sg", "F32", "F32Dequant"),
+    kind("f16_mul_mm_sg", "F16", "F16Dequant"),
     kind("f32_bf16_mul_mm_sg", "BF16", "F32Dequant"),
     kind("q4_0_mul_mm_sg", "Q4_0", "Q4_0Dequant"),
     kind("q5_0_mul_mm_sg", "Q5_0", "Q5_0Dequant"),
@@ -195,7 +200,7 @@ fn has_tile(name: &str) -> bool {
 /// The kernel `rows` activation rows over `cols`-wide weights of the kind
 /// named `name` take. `aligned` is whether the weights start on an even
 /// byte.
-fn path_for(name: &str, cols: usize, rows: usize, aligned: bool) -> MatPath {
+pub(crate) fn path_for(name: &str, cols: usize, rows: usize, aligned: bool) -> MatPath {
     let rt = if rows > TILE_ROWS { 2 } else { 1 };
     let few = rows_min(name).is_some_and(|min| {
         (min..=ROWS_MAX).contains(&rows)
@@ -205,7 +210,7 @@ fn path_for(name: &str, cols: usize, rows: usize, aligned: bool) -> MatPath {
     });
     if few {
         MatPath::FewRow { rt }
-    } else if rows >= GEMM_ROWS_MIN && cols >= 32 && has_tile(name) {
+    } else if rows >= GEMM_ROWS_MIN && cols >= GEMM_COLS_MIN && has_tile(name) {
         MatPath::Gemm
     } else {
         MatPath::PerRow

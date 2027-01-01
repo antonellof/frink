@@ -343,6 +343,7 @@ impl Decoder {
             gelu,
             self.metal_score(),
             None,
+            frink_metal::attn::OutputRows::All,
         )
         .ok()?;
         self.observe_routed(chosen.read());

@@ -156,8 +156,8 @@ fn encode_matvec_kernel(
     let cached_pipeline = ensure_pipeline(device, launch.kernel_src, launch.fn_name)?;
     let pipeline = &cached_pipeline.0;
 
-    if launch.fn_name == "f32_matvec" {
-        let cols = launch.row_bytes / 4;
+    if matches!(launch.fn_name, "f32_matvec" | "f16_matvec") {
+        let cols = launch.row_bytes / launch.block_bytes;
         encoder.setComputePipelineState(pipeline);
         // SAFETY: arguments bound as `crate::host_copy` says.
         unsafe {

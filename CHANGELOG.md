@@ -21,6 +21,17 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- **A Gemma 4 file with F32, F16 or BF16 matrices runs its prompt on Metal in batches of up
+  to 512 tokens, as llama.cpp does, and is no longer drafted for there** (#1192). Frink ran
+  such a prompt one token at a time, without the rounding of ggml-metal's batched product,
+  and was up to three times further from llama.cpp's Metal than llama.cpp is from itself on
+  small files; the tokens were right. **Drafting for such a file on Metal
+  (`--spec-type draft-mtp` or the n-gram types) worked before and is refused now**, as it
+  already was for quantized files: the prompt's K/V stays on the device, where the drafter
+  does not reach it. Run without the draft, or on the CPU with `-ngl 0`. No real checkpoint
+  has been compared.
+- In every Gemma 4 on Metal, the layers that reuse another layer's K/V run on the last token
+  of a prompt only, as in llama.cpp (#1192). The last bits of a prompt's logits move.
 - **On Macs with tensor units (M5) the logits of prompts of more than 16 tokens change on
   Metal, and an answer's tokens may change with them** (#1199). Frink rounded the activations
   between two products to half, where ggml-metal's tensor kernels cut them to 11 bits. The
@@ -30,6 +41,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   lengths and larger at others, so this is not what separates the two there. Other GPUs are
   as they were. A step that halved the size of the activations is gone on an M5; what that
   does to its speed has not been measured.
+- **Images on Metal: a vision tower's small products are no longer rounded** (#1200). Up to
+  16 rows, as in the projector of a small image or a resampler with few queries, and over
+  matrices narrower than 32, ggml-metal multiplies in f32. Frink rounded both sides to half
+  there. What a model is given for such an image changes, and its answer may change with it.
+  Of 54 small test images 37 are nearer llama.cpp's Metal on an M5 and 3 farther, by 3% at
+  most; without tensor units 33 are nearer and none farther. No real checkpoint has been
+  compared.
 - **On Metal the experts of some mixture-of-experts models, and so their tokens, may change where
   two router scores are equal** (#1193). Frink always took the lower expert; ggml-metal does so
   only where it fuses the router, and elsewhere its sort picks another. Frink now follows it.

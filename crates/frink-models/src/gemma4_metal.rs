@@ -28,7 +28,7 @@
 use frink_core::matmul::{rms_norm, softcap_inplace};
 use frink_core::weight_matrix::WeightMatrix;
 use frink_metal::attn::{
-    AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal, LayerKv, MetalKvBuffers,
+    AttnExtras, AttnMixer, DenseFfnMetal, DenseLayerMetal, LayerKv, MetalKvBuffers, OutputRows,
     PerLayerGateMetal, PleInputMetal, PrefillDenseLayerMetal, PrefillFfnMetal, Score, TokenMixer,
 };
 use frink_metal::rope::{LayerRope, MetalRope, MetalRopeLayout};
@@ -210,9 +210,7 @@ impl Gemma4Engine {
 
     /// Every layer as the prefill stack takes it.
     fn prefill_layers(&self) -> Option<Vec<PrefillDenseLayerMetal<'_>>> {
-        fn mm(m: &WeightMatrix) -> Option<frink_metal::gpu::MulMmSgLaunch<'_>> {
-            m.mul_mm_sg_launch()
-        }
+        let mm = crate::metal_launch::gemm;
         let mut out = Vec::with_capacity(self.hp.n_layer);
         for (il, l) in self.weights.layers.iter().enumerate() {
             let a = &l.attn;
@@ -242,8 +240,8 @@ impl Gemma4Engine {
                     &l.per_layer_post_norm,
                 ) {
                     (Some(g), Some(p), Some(n)) => Some(PerLayerGateMetal {
-                        gate: crate::metal_launch::gemm(g)?,
-                        proj: crate::metal_launch::gemm(p)?,
+                        gate: mm(g)?,
+                        proj: mm(p)?,
                         post_norm: n,
                         slot: il,
                     }),
@@ -516,7 +514,12 @@ impl Gemma4Engine {
             if !frink_metal::few_row::takes_batch(n) {
                 break;
             }
-            match self.prefill_chunk(&layers, &tokens[done..done + n], pos, state) {
+            let outputs = if done + n == tokens.len() {
+                OutputRows::Last
+            } else {
+                OutputRows::None
+            };
+            match self.prefill_chunk(&layers, &tokens[done..done + n], pos, outputs, state) {
                 Some(h) => {
                     done += n;
                     last_hidden = Some(h);
@@ -538,17 +541,18 @@ impl Gemma4Engine {
         (done, logits)
     }
 
-    /// One prefill command buffer; the last token's hidden state.
+    /// One prefill command buffer; the hidden state of the rows in
+    /// `outputs`.
     fn prefill_chunk(
         &self,
         layers: &[PrefillDenseLayerMetal<'_>],
         chunk: &[usize],
         pos: usize,
+        outputs: OutputRows,
         state: &mut Gemma4DecodeState,
     ) -> Option<Vec<f32>> {
         let hp = &self.hp;
-        let d = hp.hidden_dim;
-        let mut hidden = Vec::with_capacity(chunk.len() * d);
+        let mut hidden = Vec::with_capacity(chunk.len() * hp.hidden_dim);
         let mut tok_rows = Vec::new();
         for &t in chunk {
             hidden.extend_from_slice(&self.embed_scaled(t));
@@ -574,11 +578,12 @@ impl Gemma4Engine {
             true,
             Score::scaled(hp.attention_scale, None),
             ple.as_ref(),
+            outputs,
         );
         match result {
             Ok(h) => {
                 self.advance_host(state, chunk.len());
-                Some(h[(chunk.len() - 1) * d..].to_vec())
+                Some(h)
             }
             Err(e) => {
                 eprintln!("frink: Gemma-4 Metal prefill stack failed, decode fallback: {e}");

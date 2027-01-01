@@ -155,6 +155,7 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
         false,
         None::<f32>.into(),
         None,
+        OutputRows::All,
     )
     .expect("prefill stack");
 
@@ -200,6 +201,7 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
         false,
         None::<f32>.into(),
         None,
+        OutputRows::All,
     )
     .expect("prefill stack, one set");
 
@@ -281,6 +283,7 @@ fn a_prefill_stack_leaves_a_layer_with_no_rope_unrotated() {
             false,
             None::<f32>.into(),
             None,
+            OutputRows::All,
         )
         .expect("prefill stack")
     };
@@ -371,4 +374,80 @@ fn the_decode_attn_block_takes_an_attention_width_unlike_the_hidden() {
         let tol = 2e-3 * h.abs().max(1.0);
         assert!((g - h).abs() <= tol, "out[{i}]: metal={g} host={h}");
     }
+}
+
+/// [`OutputRows`]: the layer that reads another's K/V runs on the row the
+/// caller reads and no other. That row is the whole batch's but for the
+/// GEMM's rounding, which one row does not take, and the caches are the
+/// same bytes whatever is read.
+#[test]
+#[ignore = "needs a real Metal GPU"]
+fn a_layer_that_writes_no_kv_runs_on_the_output_row_alone() {
+    let (hidden, n_heads, n_kv_heads, head_dim, ffn) = (32usize, 2usize, 2usize, 16usize, 64usize);
+    let (n_q, n_kv) = (n_heads * head_dim, n_kv_heads * head_dim);
+    let (before, batch) = (3usize, 12usize);
+    let w: Vec<PrefillLayerBytes> = (0..2)
+        .map(|i| PrefillLayerBytes::new(hidden, n_q, n_kv, ffn, i as f32 * 11.0))
+        .collect();
+    let rope = Some(LayerRope {
+        theta: 10_000.0,
+        freq_factors: None,
+    });
+    let own = prefill_layer_metal(&w[0], 0, rope, 0, hidden, n_q, n_kv, ffn);
+    let shared = PrefillDenseLayerMetal {
+        kv: LayerKv::Shared { slot: 0 },
+        ..prefill_layer_metal(&w[1], 0, rope, 1, hidden, n_q, n_kv, ffn)
+    };
+    let layers = [own, shared];
+    let rows: Vec<f32> = (0..(before + batch) * hidden)
+        .map(|i| (i as f32 * 0.031).sin())
+        .collect();
+    let run = |outputs: OutputRows| {
+        let mut kvs = vec![MetalKvBuffers::with_capacity(n_kv_heads, head_dim, 32).expect("kv")];
+        let mut launch = |rows: &[f32], at: usize, outputs| {
+            let n = rows.len() / hidden;
+            launch_prefill_dense_stack(
+                rows,
+                &layers,
+                &mut [StackLane {
+                    kvs: &mut kvs,
+                    rows: n,
+                }],
+                n_heads,
+                n,
+                MetalRope::new(MetalRopeLayout::Norm),
+                RopePositions::Run(at),
+                1e-5,
+                false,
+                None::<f32>.into(),
+                None,
+                outputs,
+            )
+            .expect("prefill stack")
+        };
+        let (first, rest) = rows.split_at(before * hidden);
+        launch(first, 0, OutputRows::All);
+        let out = launch(rest, before, outputs);
+        assert_eq!(kvs[0].seq_len, before + batch);
+        (out, kvs[0].tokens_host(0, before + batch))
+    };
+    let (all, cache) = run(OutputRows::All);
+    let (last, cache_of_last) = run(OutputRows::Last);
+    let (none, cache_of_none) = run(OutputRows::None);
+    assert_eq!((all.len(), last.len()), (batch * hidden, hidden));
+    assert!(none.is_empty());
+    assert!(cache == cache_of_last && cache == cache_of_none);
+
+    let whole = &all[(batch - 1) * hidden..];
+    let far = |a: &[f32], b: &[f32]| {
+        let d = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+        d.fold(0.0f32, f32::max)
+    };
+    let (moved, next) = (far(&last, whole), far(whole, &all[(batch - 2) * hidden..]));
+    eprintln!("the last row moves by {moved:e}, the one before it is {next:e} away");
+    assert!(moved > 0.0, "one row still took the batch's kernels");
+    assert!(
+        moved * 20.0 < next,
+        "{moved:e} is not the last row's rounding"
+    );
 }

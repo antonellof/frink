@@ -26,6 +26,10 @@ const ELSEWHERE: &[(&str, &str)] = &[
         "deepseek4_metal_streamed",
         "libllama's Metal build, at its default configuration",
     ),
+    (
+        "gemma4_metal",
+        "libllama's own Metal, flash attention on, over an f16 cache",
+    ),
     ("gemma4_real_contract", "a real checkpoint at the defaults"),
     ("gptoss_metal_stack", "Metal"),
     ("gptoss_mxfp4_metal", "Metal"),

@@ -156,7 +156,9 @@ gemma4_kv_as_v_tiny                      match                        make_gemma
 gemma4_kv_heads_tiny                     match                        make_gemma4_fixture.py OUT --kv-heads-full 2
 gemma4_norope_freqs_tiny                 both-fail                    make_gemma4_fixture.py OUT --no-rope-freqs  # refusal evidence: gemma4.cpp:73,101-104 create rope_freqs.weight REQUIRED on the first full-attention layer; frink rotated without it (#729)
 gemma4_partial_rope_tiny                match                        make_gemma4_fixture.py OUT --rope-dim 4
+gemma4_q8_tiny                           match                        make_gemma4_fixture.py OUT --q8
 gemma4_tiny                              match                        make_gemma4_fixture.py OUT
+gemma4_wide_tiny                         match                        make_gemma4_fixture.py OUT --wide
 gemma_embedding2_cls_tiny                refused                      make_gemma_embedding2_fixture.py OUT --cls
 gemma_embedding2_last_tiny               refused                      make_gemma_embedding2_fixture.py OUT --last
 gemma_embedding2_mean_tiny               refused                      make_gemma_embedding2_fixture.py OUT
