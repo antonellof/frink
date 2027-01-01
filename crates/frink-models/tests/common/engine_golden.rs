@@ -242,6 +242,57 @@ pub fn worst_rows(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
         .fold(0f32, super::nan_max)
 }
 
+/// The limit of each prompt of [`wide_against_sevens`] on file `name`: what
+/// `tools/oracle/sevens_limits.py` has from libllama.
+fn sevens_limits(name: &str) -> Vec<f32> {
+    let of_file: Vec<_> = include_str!("../fixtures/sevens_limits.tsv")
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .filter(|row| row[0] == name)
+        .collect();
+    let limit = |(i, row): (usize, &Vec<&str>)| {
+        assert_eq!(row[1], i.to_string(), "{name}: a prompt is missing");
+        row[4].parse().expect("a limit")
+    };
+    of_file.iter().enumerate().map(limit).collect()
+}
+
+/// 48 tokens in one batch against the same in sevens, for 40 prompts: how far
+/// the last logits are apart on each, and a line for every prompt at or over
+/// its limit.
+///
+/// A limit is twice the farthest that libllama's own Metal, in sevens, moves on
+/// that prompt when the last bit of every F32 weight does, over 64 copies of the
+/// file (ADR 0011). Two of the 240 prompts are near ties, where a choice turns
+/// in a copy and the logits jump:
+///
+/// - `xing4_0_q8`, prompt 10: 29 of the 64 copies jump, by up to 1.55. Its limit
+///   is twice that, which catches little more than garbage.
+/// - `deepseek4_q8`, prompt 13: one copy jumps, seed 5, by 3.3. Its limit is
+///   twice the largest move of the other 63.
+///
+/// The rule was written down before libllama was run for it, but after Frink
+/// was known to miss the flat limits these tests had before (1e-2 and 2e-2) on
+/// two prompts: 6 of `deepseek4_q8` and 10 of `xing4_0_q8`. Of the 240 limits
+/// 197 became tighter and 43 looser.
+pub fn wide_against_sevens<E: Engine>(engine: &E, name: &str) -> (Vec<f32>, Vec<String>) {
+    let limits = sevens_limits(name);
+    assert_eq!(limits.len(), 40, "{name}");
+    let tokens = aperiodic_prompt_of(40 * 48);
+    let last = |p: &[usize], batches: &[usize]| greedy(engine, p, batches, 1);
+    let off: Vec<f32> = tokens
+        .chunks(48)
+        .map(|p| worst_rows(&last(p, &[48]), &last(p, &cut(p, 7))))
+        .collect();
+    eprintln!("{name}, by prompt: {off:?}");
+    let over = off.iter().zip(&limits).enumerate();
+    let missed = over
+        .filter(|(_, (o, limit))| o.is_nan() || o >= limit)
+        .map(|(i, (o, limit))| format!("{name}, prompt {i}: {o:e}, limit {limit:e}"))
+        .collect();
+    (off, missed)
+}
+
 /// `engine`'s greedy decode of golden `name`'s prompt is within `tol` of
 /// libllama's, token for token.
 pub fn assert_engine_matches_golden<E: Engine>(

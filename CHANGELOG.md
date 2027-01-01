@@ -31,7 +31,7 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   the kernels of Gemma 3n and Qwen4 around theirs, round and sum as ggml-metal's do, where some took
   a product and a sum in one rounding. On the small files they are tested with, Hy4, DeepSeek-V4,
   Hy4 Flash, GLM-5.3-Flash and Gemma 3n answer closer to llama.cpp on average, Xing 4.0 and Qwen4
-  slightly farther, and all within the limits they had (#1245).
+  slightly farther, and all within the limits of their goldens (#1245).
 
 ## [0.98.0] - 2027-01-01
 

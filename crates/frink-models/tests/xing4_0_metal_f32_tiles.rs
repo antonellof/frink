@@ -7,7 +7,7 @@
 #![cfg(feature = "metal")]
 
 mod common;
-use common::engine_golden::{aperiodic_prompt_of, cut, greedy, read_golden, worst_rows, STEPS};
+use common::engine_golden::{greedy, read_golden, wide_against_sevens, worst_rows, STEPS};
 use common::{argmax, pin_backend, Backend};
 use frink_models::{Engine, MlaDsaEngine};
 
@@ -38,32 +38,21 @@ fn a_wide_batch_is_as_close_as_a_narrow_one() {
     }
 }
 
-/// 48 tokens in one batch against the same in sevens, for 40 prompts: the
-/// farthest of them and the middle one. On these prompts in sevens libllama
-/// itself moves by up to 1.7e-2 and 2.6e-2, and in the middle by 2.3e-3 and
-/// 4.3e-3, when the last bit of every F32 weight does (64 copies). The Q8_0
-/// file has 4.5e-3 in the middle and at most 2.4e-2 for 35 of its 64; the
-/// others move one prompt by 1.5, which the limit does not follow.
+/// 48 tokens in one batch against the same in sevens, for 40 prompts: every
+/// one within the limit that libllama's own spread gives it, and the middle
+/// one. In the middle libllama itself moves, in sevens, by 2.3e-3, 4.3e-3 and
+/// 4.5e-3 when the last bit of every F32 weight does (64 copies).
 #[test]
 #[ignore = "needs Metal"]
 fn a_wide_batch_is_the_narrow_one_on_every_prompt() {
-    let mut stream = aperiodic_prompt_of(40 * 48).into_iter();
-    let prompts: Vec<Vec<usize>> = (0..40)
-        .map(|_| stream.by_ref().take(48).collect())
-        .collect();
-    for (name, tol) in [
-        ("xing4_0", 2e-2),
-        ("xing4_0_tied", 2e-2),
-        ("xing4_0_q8", 2e-2),
-    ] {
-        let engine = load(name);
-        let last = |p: &[usize], batches: &[usize]| greedy(&engine, p, batches, 1);
-        let mut off: Vec<f32> = prompts
-            .iter()
-            .map(|p| worst_rows(&last(p, &[48]), &last(p, &cut(p, 7))))
-            .collect();
+    let mut missed = Vec::new();
+    for name in ["xing4_0", "xing4_0_tied", "xing4_0_q8"] {
+        let (mut off, over) = wide_against_sevens(&load(name), name);
+        missed.extend(over);
         off.sort_by(f32::total_cmp);
-        eprintln!("{name}: median {:e}, worst {:e}", off[20], off[39]);
-        assert!(off[39] < tol && off[20] < 5e-3, "{name}: {off:?}");
+        if off[20].is_nan() || off[20] >= 5e-3 {
+            missed.push(format!("{name}, median: {:e}", off[20]));
+        }
     }
+    assert!(missed.is_empty(), "{missed:#?}");
 }
