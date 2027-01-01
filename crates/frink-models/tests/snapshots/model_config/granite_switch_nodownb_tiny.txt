@@ -77,6 +77,7 @@ config: ModelConfig {
     rope_dim: None,
     rope_dim_swa: None,
     rope_attn_factor: 1.0,
+    rope_attn_factor_swa: None,
     rope_layout: Norm,
     qk_norm_style: WholeVector,
     swa_layers: All,

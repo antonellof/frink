@@ -61,9 +61,9 @@
 use frink_gguf::{GgufValue, TensorSource};
 
 use super::facts::{
-    softcap_refusal, zero_expert_refusal, ArchFacts, HparamRules, MoeFacts, NormFacts,
-    ScalingFacts, SwaFacts, TensorFacts, TopologyFacts,
+    ArchFacts, HparamRules, MoeFacts, NormFacts, ScalingFacts, SwaFacts, TensorFacts, TopologyFacts,
 };
+use super::load_throws::{softcap_refusal, zero_expert_refusal};
 use super::ModelDef;
 use crate::arch::{ArchProfile, MemoryKind, QkNormStyle};
 use crate::rope_layers::RopeLayers;

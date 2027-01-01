@@ -52,7 +52,7 @@ use frink_core::mamba2::{conv_silu_rows, scan_rows_state, Decay, ScanDims, ScanR
 
 /// True when every attention layer of `arch` also runs the block IN
 /// PARALLEL, both reading the same `attn_norm` output, the two outputs
-/// summed before the residual add (`TopologyFacts::parallel_ssm`). One
+/// summed before the residual add (`TopologyFacts::beside_attention`). One
 /// graph of 155, `falcon-h1.cpp:137-161`, stated by
 /// `crate::models::falcon_h1` (measured: the other three
 /// `build_mamba2_layer` callers branch on the layer kind). Such a layer
@@ -60,7 +60,8 @@ use frink_core::mamba2::{conv_silu_rows, scan_rows_state, Decay, ScanDims, ScanR
 /// keeps its state on the same cache the attention rows live in without
 /// counting positions (attention counts them).
 pub fn parallel_with_attention(arch: &str) -> bool {
-    crate::models::ArchFacts::of(arch).topology.parallel_ssm
+    crate::models::ArchFacts::of(arch).topology.beside_attention
+        == crate::beside_attention::BesideAttention::Mamba2
 }
 use frink_core::recurrent_state::RecurrentState;
 use frink_core::weight_matrix::WeightMatrix;

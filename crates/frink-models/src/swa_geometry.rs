@@ -375,6 +375,12 @@ mod tests {
         assert_eq!(full_layers_rotate_half("lfm3"), None);
         assert_eq!(swa_rope_base_required("lfm3"), Some("lfm3.cpp:20"));
         assert_eq!(window_required("lfm3"), Some("lfm3.cpp:18"));
+        // `quark`'s sliding layers drop the scale, the factors and the
+        // magnitude, and its base and window are required too.
+        assert_eq!(swa_layers_unscaled_rope("quark"), Some("quark.cpp:96-101"));
+        assert_eq!(swa_layers_drop_rope_factors("quark"), Some("quark.cpp:101"));
+        assert_eq!(swa_rope_base_required("quark"), Some("quark.cpp:14"));
+        assert_eq!(window_required("quark"), Some("quark.cpp:8"));
         for arch in ["gemma3", "step35", "lfm2", "cohere2"] {
             assert_eq!(swa_rope_base_required(arch), None, "{arch}");
         }

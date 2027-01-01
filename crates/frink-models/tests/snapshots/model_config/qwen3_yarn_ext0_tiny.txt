@@ -71,6 +71,7 @@ config: ModelConfig {
     rope_dim: None,
     rope_dim_swa: None,
     rope_attn_factor: 0.7,
+    rope_attn_factor_swa: None,
     rope_layout: Neox,
     qk_norm_style: PerHead,
     swa_layers: All,

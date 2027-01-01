@@ -153,6 +153,11 @@ pub enum GluAct {
     GegluErf,
     /// `relu(gate) * up`, on a real gate.
     Reglu,
+    /// `relu(gate)^2 * up` on a real gate: `LLM_FFN_RELU_SQR` under
+    /// `LLM_FFN_PAR` (`quark.cpp:229-233`, `llama-graph.cpp`'s `build_ffn`:
+    /// relu, sqr, then the product). [`GluAct::ReluSqr`] is the same
+    /// operator under `LLM_FFN_SEQ`, with no gate.
+    RegluSqr,
     /// `relu(up)^2`; `gate` is an alias of `up` and is not read.
     ReluSqr,
     /// [`ReluSqr`](GluAct::ReluSqr) of `limit * tanh(up / limit)`:
@@ -248,7 +253,7 @@ impl GluAct {
             GluAct::Situ { beta, linear_beta } => {
                 frink_core::matmul::situ_and_mul(gate, up, beta, linear_beta)
             }
-            GluAct::GegluErf => gate
+            GluAct::GegluErf | GluAct::RegluSqr => gate
                 .iter()
                 .zip(up)
                 .map(|(&g, &u)| self.combine(g, u))
@@ -294,6 +299,7 @@ impl GluAct {
             }
             GluAct::GegluErf => frink_core::erf::gelu_erf(gate) * up,
             GluAct::Reglu => frink_core::matmul::relu(gate) * up,
+            GluAct::RegluSqr => relu_sqr_one(gate) * up,
             GluAct::ReluSqr => relu_sqr_one(up),
             GluAct::ReluSqrTanh { limit } => relu_sqr_one(tanh_bound(up, limit)),
             GluAct::GeluUngated => GeluTable::host().at(up),
@@ -325,6 +331,7 @@ impl GluAct {
             GluAct::GegluErf
             | GluAct::Situ { .. }
             | GluAct::Reglu
+            | GluAct::RegluSqr
             | GluAct::ReluSqr
             | GluAct::ReluSqrTanh { .. }
             | GluAct::GeluUngated
@@ -356,7 +363,8 @@ impl GluAct {
             | GluAct::Situ { .. }
             | GluAct::Geglu
             | GluAct::GegluErf
-            | GluAct::Reglu => None,
+            | GluAct::Reglu
+            | GluAct::RegluSqr => None,
             GluAct::ReluSqr => Some(Ungated::ReluSqr),
             GluAct::ReluSqrTanh { limit } => Some(Ungated::ReluSqrTanh { limit }),
             GluAct::GeluUngated => Some(Ungated::Gelu),

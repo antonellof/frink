@@ -140,7 +140,8 @@ fn what_does_not_draft_for_a_qwen4_is_refused_by_name() {
 
 /// A Gemma 4 on Metal is not drafted for, whatever its matrices are stored
 /// as, and the refusal's two ways out are ways out. An F32 file used to be
-/// drafted for: its prompt was not a batch there (#1192).
+/// drafted for: its prompt was not a batch there (#1192). So was one
+/// without `attn_v`, which ran on the host (#1198).
 #[cfg(feature = "metal")]
 #[test]
 #[ignore = "needs Metal"]
@@ -148,15 +149,17 @@ fn a_gemma4_on_metal_is_not_drafted_for() {
     let assistant = fixture("gemma4_assistant");
     let mtp: &[&str] = &["-md", &assistant, "--spec-type", "draft-mtp"];
     let metal = ["-ngl", "99"];
-    for draft in [mtp, &NGRAM] {
-        let (text, stderr) = run_on(&metal, "gemma4", draft, "hi");
-        let why = "Run it with -ngl 0, or without the draft";
-        assert!(text.is_err() && stderr.contains(why), "{stderr}");
-        let (text, stderr) = run_on(&["-ngl", "0"], "gemma4", draft, "hi");
-        assert!(text.is_ok(), "{stderr}");
+    for file in ["gemma4", "gemma4_kv_as_v"] {
+        for draft in [mtp, &NGRAM] {
+            let (text, stderr) = run_on(&metal, file, draft, "hi");
+            let why = "Run it with -ngl 0, or without the draft";
+            assert!(text.is_err() && stderr.contains(why), "{file}: {stderr}");
+            let (text, stderr) = run_on(&["-ngl", "0"], file, draft, "hi");
+            assert!(text.is_ok(), "{file}: {stderr}");
+        }
+        let (text, stderr) = run_on(&metal, file, &[], "hi");
+        assert!(text.is_ok(), "{file}: {stderr}");
     }
-    let (text, stderr) = run_on(&metal, "gemma4", &[], "hi");
-    assert!(text.is_ok(), "{stderr}");
 }
 
 /// Nor is a Gemma 3n, whose layers run on the same stacks.

@@ -17,6 +17,18 @@ pub(super) fn small_decoder() -> Decoder {
 }
 
 /// `p` under a grammar that binds from the first token.
+/// A fixture of `frink-models` by its name, over an F32 cache.
+fn fixture_decoder(name: &str) -> Decoder {
+    let path = format!(
+        "{}/../frink-models/tests/fixtures/{name}_tiny.gguf",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let file = frink_gguf::GgufFile::open(&path).expect("fixture opens");
+    let mut cfg = frink_models::ModelConfig::from_gguf(&file).expect("fixture config");
+    cfg.kv_types = frink_core::kv_store::KvDtype::F32.into();
+    Decoder::from_gguf(&path, cfg).expect("fixture loads")
+}
+
 fn with_test_grammar(mut p: GenerationParams, src: &str) -> GenerationParams {
     p.grammar = Some(std::sync::Arc::new(
         frink_models::grammar::Grammar::from_str_with_root(src, "root").expect("parses"),

@@ -163,6 +163,7 @@ gemma4_partial_rope_tiny                match                        make_gemma4
 gemma4_q8_tiny                           match                        make_gemma4_fixture.py OUT --q8
 gemma4_tiny                              match                        make_gemma4_fixture.py OUT
 gemma4_wide_tiny                         match                        make_gemma4_fixture.py OUT --wide
+gemma4_wide_kv_as_v_tiny                 match                        make_gemma4_fixture.py OUT --wide --no-full-attn-v
 gemma_embedding2_cls_tiny                refused                      make_gemma_embedding2_fixture.py OUT --cls
 gemma_embedding2_last_tiny               refused                      make_gemma_embedding2_fixture.py OUT --last
 gemma_embedding2_mean_tiny               refused                      make_gemma_embedding2_fixture.py OUT
@@ -284,6 +285,12 @@ kimi_k31_tiny                            match                        make_kimi_
 bailingmoe3_open_tiny                    match                        make_bailingmoe3_fixture.py OUT --open
 bailingmoe3_q8_tiny                      match                        make_bailingmoe3_fixture.py OUT --q8
 bailingmoe3_tiny                         match                        make_bailingmoe3_fixture.py OUT
+quark_global_first_tiny                  match                        make_quark_fixture.py OUT --global-first
+quark_global_sinks_tiny                  both-fail                    make_quark_fixture.py OUT --global-sinks  # refusal evidence: quark.cpp:70-82 creates attn_sinks on the sliding layers only, libllama fails on the extra tensor
+quark_no_sinks_tiny                      both-fail                    make_quark_fixture.py OUT --no-sinks  # refusal evidence: quark.cpp:71 creates attn_sinks.weight REQUIRED on a sliding layer
+quark_plain_tiny                         match                        make_quark_fixture.py OUT --plain
+quark_q8_tiny                            match                        make_quark_fixture.py OUT --q8
+quark_tiny                               match                        make_quark_fixture.py OUT
 raon1_open_tiny                          match                        make_raon1_fixture.py OUT --open
 raon1_q8_tiny                            match                        make_raon1_fixture.py OUT --q8
 raon1_tiny                               match                        make_raon1_fixture.py OUT

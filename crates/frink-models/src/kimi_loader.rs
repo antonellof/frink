@@ -1971,6 +1971,7 @@ mod tests {
             ),
             rope_freqs: None,
             rope_attn_factor: 1.0,
+            rope_attn_factor_swa: None,
             rope_dim: None,
             rope_dim_swa: None,
             head_dims_swa: None,

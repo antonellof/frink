@@ -359,16 +359,11 @@ impl Decoder {
                             config.hidden_dim,
                         )?,
                         shortconv: None,
-                        // falcon-h1.cpp:55-71: the Mamba-2 block beside
-                        // attention on every layer (`crate::mamba2::
-                        // parallel_with_attention`).
-                        ssm: if config.parallel_ssm {
-                            Some(crate::ssm_block::SsmBlock::Mamba2(
-                                crate::mamba2::Mamba2::load(file, &arch, l, config.hidden_dim)?,
-                            ))
-                        } else {
-                            None
-                        },
+                        ssm: facts
+                            .topology
+                            .beside_attention
+                            .load(file, &arch, &config, l)?,
+                        local_mix: facts.topology.beside_attention.load_mix(file, &config, l)?,
                         q_gate_interleaved: facts.tensors.q_gate_interleaved,
                         value_experts: crate::value_experts::ValueExperts::load_for(
                             file,
@@ -381,6 +376,12 @@ impl Decoder {
                             file,
                             facts.tensors.value_residual,
                             l,
+                        )?,
+                        value_anchor: crate::value_anchor::ValueAnchor::load(
+                            file,
+                            facts.tensors.value_anchor,
+                            l,
+                            &config,
                         )?,
                         value_embd_gate: crate::value_embd::load_gate(
                             file,

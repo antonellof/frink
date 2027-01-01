@@ -39,9 +39,8 @@
 use frink_gguf::{GgufValue, TensorSource};
 use frink_moe::GatingFunction;
 
-use super::facts::{
-    head_width_refusal, zero_expert_refusal, ArchFacts, HparamRules, MoeFacts, SwaFacts,
-};
+use super::facts::{ArchFacts, HparamRules, MoeFacts, SwaFacts};
+use super::load_throws::{head_width_refusal, zero_expert_refusal};
 use super::ModelDef;
 use crate::arch::{ArchProfile, MemoryKind, QkNormStyle};
 use crate::rope_layers::RopeLayers;
