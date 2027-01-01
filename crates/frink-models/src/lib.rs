@@ -43,6 +43,7 @@ pub mod embedding_model;
 pub mod encoder;
 pub mod engine;
 pub mod engine_factory;
+pub mod engram;
 pub mod expert_counts;
 pub mod expert_fit;
 pub mod expert_norms;

@@ -161,7 +161,8 @@ fn a_failed_batch_ends_its_own_sequence() {
 }
 
 /// What the device does not take whole is named, and runs as it did before
-/// there was a whole run: on the host, its larger products on the device.
+/// there was a whole run: on the host, its products of
+/// quantized matrices on the device.
 #[test]
 #[ignore = "needs Metal"]
 fn what_the_device_does_not_take_whole_runs_on_the_host_and_says_why() {
@@ -173,6 +174,8 @@ fn what_the_device_does_not_take_whole_runs_on_the_host_and_says_why() {
     assert!(f32_cache.device_refusal().expect("refused").contains(why));
     let notes = f32_cache.notes();
     assert!(notes[0].contains(why), "{notes:?}");
+    let on_device = "but the products of quantized matrices, which go to the device";
+    assert!(notes[0].contains(on_device), "{notes:?}");
     assert!(!f32_cache.new_state().on_device());
     let golden = read_golden("glm_dsa_topk");
     let got = f32_cache.prefill(&GRAPH_PROMPT, 0, &mut f32_cache.new_state());

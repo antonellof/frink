@@ -305,9 +305,10 @@ the last 4 tokens of a prompt as a batch of their own when it keeps context
 checkpoints (its default), so its logits after a prompt can differ from
 those of `llama-completion` and of frink.
 
-**The Engram table is never loaded.** The converter writes it in BF16: two
+**The Engram table is never loaded**, and neither is
+[Hy4 Flash's](mla-dsa.md#hy4-flash). The converter writes it in BF16: two
 Engram layers of about 384 million rows of 256 values, about 393 GB for both.
-`engram::Table` opens the file and reads each row a batch's hashes name with
+`row_table::RowTable` opens the file and reads each row a batch's hashes name with
 one positional read through `frink_core::expert_store::RangeFile`, the
 expert store's reader. The loader notes the tensor as streamed, so neither
 the mapping nor Metal's resident buffers touch it, and `expert_fit::Weights`
@@ -350,6 +351,15 @@ What `deepseek4` refuses, except equal head widths (libllama's loop is
 - a hash with fewer than 2 buckets, rows past `i32::MAX` or past the table,
   a pad token outside the map, arrays of the wrong length;
 - images: text only.
+
+### What a device run lacks
+
+`deepseek41` runs on the CPU only; `Deepseek4Engine::plan` refuses its graph. Missing on
+Metal, against `deepseek4`'s run: the compressors without overlap and those of ratio 1, rows
+shared between layers, the candidate runs, gates taken from the sublayer before, the experts'
+weights over `sum + 1e-20`, and the cut at the last layers. Engram's step is there for
+[Hy4 Flash](mla-dsa.md#hy4-flash) (`frink_metal::engram`) and needs V4.1's form: no bias, no
+norm of the rows or of the value, and one gate a stream.
 
 ### A real file
 

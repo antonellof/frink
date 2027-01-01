@@ -1,4 +1,4 @@
-//! The hashed n-gram table of DeepSeek-V4.1 (Engram) and Qwen4 (PLE):
+//! The hashed n-gram table of DeepSeek-V4.1 and Hy4 Flash (Engram) and of Qwen4 (PLE):
 //! `per_layer_token_embd.weight`, of which a token reads a handful of
 //! rows.
 //!
@@ -16,6 +16,7 @@ use frink_gguf::{GgmlType, ShardedGguf};
 use crate::loader::required::refuse;
 use crate::loader::{dequant_bytes, note_streamed, LoadError};
 use crate::models::deepseek4::DEEPSEEK41_ARCH;
+use crate::models::hy_v4_flash::HY_V4_FLASH_ARCH;
 use crate::models::qwen4exp::QWEN4EXP_ARCH;
 
 /// The table's tensor.
@@ -24,7 +25,7 @@ pub const TABLE: &str = "per_layer_token_embd.weight";
 /// Whether `arch` reads `tensor` from disk row by row, so that it is
 /// never in memory and no budget should count it.
 pub fn is_read_by_row(arch: &str, tensor: &str) -> bool {
-    [DEEPSEEK41_ARCH, QWEN4EXP_ARCH].contains(&arch) && tensor == TABLE
+    [DEEPSEEK41_ARCH, HY_V4_FLASH_ARCH, QWEN4EXP_ARCH].contains(&arch) && tensor == TABLE
 }
 
 /// The table on disk, read by the row.
