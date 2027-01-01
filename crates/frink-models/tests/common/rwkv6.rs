@@ -31,6 +31,7 @@ pub const CASES: &[Case] = &[
         9.5e-6,
     ),
     ("rwkv6qwen2_wide_600", "rwkv6qwen2_wide", None, 1.0e-5),
+    ("rwkv6qwen2_norm_bias", "rwkv6qwen2_norm_bias", None, 1.3e-5),
 ];
 
 /// A Q8_0 file's limits: the prompt's row, the median of the 32 rows and the

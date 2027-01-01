@@ -1115,3 +1115,4 @@ fixtures/decode_steps/rwkv6qwen2_wide_long.txt decode REF_DECODE_STEPS=32 REF_LA
 fixtures/decode_steps/rwkv6qwen2_wide_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_wide_tiny.gguf @APERIODIC
 fixtures/decode_steps/rwkv6qwen2_wide_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_wide_tiny.gguf @APERIODIC1_600
 fixtures/decode_steps/rwkv6qwen2_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv6qwen2_q8_tiny.gguf @GRAPH
+fixtures/decode_steps/rwkv6qwen2_norm_bias.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv6qwen2_norm_bias_tiny.gguf @GRAPH
