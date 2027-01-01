@@ -52,3 +52,36 @@ pub(crate) fn softmax(x: &[V]) -> Vec<V> {
     let part = apply(all, |a| 1.0 / a, 1.01 / (all.0 * all.0), 2.5);
     exps.iter().map(|e| mul(*e, part)).collect()
 }
+
+pub(crate) fn div(a: V, b: V) -> V {
+    let least = b.0.abs() - b.1;
+    assert!(least > 0.0, "a divisor that may be zero");
+    mul(a, apply(b, |b| 1.0 / b, 1.0 / (least * least), 2.5))
+}
+
+pub(crate) fn exp(x: V) -> V {
+    apply(x, f64::exp, (x.0 + x.1).exp(), 4.0)
+}
+
+/// `1 / (1 + exp(-x))`.
+pub(crate) fn sigmoid(x: V) -> V {
+    div(v(1.0), sum(&[v(1.0), exp(V(-x.0, x.1))]))
+}
+
+pub(crate) fn sqrt(x: V) -> V {
+    let least = x.0 - x.1;
+    assert!(least > 0.0, "a root that may be of nothing");
+    apply(x, f64::sqrt, 0.5 / least.sqrt(), 4.0)
+}
+
+/// For a step that upstream leaves to fast math: within its `bound` on every
+/// GPU, and `bits`, what upstream's line gives, where the compiler's choices
+/// are known, on the GPUs that ggml-metal multiplies on. On GitHub's virtual
+/// one the same line was the next float (#1247). What goes through `rounded`
+/// and `added` alone is the same bits everywhere and needs none of this.
+pub(crate) fn close_and_upstreams(got: &[f32], bound: &[V], bits: &[f32], what: &str) {
+    close(got, bound, what);
+    if crate::ggml_multiplies_here() {
+        assert_eq!(got, bits, "{what}: the bits");
+    }
+}

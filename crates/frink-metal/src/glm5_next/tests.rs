@@ -11,7 +11,9 @@ use crate::bind::testing::{buf, close, noise, read, run, Buf};
 use crate::bind::{At, Dev};
 use crate::block_index::{encode_select_weighted, BlockKeys, Blocks, HeadWeights, Own};
 use crate::block_pool::{encode_pool, Pool};
-use crate::streams::{encode_gates, encode_reduce, encode_write, GateParams, HcForm, MIX, STREAMS};
+use crate::streams::{
+    encode_gates, encode_reduce, encode_write, GateParams, HcForm, Steps, MIX, STREAMS,
+};
 
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
@@ -116,9 +118,9 @@ fn streams_are_reduced_mixed_and_averaged() {
         let quarters = buf(dev, &[0.25; 4]);
         let (r, m) = (buf(dev, &vec![9.0; n * d]), buf(dev, &vec![9.0; n * d]));
         let [xa, ga, oa, qa, ra, ma] = [&xb, &gb, &o, &quarters, &r, &m].map(|b| At::of(b));
-        encode_reduce(enc, dev, xa, ga, ra, n, (STREAMS, d), MIX).unwrap();
-        encode_reduce(enc, dev, xa, qa, ma, n, (STREAMS, d), 0).unwrap();
-        encode_write(enc, dev, xa, oa, ga, n, (STREAMS, d), MIX).unwrap();
+        encode_reduce(enc, dev, xa, ga, ra, n, (STREAMS, d), MIX, Steps::Fused).unwrap();
+        encode_reduce(enc, dev, xa, qa, ma, n, (STREAMS, d), 0, Steps::Fused).unwrap();
+        encode_write(enc, dev, xa, oa, ga, n, (STREAMS, d), MIX, Steps::Fused).unwrap();
         got = vec![r, m, xb];
     });
     close(&read(&got[0], n * d), &reduced, 2e-6, "reduced");
