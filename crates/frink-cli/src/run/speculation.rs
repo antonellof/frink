@@ -172,7 +172,7 @@ pub(super) fn run_infer_speculative(
             // cannot see its own rows cannot roll back the ones the target
             // rejected. Found by running it: on Metal this panicked
             // mid-answer, after the first block had already been printed.
-            let _ = model_drafter.propose(tokens, &[], 1);
+            let _ = model_drafter.propose(tokens, &[], 1)?;
             if !model_drafter.keeps_host_kv() {
                 anyhow::bail!(
                     "--model-draft needs the draft model's KV cache in host memory, and this \

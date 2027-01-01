@@ -106,6 +106,31 @@ impl Decoder {
         Self::random_small(config, n_layers, vocab_size, WeightMatrix::F32)
     }
 
+    /// Makes `token`'s embedding a NaN, so that a sequence has no usable
+    /// scores from the position that reads it on, and every other sequence
+    /// is as it was. For tests of what a caller makes of that.
+    pub fn poison_token(&mut self, token: usize) {
+        match &mut self.embedding {
+            WeightMatrix::F32(table) => {
+                let width = table.shape[1];
+                table.data[token * width..][..width].fill(f32::NAN);
+            }
+            // The scale of each block of 32, an f16.
+            WeightMatrix::Quantized {
+                data: WeightBytes::Owned(data),
+                cols,
+                kind: QuantKind::Q8_0,
+                ..
+            } => {
+                let row = *cols / 32 * 34;
+                for block in data[token * row..][..row].as_chunks_mut::<34>().0 {
+                    block[..2].copy_from_slice(&0x7e00u16.to_le_bytes());
+                }
+            }
+            _ => panic!("not an embedding `new_random_small` makes"),
+        }
+    }
+
     /// [`Self::new_random_small`] with every projection and the head
     /// stored as Q8_0, for a test of a device path, which has no kernel
     /// for F32 rows. Widths must be whole blocks of 32.

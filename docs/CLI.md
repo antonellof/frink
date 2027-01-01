@@ -529,6 +529,12 @@ fill-in-the-middle separators, less the two texts llama.cpp takes out
 place, and is refused beside a grammar or a JSON schema, as in llama.cpp.
 `frink-server` uses the same set.
 
+A run also ends, with an error and a failure as its exit status, where the
+model's scores hold a NaN or +infinity, or nothing finite: the model's
+numbers left their range on that backend, and there is no token to draw.
+The error names the position. What was printed stays. llama.cpp goes on
+there (ADR 0009, #1205).
+
 ### T5
 
 An encoder-decoder file (`t5`) runs on `frink -m`. The prompt goes to the

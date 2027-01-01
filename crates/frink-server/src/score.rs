@@ -262,7 +262,9 @@ async fn score_inner(
 }
 
 fn pair_error(index: usize, e: frink_models::EmbedError) -> ApiError {
-    crate::invalid_request(&format!("pair {index}: {e}"), "text_1")
+    crate::api_error::embed_error_response(e, |why| {
+        crate::invalid_request(&format!("pair {index}: {why}"), "text_1")
+    })
 }
 
 #[cfg(test)]

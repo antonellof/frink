@@ -250,6 +250,8 @@ impl ModelDraft {
         let mut drafter = frink_models::DraftModelSpeculator::from_weights(
             weights, target, self.max, self.p_min,
         )?;
+        // For the KV alone: a request whose draft rows are unusable says so
+        // itself, and token 0 is no request.
         let _ = drafter.propose(&[0], &[], 1);
         if !drafter.keeps_host_kv() {
             bail!(

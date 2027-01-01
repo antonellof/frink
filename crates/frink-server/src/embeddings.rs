@@ -39,6 +39,8 @@
 //!   the encoder path only — row 0 of a decoder's hidden states is its
 //!   BOS position and means nothing in particular.
 
+use crate::api_error::{embed_error_response, unusable_vector};
+use frink_models::sampling::usable_row::UnusableVector;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -239,10 +241,10 @@ async fn encoder_embeddings(
             prompt_tokens += ids.len();
             let hidden = encoder
                 .hidden_states(text)
-                .map_err(|e| bad_request(e.to_string()))?;
+                .map_err(|e| embed_error_response(e, bad_request))?;
             let mut embedding = encoder
                 .pool(&hidden, pooling)
-                .map_err(|e| bad_request(e.to_string()))?;
+                .map_err(|e| embed_error_response(e, bad_request))?;
             l2_normalize(&mut embedding);
             out.push(entry(i, embedding));
         }
@@ -283,6 +285,7 @@ async fn decoder_embeddings(
             let n_embd = hiddens[0].len();
             let flat: Vec<f32> = hiddens.concat();
             let embedding = pool(&flat, n_embd, pooling).map_err(|e| bad_request(e.to_string()))?;
+            UnusableVector::check(&embedding).map_err(unusable_vector)?;
             out.push(entry(i, embedding));
         }
         Ok::<_, ApiError>((out, prompt_tokens))

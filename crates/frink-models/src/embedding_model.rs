@@ -11,6 +11,7 @@
 //! WordPiece does not add its own specials, or that CLS pooling means
 //! row zero.
 
+use crate::sampling::usable_row::UnusableVector;
 use frink_gguf::ShardedGguf;
 use thiserror::Error;
 
@@ -189,6 +190,8 @@ pub enum EmbedError {
          scores would be others than llama-server's (#1149)"
     )]
     RerankTemplate { name: String, arch: String },
+    #[error(transparent)]
+    Unusable(#[from] UnusableVector),
 }
 
 /// The template llama-server builds a rerank prompt from in place of the
@@ -432,6 +435,7 @@ impl EmbeddingModel {
         self.one_vector(self.pooling_type())?;
         let ids = self.token_ids(text);
         let mut v = self.encoder.embed_tokens(&ids)?;
+        UnusableVector::check(&v)?;
         if normalize {
             l2_normalize(&mut v);
         }
@@ -447,7 +451,9 @@ impl EmbeddingModel {
     /// [`Self::hidden_states`]' rows pooled as `ty` says, and through what
     /// the graph does to a pooled row.
     pub fn pool(&self, hidden: &[f32], ty: PoolingType) -> Result<Vec<f32>, EmbedError> {
-        Ok(self.encoder.pool(hidden, ty)?)
+        let pooled = self.encoder.pool(hidden, ty)?;
+        UnusableVector::check(&pooled)?;
+        Ok(pooled)
     }
 
     /// The checkpoint's reranker classification head, or `None` for a
@@ -510,7 +516,9 @@ impl EmbeddingModel {
         let hidden = self.pair_hidden_states(pair)?;
         let pooled = pool(&hidden, self.encoder.n_embd(), head.pooling())
             .map_err(|e| EmbedError::Encode(EncodeError::Pooling(e)))?;
-        Ok(head.score(&pooled))
+        let score = head.score(&pooled);
+        UnusableVector::check(&[score])?;
+        Ok(score)
     }
 
     /// Un-pooled `n_tokens × n_embd` hidden states for a pair built by

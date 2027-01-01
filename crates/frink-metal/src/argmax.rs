@@ -5,13 +5,52 @@
 //! comparison with it holds. The kernel answers the same, on integer keys
 //! made from the bits: Metal's fast math leaves a float comparison with a
 //! NaN undefined.
+//!
+//! The host never sees these scores, so the kernel also says whether they
+//! are ones to choose from: a flag for a row that holds a NaN or +infinity,
+//! or nothing finite (#1205, `frink_models::sampling::usable_row` for the
+//! rows the host has). The id stays a valid one, because the next step's
+//! embedding gather may already be reading it.
 
+use crate::attn::alloc_u32_buffer;
 use crate::dispatch::dispatch_counted;
 use crate::gpu::{ensure_pipeline, MetalError};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder, MTLDevice, MTLSize};
 use std::ptr::NonNull;
+
+/// What [`encode_argmax`] writes: an id a row, then a flag a row. The flags
+/// are behind the ids so that a gather reads the ids as they lie.
+pub(crate) struct Choices(Retained<ProtocolObject<dyn MTLBuffer>>);
+
+impl Choices {
+    pub(crate) fn alloc(
+        device: &Retained<ProtocolObject<dyn MTLDevice>>,
+        rows: usize,
+    ) -> Result<Self, MetalError> {
+        Ok(Choices(alloc_u32_buffer(device, 2 * rows)?))
+    }
+
+    pub(crate) fn buffer(&self) -> &Retained<ProtocolObject<dyn MTLBuffer>> {
+        &self.0
+    }
+
+    /// The choices of a dispatch over `rows` rows, once its command buffer
+    /// has completed. `None` for a row with no scores to choose from.
+    pub(crate) fn read(&self, rows: usize) -> Vec<Option<u32>> {
+        let all = crate::host_copy::read::<u32>(&self.0, 2 * rows);
+        let (ids, unusable) = all.split_at(rows);
+        let one = |(&id, &bad): (&u32, &u32)| (bad == 0).then_some(id);
+        ids.iter().zip(unusable).map(one).collect()
+    }
+
+    /// The one row of a token's decode, as the sampler takes a token chosen
+    /// for it: the id alone, or a NaN, which it refuses by name.
+    pub(crate) fn read_folded(&self) -> Vec<f32> {
+        vec![self.read(1)[0].map_or(f32::NAN, |id| id as f32)]
+    }
+}
 
 /// One threadgroup a row. Each thread scans a strided slice, then a
 /// tree-reduce keeps the lowest index of equal keys. A single thread over
@@ -20,6 +59,9 @@ use std::ptr::NonNull;
 const ARGMAX_KERNEL_SRC: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
+
+constant uint KEY_PLUS_INF = 0xff800000u;
+constant uint KEY_MINUS_INF = 0x00800000u;
 
 // Orders as the floats do: 0 for a NaN, one key for both zeros.
 static inline uint argmax_key(uint bits) {
@@ -35,14 +77,18 @@ kernel void argmax_rows(
     uint row [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint tg [[threads_per_threadgroup]],
+    uint rows [[threadgroups_per_grid]],
     threadgroup uint* sh_k [[threadgroup(0)]],
-    threadgroup uint* sh_i [[threadgroup(1)]]
+    threadgroup uint* sh_i [[threadgroup(1)]],
+    threadgroup uint* sh_nan [[threadgroup(2)]]
 ) {
     device const uint* x = logits + (size_t)row * n;
     uint bk = 0u;
     uint bi = 0u;
+    uint nans = 0u;
     for (uint i = tid; i < n; i += tg) {
         uint k = argmax_key(x[i]);
+        nans |= uint(k == 0u);
         if (k > bk) {
             bk = k;
             bi = i;
@@ -50,6 +96,7 @@ kernel void argmax_rows(
     }
     sh_k[tid] = bk;
     sh_i[tid] = bi;
+    sh_nan[tid] = nans;
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     for (uint stride = tg >> 1; stride > 0u; stride >>= 1) {
@@ -62,35 +109,40 @@ kernel void argmax_rows(
                 sh_k[tid] = k2;
                 sh_i[tid] = i2;
             }
+            sh_nan[tid] |= sh_nan[tid + stride];
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     if (tid == 0u) {
         out_idx[row] = argmax_key(x[0]) == 0u ? 0u : sh_i[0];
+        // The largest key says both: +infinity is above every other score,
+        // and nothing finite leaves -infinity.
+        bool usable = sh_nan[0] == 0u && sh_k[0] < KEY_PLUS_INF && sh_k[0] > KEY_MINUS_INF;
+        out_idx[rows + row] = usable ? 0u : 1u;
     }
 }
 "#;
 
 /// Encode the argmax of each of `rows` rows of `n` f32 values in `x` into
-/// the `u32` at `out_idx[row]`.
+/// `choices`.
 pub(crate) fn encode_argmax(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     x: &ProtocolObject<dyn MTLBuffer>,
-    out_idx: &ProtocolObject<dyn MTLBuffer>,
+    choices: &Choices,
     n: usize,
     rows: usize,
 ) -> Result<(), MetalError> {
-    assert!(n > 0 && x.length() >= rows * n * 4 && out_idx.length() >= rows * 4);
+    assert!(n > 0 && x.length() >= rows * n * 4 && choices.0.length() >= rows * 8);
     let pipe = ensure_pipeline(device, ARGMAX_KERNEL_SRC, "argmax_rows")?;
     encoder.setComputePipelineState(&pipe.0);
     // Power-of-two TG; 1024 covers vocab with ~128 iters/thread on Llama-3.
     let tg = 1024usize;
     // SAFETY: arguments bound as `crate::host_copy` says; the kernel reads
-    // `rows * n` values and writes `rows`, asserted above.
+    // `rows * n` values and writes `2 * rows`, asserted above.
     unsafe {
         encoder.setBuffer_offset_atIndex(Some(x), 0, 0);
-        encoder.setBuffer_offset_atIndex(Some(out_idx), 0, 1);
+        encoder.setBuffer_offset_atIndex(Some(&choices.0), 0, 1);
         let mut n_u = n as u32;
         encoder.setBytes_length_atIndex(
             NonNull::new(&mut n_u as *mut u32 as *mut _).unwrap(),
@@ -99,6 +151,7 @@ pub(crate) fn encode_argmax(
         );
         encoder.setThreadgroupMemoryLength_atIndex(tg * 4, 0);
         encoder.setThreadgroupMemoryLength_atIndex(tg * 4, 1);
+        encoder.setThreadgroupMemoryLength_atIndex(tg * 4, 2);
     }
     dispatch_counted(
         encoder,
@@ -136,7 +189,8 @@ mod tests {
     /// Every row in one dispatch, against the host's rule.
     ///
     /// Sabotage: keep the later index of equal keys; red. Do not look at
-    /// logit 0; red. Drop the row's offset; red.
+    /// logit 0; red. Drop the row's offset; red. Leave the flag at 0, or
+    /// leave `sh_nan` out of the reduce; red.
     #[test]
     #[ignore = "needs a real Metal GPU"]
     fn every_row_is_the_hosts_greedy_choice() {
@@ -174,20 +228,31 @@ mod tests {
             filled(0.0, &[(1234, tiny)]),
             filled(-1.0, &[(77, -tiny), (78, -tiny)]),
             filled(nan, &[]),
+            with(&[(2998, inf)]),
         ];
         let want: Vec<u32> = rows.iter().map(|r| host(r)).collect();
         assert!(want.contains(&1023) && want.contains(&1234), "{want:?}");
+        let usable = |r: &[f32]| {
+            r.iter().any(|v| v.is_finite()) && !r.iter().any(|v| v.is_nan() || *v == inf)
+        };
+        let unusable: Vec<u32> = rows.iter().map(|r| u32::from(!usable(r))).collect();
+        assert_eq!(unusable, [0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1]);
 
         let shared = shared_metal().expect("metal");
         let device = &shared.device;
         let x = crate::attn::upload_f32(device, &rows.concat()).unwrap();
-        let out = crate::attn::upload_f32(device, &vec![-1.0; rows.len()]).unwrap();
+        let out = Choices(crate::attn::upload_f32(device, &vec![-1.0; 2 * rows.len()]).unwrap());
         let cmd = shared.queue.commandBuffer().unwrap();
         let enc = cmd.computeCommandEncoder().unwrap();
         encode_argmax(&enc, device, &x, &out, N, rows.len()).unwrap();
         enc.endEncoding();
         cmd.commit();
         crate::dispatch::wait_counted(&cmd);
-        assert_eq!(crate::host_copy::read::<u32>(&out, rows.len()), want);
+        let got = crate::host_copy::read::<u32>(&out.0, 2 * rows.len());
+        assert_eq!(got, [want.clone(), unusable.clone()].concat());
+        let read = out.read(rows.len());
+        for (row, got) in read.into_iter().enumerate() {
+            assert_eq!(got, (unusable[row] == 0).then_some(want[row]), "row {row}");
+        }
     }
 }

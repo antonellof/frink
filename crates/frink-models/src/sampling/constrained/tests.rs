@@ -179,7 +179,9 @@ fn nothing_left_is_complete_or_an_error() {
             assert_eq!(draw(&done).unwrap(), Draw::Complete);
             assert!(matches!(
                 draw(&stuck),
-                Err(ConstraintError::NoAllowedToken { accepted: 1 })
+                Err(DrawError::Constraint(ConstraintError::NoAllowedToken {
+                    accepted: 1
+                }))
             ));
         }
     }
@@ -192,11 +194,16 @@ fn nothing_left_is_complete_or_an_error() {
             &open,
             false
         ),
-        Err(ConstraintError::NoAllowedToken { accepted: 0 })
+        Err(DrawError::Constraint(ConstraintError::NoAllowedToken {
+            accepted: 0
+        }))
     ));
     assert!(matches!(
         Sampler::new(3).sample_constrained(&[2.0], &at(0.0), none(), &mut |_| {}, &open, false),
-        Err(ConstraintError::VocabMismatch { got: 1, .. })
+        Err(DrawError::Constraint(ConstraintError::VocabMismatch {
+            got: 1,
+            ..
+        }))
     ));
 }
 
@@ -266,7 +273,7 @@ fn at_temperature_zero_the_token_is_the_one_masking_first_gives() {
             let want = match outcome {
                 MaskOutcome::Complete => Draw::Complete,
                 MaskOutcome::Allowed => Draw::Token {
-                    id: Sampler::new(1).sample(&masked, &at(0.0), none()),
+                    id: Sampler::new(1).sample(&masked, &at(0.0), none()).unwrap(),
                     probs: None,
                 },
             };
@@ -383,5 +390,36 @@ fn draws_match_libllama() {
             );
         }
         assert!(ours.is_empty(), "{name}: only here: {ours:?}");
+    }
+}
+
+/// The model's fault is named as the model's, not as a grammar that allows
+/// nothing.
+///
+/// Sabotage: drop the check from `Sampler::sample_inner`; red.
+#[test]
+fn an_unusable_row_is_not_the_constraints_fault() {
+    struct Anything;
+    impl Constraint for Anything {
+        fn vocab_size(&self) -> usize {
+            3
+        }
+        fn admits(&self, _: usize) -> Result<bool, ConstraintError> {
+            Ok(true)
+        }
+        fn mask(&self, _: &mut [f32]) -> Result<MaskOutcome, ConstraintError> {
+            Ok(MaskOutcome::Allowed)
+        }
+    }
+    for bad in [[0.0, f32::INFINITY, 1.0], [f32::NEG_INFINITY; 3]] {
+        let drawn = Sampler::new(1).sample_constrained(
+            &bad,
+            &SamplingParams::default(),
+            PenaltyWindow::new(&[1], &[]),
+            &mut |_| {},
+            &Anything,
+            false,
+        );
+        assert!(matches!(drawn, Err(DrawError::Row(_))), "{drawn:?}");
     }
 }

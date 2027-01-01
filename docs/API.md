@@ -924,6 +924,13 @@ Two ceilings do not move with load. Hitting one is a `400`, never a
 of the ceiling, priced as `frink inspect-plan` prints. The per-request
 ceiling is checked first.
 
+A model whose numbers leave their range is a `500`: its scores hold a NaN or
++infinity, or nothing finite, or a vector or score for a text is not finite.
+The message names the position and the backend, and says so where the scores
+are a drafter's, in which case the server works without that drafter. A
+stream ends with an error event after the text already sent. Under
+continuous batching only that request ends.
+
 Momentary pressure is a `503` with `Retry-After`, counted separately in
 `/metrics`. Every `503` carries `Retry-After: 1` unless the handler set
 its own.
