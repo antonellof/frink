@@ -41,6 +41,16 @@ changed under us.
   last-bit changes of the f32 weights and, for an f32 file, on its CPU.
   Otherwise the golden is one of two right answers and the next GPU gives
   the other. The prompt is never chosen by where frink passes.
+  The moved weights can leave a near tie standing, as they did on prompts of
+  `grovemoe_q8`, `bienenelfe1` and `mistral_large4` (#1201): libllama takes
+  another expert or position with tensor units than without, and its 64
+  copies show nothing of it. So a new Metal golden's prompt for such a model
+  passes `tools/oracle/choice_margin.py` too.
+  Take no golden from `inkling2_loop_tiny` or `inkling2_loop_metal_tiny` over
+  a prompt of 20 tokens or more: rounding alone changes the text. On
+  libllama's CPU, 3 and 36 of the 64 copies write other tokens at 20, and 62
+  and 64 at 40 (#1201). `inkling2_loop_wide_tiny` is the file for longer
+  prompts.
   One exception: where the CPU differs only by its order of exactly equal
   scores, which ADR 0009 documents, and Metal's own answer holds over the
   batch sizes and the 64 copies, the golden stands, with the count of ties in
