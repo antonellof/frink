@@ -150,6 +150,26 @@ pub(super) fn run_metis16_infer(
     })
 }
 
+/// RWKV (`rwkv7`, `arwkv7`) via [`frink_models::RwkvEngine`], on the host.
+/// It has no K and V; the cache types are held to what an engine takes.
+pub(super) fn run_rwkv_infer(
+    args: InferArgs,
+    path: &Path,
+    file: &ShardedGguf,
+) -> anyhow::Result<()> {
+    run_token_engine(args, path, file, "RWKV", |path, args| {
+        let served =
+            frink_models::load_rwkv_engine_from_path(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let ServedEngine::Rwkv(engine) = served else {
+            anyhow::bail!("expected ServedEngine::Rwkv");
+        };
+        frink_models::engine_kv_dtype("RWKV", super::host_kv_types_for(args)?)
+            .map_err(anyhow::Error::msg)?;
+        super::flash_attn_for(args)?;
+        Ok(*engine)
+    })
+}
+
 /// T5 (`t5`) via [`frink_models::T5Engine`]: the prompt goes to the
 /// encoder, and the decoder answers from its own start token.
 pub(super) fn run_t5_infer(args: InferArgs, path: &Path, file: &ShardedGguf) -> anyhow::Result<()> {

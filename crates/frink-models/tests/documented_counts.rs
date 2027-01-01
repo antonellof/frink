@@ -134,13 +134,11 @@ fn runs_on_its_own_engine(kind: SelectedEngineKind) -> bool {
     match kind {
         K::Mla | K::Gemma4 | K::Inkling2 | K::Deepseek4 => true,
         K::Nemochonk | K::Zaya1 | K::Metis16 | K::Qwen4exp | K::Glm5Next | K::MlaDsa => true,
-        K::EncoderDecoder => true,
+        K::EncoderDecoder | K::Rwkv => true,
         // The audited count's.
         K::GenericDecoder => false,
         // Refused by name.
         K::DedicatedStack => false,
-        // No engine yet.
-        K::RecurrentHybrid => false,
     }
 }
 

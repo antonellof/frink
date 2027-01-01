@@ -46,8 +46,8 @@ use anyhow::Context;
 use corpus::{Case, CORPUS};
 use frink_gguf::ShardedGguf;
 use frink_models::tokenizer::{
-    should_add_bos_token, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer,
-    GgufUnigramTokenizer, GgufWordPieceTokenizer, SpecialTokens,
+    should_add_bos_token, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufRwkvTokenizer,
+    GgufSpmTokenizer, GgufUnigramTokenizer, GgufWordPieceTokenizer, SpecialTokens,
 };
 use std::path::Path;
 use std::process::Command;
@@ -157,6 +157,8 @@ enum Encoder {
     WordPiece(GgufWordPieceTokenizer),
     /// `tokenizer.ggml.model == "plamo2"`, PLaMo-2's suffix-table segmenter.
     Plamo2(Box<GgufPlamo2Tokenizer>),
+    /// `tokenizer.ggml.model == "rwkv"`, the longest token of bytes.
+    Rwkv(Box<GgufRwkvTokenizer>),
 }
 
 impl Encoder {
@@ -167,9 +169,10 @@ impl Encoder {
             Some("t5") => Encoder::Unigram(Box::new(GgufUnigramTokenizer::from_gguf(file)?)),
             Some("bert") => Encoder::WordPiece(GgufWordPieceTokenizer::from_gguf(file)?),
             Some("plamo2") => Encoder::Plamo2(Box::new(GgufPlamo2Tokenizer::from_gguf(file)?)),
+            Some("rwkv") => Encoder::Rwkv(Box::new(GgufRwkvTokenizer::from_gguf(file)?)),
             other => anyhow::bail!(
                 "parity does not cover tokenizer {other:?} — it builds gpt2/gemma4 (BPE), \
-                 llama (SPM), t5 (unigram), bert (WordPiece) and plamo2 vocabularies only"
+                 llama (SPM), t5 (unigram), bert (WordPiece), plamo2 and rwkv vocabularies only"
             ),
         })
     }
@@ -181,6 +184,7 @@ impl Encoder {
             Encoder::Unigram(t) => t.encode(text, mode),
             Encoder::WordPiece(t) => t.encode(text, mode),
             Encoder::Plamo2(t) => t.encode(text, mode),
+            Encoder::Rwkv(t) => t.encode(text, mode),
         }
     }
 
@@ -196,6 +200,7 @@ impl Encoder {
             Encoder::Unigram(t) => t.decode(&[id]),
             Encoder::WordPiece(t) => t.decode(&[id]),
             Encoder::Plamo2(t) => t.decode(&[id]),
+            Encoder::Rwkv(t) => t.decode(&[id]),
         }
     }
 
@@ -206,6 +211,7 @@ impl Encoder {
             Encoder::Unigram(t) => t.vocab_size(),
             Encoder::WordPiece(t) => t.vocab_size(),
             Encoder::Plamo2(t) => t.vocab_size(),
+            Encoder::Rwkv(t) => t.vocab_size(),
         }
     }
 }

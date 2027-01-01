@@ -323,6 +323,10 @@ pub(crate) async fn run(
                  and places no expert by budget. Unset it; FRINK_EXPERT_CACHE_BYTES bounds its \
                  experts' host memory on the CPU."
             ),
+            model::LoadedModel::Rwkv(_) => anyhow::bail!(
+                "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the RWKV engine, \
+                 which has no experts and runs on the host CPU only (#1242). Unset it."
+            ),
             model::LoadedModel::Nemochonk(_) => anyhow::bail!(
                 "FRINK_GPU_VRAM_BUDGET_BYTES is set but the loaded model runs on the NemoChonk \
                  engine, which runs on the host CPU only (#538). Unset it; \
@@ -461,6 +465,7 @@ pub(crate) async fn run(
                 | model::LoadedModel::Nemochonk(_)
                 | model::LoadedModel::Zaya1(_)
                 | model::LoadedModel::Metis16(_)
+                | model::LoadedModel::Rwkv(_)
                 | model::LoadedModel::Qwen4exp(_)
                 | model::LoadedModel::Glm5Next(_)
                 | model::LoadedModel::Encoder(_) => {

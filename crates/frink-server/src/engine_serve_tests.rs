@@ -178,6 +178,24 @@ async fn a_metis16_gguf_is_served_with_the_engines_own_tokens() {
         .await;
 }
 
+/// An `rwkv7` and an `arwkv7` GGUF likewise.
+///
+/// Sabotage: drop the `SelectedEngineKind::Rwkv` branch in
+/// `model::load_gguf_file`.
+#[tokio::test]
+async fn an_rwkv_gguf_is_served_with_the_engines_own_tokens() {
+    for name in ["rwkv7", "arwkv7"] {
+        let load = |path: &str, file: &_, _| model::load_rwkv_checkpoint(path, file);
+        streams_and_serves_its_own_tokens(name, load, Model::Rwkv).await;
+    }
+}
+
+pub(crate) fn rwkv7() -> Model {
+    let path = fixture("rwkv7");
+    let file = frink_gguf::ShardedGguf::open(&path).unwrap();
+    Model::Rwkv(model::load_rwkv_checkpoint(&path, &file).unwrap())
+}
+
 pub(crate) fn zaya1() -> Model {
     let path = fixture("zaya1");
     let file = frink_gguf::ShardedGguf::open(&path).unwrap();
@@ -218,6 +236,18 @@ async fn metis16s_carried_state_is_shared_by_nothing() {
         unreachable!("loaded as one")
     };
     nothing_shares_the_state_of("metis16", "Metis 1.6", metis16(), alone).await;
+}
+
+/// RWKV has no rows at all: a sequence is two rows and a matrix a head in every
+/// layer, and the same ways are closed to it, by name.
+///
+/// Sabotage: as above, for `LoadedModel::Rwkv`.
+#[tokio::test]
+async fn rwkvs_carried_state_is_shared_by_nothing() {
+    let Model::Rwkv(alone) = rwkv7() else {
+        unreachable!("loaded as one")
+    };
+    nothing_shares_the_state_of("rwkv7", "RWKV", rwkv7(), alone).await;
 }
 
 /// `served` and `alone` are the fixture loaded twice, and `name` what the
@@ -324,7 +354,9 @@ async fn streams_and_serves_its_own_tokens<E: frink_models::Engine>(
     };
     let resident = load(None);
     let want = engine_greedy(&resident, "hi", N);
-    for budget in [None, Some(8 * 1024)] {
+    // Only routed experts are streamed.
+    let streams = !resident.engine.expert_map().layers.is_empty();
+    for budget in std::iter::once(None).chain(streams.then_some(Some(8 * 1024))) {
         let loaded = load(budget);
         let (want_text, model_name) = (loaded.tokenizer.decode(&want), loaded.name.clone());
         let served = serve(loaded);

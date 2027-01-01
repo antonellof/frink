@@ -5,8 +5,8 @@ use frink_gguf::TensorSource;
 
 use crate::dry::DryVocab;
 use crate::tokenizer::{
-    ByteTokenizer, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufSpmTokenizer, GgufUnigramTokenizer,
-    HiddenTokens, SpecialTokens,
+    ByteTokenizer, GgufBpeTokenizer, GgufPlamo2Tokenizer, GgufRwkvTokenizer, GgufSpmTokenizer,
+    GgufUnigramTokenizer, HiddenTokens, SpecialTokens,
 };
 use crate::TextTokenizer;
 
@@ -19,6 +19,7 @@ pub enum GgufTokenizer {
     Spm(GgufSpmTokenizer),
     Unigram(Box<GgufUnigramTokenizer>),
     Plamo2(Box<GgufPlamo2Tokenizer>),
+    Rwkv(Box<GgufRwkvTokenizer>),
     Byte,
 }
 
@@ -38,6 +39,7 @@ impl GgufTokenizer {
             Some("plamo2") => {
                 GgufTokenizer::Plamo2(Box::new(GgufPlamo2Tokenizer::from_gguf(file)?))
             }
+            Some("rwkv") => GgufTokenizer::Rwkv(Box::new(GgufRwkvTokenizer::from_gguf(file)?)),
             // Frink has WordPiece; what is missing is anything to generate.
             Some("bert") => anyhow::bail!(
                 "this checkpoint's tokenizer is `bert` (WordPiece), which means it is a \
@@ -45,14 +47,14 @@ impl GgufTokenizer {
                  embed with it: start frink-server with FRINK_EMBEDDING_MODEL_PATH pointing at \
                  this file and POST /v1/embeddings."
             ),
-            Some(known @ ("rwkv" | "none")) => anyhow::bail!(
+            Some(known @ "none") => anyhow::bail!(
                 "this checkpoint's tokenizer is `{known}`, which frink cannot read yet. \
                  Supported: `llama` (SentencePiece), `gpt2` and `gemma4` (BPE), `t5` (Unigram), \
-                 `plamo2`."
+                 `plamo2`, `rwkv`."
             ),
             other => anyhow::bail!(
                 "this checkpoint declares tokenizer.ggml.model = {other:?}, which frink does \
-                 not recognise. Supported: `llama`, `gpt2`, `gemma4`, `t5`, `plamo2`. Serving it \
+                 not recognise. Supported: `llama`, `gpt2`, `gemma4`, `t5`, `plamo2`, `rwkv`. Serving it \
                  would mean feeding the model ids from a vocabulary it was not trained on, which \
                  produces fluent text that is wrong rather than an error."
             ),
@@ -84,6 +86,11 @@ impl GgufTokenizer {
                 .into_iter()
                 .map(|id| id as usize)
                 .collect(),
+            GgufTokenizer::Rwkv(t) => t
+                .encode(text, specials)
+                .into_iter()
+                .map(|id| id as usize)
+                .collect(),
             // A byte vocabulary has no special entries, so the setting
             // has nothing to select.
             GgufTokenizer::Byte => ByteTokenizer::encode(text)
@@ -100,6 +107,7 @@ impl GgufTokenizer {
             GgufTokenizer::Spm(t) => t.decode(&ids32),
             GgufTokenizer::Unigram(t) => t.decode(&ids32),
             GgufTokenizer::Plamo2(t) => t.decode(&ids32),
+            GgufTokenizer::Rwkv(t) => t.decode(&ids32),
             GgufTokenizer::Byte => ByteTokenizer::decode(&ids32),
         }
     }
@@ -112,6 +120,7 @@ impl GgufTokenizer {
             GgufTokenizer::Spm(t) => t.find_piece(text),
             GgufTokenizer::Unigram(t) => t.find_piece(text),
             GgufTokenizer::Plamo2(t) => t.find_piece(text),
+            GgufTokenizer::Rwkv(t) => t.find_piece(text),
             GgufTokenizer::Byte => None,
         }
         .map(|id| id as usize)
@@ -129,6 +138,7 @@ impl GgufTokenizer {
             GgufTokenizer::Spm(t) => t.render(&ids32),
             GgufTokenizer::Unigram(t) => t.render(&ids32),
             GgufTokenizer::Plamo2(t) => t.render(&ids32),
+            GgufTokenizer::Rwkv(t) => t.render(&ids32),
             // No llama.cpp counterpart, and no special entries.
             GgufTokenizer::Byte => ByteTokenizer::decode(&ids32),
         }
@@ -143,6 +153,7 @@ impl GgufTokenizer {
             GgufTokenizer::Spm(t) => t.decode_bytes(&ids32),
             GgufTokenizer::Unigram(t) => t.decode_bytes(&ids32),
             GgufTokenizer::Plamo2(t) => t.decode_bytes(&ids32),
+            GgufTokenizer::Rwkv(t) => t.decode_bytes(&ids32),
             GgufTokenizer::Byte => crate::tokenizer::ByteTokenizer::decode_bytes(&ids32),
         }
     }
@@ -154,6 +165,7 @@ impl GgufTokenizer {
             GgufTokenizer::Spm(t) => t.control_tokens(),
             GgufTokenizer::Unigram(t) => t.control_tokens(),
             GgufTokenizer::Plamo2(t) => t.control_tokens(),
+            GgufTokenizer::Rwkv(t) => t.control_tokens(),
             GgufTokenizer::Byte => HiddenTokens::default(),
         }
     }
@@ -164,6 +176,7 @@ impl GgufTokenizer {
             GgufTokenizer::Spm(t) => t.vocab_size(),
             GgufTokenizer::Unigram(t) => t.vocab_size(),
             GgufTokenizer::Plamo2(t) => t.vocab_size(),
+            GgufTokenizer::Rwkv(t) => t.vocab_size(),
             GgufTokenizer::Byte => 256,
         }
     }
@@ -174,6 +187,7 @@ impl GgufTokenizer {
             GgufTokenizer::Spm(_) => "gguf-spm",
             GgufTokenizer::Unigram(_) => "gguf-unigram",
             GgufTokenizer::Plamo2(_) => "gguf-plamo2",
+            GgufTokenizer::Rwkv(_) => "gguf-rwkv",
             GgufTokenizer::Byte => "byte (no real vocabulary loaded)",
         }
     }

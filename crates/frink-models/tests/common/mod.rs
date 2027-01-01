@@ -33,6 +33,7 @@ pub mod mtmd_qwen4exp;
 pub mod nemochonk;
 pub mod quant_encode;
 pub mod qwen4exp;
+pub mod rwkv7;
 pub mod synthetic_gptoss;
 pub mod synthetic_llama;
 pub mod t5;
