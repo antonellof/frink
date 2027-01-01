@@ -25,6 +25,9 @@ pub enum GluMetal {
     /// `beta tanh(gate / beta) sigmoid(gate) * lb tanh(up / lb)`, `up` as it
     /// is where `lb`, the linear beta, is not above 0 (`LLM_FFN_SITU`).
     Situ { beta: f32, linear_beta: f32 },
+    /// gpt-oss's: the gate bounded above, `gate sigmoid(alpha gate)` times one
+    /// more than `up` bounded on both sides (`ggml_swiglu_oai`).
+    SwigluOai { alpha: f32, limit: f32 },
 }
 
 /// `(1/beta, beta, 1/lb, lb)`, as `situ` in the kernels reads them.
@@ -123,6 +126,39 @@ kernel void silu_mul_f32_to_f16(
     }
 }
 
+// `at` is alpha and the limit, in `kernel_swiglu_oai`'s order.
+static inline float swiglu_oai(float g, float u, float2 at) {
+    g = min(g, at.y);
+    u = max(min(u, at.y), -at.y);
+    return (g / (1.0f + exp(-g * at.x))) * (1.0f + u);
+}
+
+kernel void swiglu_oai_f32(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device float* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    constant float2& at [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = swiglu_oai(gate[i], up[i], at);
+    }
+}
+
+kernel void swiglu_oai_f32_to_f16(
+    device const float* gate [[buffer(0)]],
+    device const float* up [[buffer(1)]],
+    device half* out [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    constant float2& at [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i < n) {
+        out[i] = half(swiglu_oai(gate[i], up[i], at));
+    }
+}
+
 kernel void situ_mul_f32(
     device const float* gate [[buffer(0)]],
     device const float* up [[buffer(1)]],
@@ -191,6 +227,8 @@ pub(crate) fn encode_glu_act(
         }
         (GluMetal::Situ { .. }, false) => "situ_mul_f32",
         (GluMetal::Situ { .. }, true) => "situ_mul_f32_to_f16",
+        (GluMetal::SwigluOai { .. }, false) => "swiglu_oai_f32",
+        (GluMetal::SwigluOai { .. }, true) => "swiglu_oai_f32_to_f16",
     };
     let pipe = ensure_pipeline(device, GLU_KERNEL_SRC, name)?;
     encoder.setComputePipelineState(&pipe.0);
@@ -208,6 +246,10 @@ pub(crate) fn encode_glu_act(
         GluMetal::Situ { beta, linear_beta } => {
             betas = situ_betas(beta, linear_beta);
             &betas
+        }
+        GluMetal::SwigluOai { alpha, limit } => {
+            bound = [alpha, limit];
+            &bound
         }
     };
     // SAFETY: arguments bound as `crate::host_copy` says; `n` and `consts`
@@ -263,6 +305,34 @@ mod tests {
             let half: Vec<f32> = half.into_iter().map(half::f16::to_f32).collect();
             close(&half, &want, 1e-3, "half");
         }
+    }
+
+    /// Inputs past the limit on both sides, which binds the gate above only.
+    #[test]
+    #[ignore = "needs a real Metal GPU"]
+    fn a_swiglu_oai_bounds_the_gate_above_and_up_on_both_sides() {
+        let (gate, up) = (noise(300, 23, 9.0), noise(300, 24, 9.0));
+        let (alpha, limit) = (1.702f32, 3.0f32);
+        let want: Vec<f32> = std::iter::zip(&gate, &up)
+            .map(|(g, u)| {
+                let g = g.min(limit);
+                g / (1.0 + (-g * alpha).exp()) * (1.0 + u.clamp(-limit, limit))
+            })
+            .collect();
+        let mut got = Vec::new();
+        run(|enc, dev| {
+            let (g, u) = (buf(dev, &gate), buf(dev, &up));
+            let (full, half) = (buf(dev, &[9.0; 300]), buf(dev, &[9.0; 300]));
+            let act = GluMetal::SwigluOai { alpha, limit };
+            for (out, as_half) in [(&full, false), (&half, true)] {
+                encode_glu_act(enc, dev, &g, &u, out, 300, act, as_half).unwrap();
+            }
+            got = vec![full, half];
+        });
+        close(&read(&got[0], 300), &want, 2e-6, "f32");
+        let half: Vec<half::f16> = crate::host_copy::read(&got[1], 300);
+        let half: Vec<f32> = half.into_iter().map(half::f16::to_f32).collect();
+        close(&half, &want, 1e-3, "half");
     }
 
     /// Both stores, and a linear beta of 0, which leaves `up` as it is.

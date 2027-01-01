@@ -69,9 +69,41 @@ pub struct TurnMetal<'a> {
 }
 
 impl TurnMetal<'_> {
-    fn fits(&self) -> bool {
+    pub(crate) fn fits(&self) -> bool {
         self.scaling.is_none_or(|(f, _)| f.len() == self.n_rot / 2)
     }
+}
+
+/// Turns channels `from..` of `each` heads of `dim` in each of `rows` rows
+/// of `x`, by the position that `at` gives the row.
+pub(crate) fn encode_turn(
+    enc: &mut Enc,
+    dev: &Dev,
+    t: TurnMetal<'_>,
+    x: &Buffer,
+    (each, dim, from): (usize, usize, usize),
+    (at, rows): (EncodedPositions<'_>, usize),
+) -> Result<(), MetalError> {
+    let kernel = MetalRope {
+        layout: t.layout,
+        rot_dim: Some(t.n_rot),
+        attn_factor: t.scaling.map_or(1.0, |(_, magnitude)| magnitude),
+        yarn: t.yarn,
+    };
+    let factors = t.scaling.map(|(f, _)| resident_f32_shared(dev, f));
+    let factors = factors.transpose()?;
+    encode_rope_batch(
+        enc.span("mla_rope")?,
+        dev,
+        kernel,
+        RowsAt::after_f32(x, from),
+        each as u32,
+        dim as u32,
+        t.freq_base,
+        at,
+        rows as u32,
+        factors.as_ref().map(|f| &*f.buffer),
+    )
 }
 
 /// `attn_q_a` and its norm: the query latent.
@@ -450,29 +482,10 @@ impl LatentPass {
         dev: &Dev,
         t: TurnMetal<'_>,
         x: usize,
-        (each, dim, from): (usize, usize, usize),
-        (at, rows): (EncodedPositions<'_>, usize),
+        shape: (usize, usize, usize),
+        at: (EncodedPositions<'_>, usize),
     ) -> Result<(), MetalError> {
-        let kernel = MetalRope {
-            layout: t.layout,
-            rot_dim: Some(t.n_rot),
-            attn_factor: t.scaling.map_or(1.0, |(_, magnitude)| magnitude),
-            yarn: t.yarn,
-        };
-        let factors = t.scaling.map(|(f, _)| resident_f32_shared(dev, f));
-        let factors = factors.transpose()?;
-        encode_rope_batch(
-            enc.span("mla_rope")?,
-            dev,
-            kernel,
-            RowsAt::after_f32(self.buf(x), from),
-            each as u32,
-            dim as u32,
-            t.freq_base,
-            at,
-            rows as u32,
-            factors.as_ref().map(|f| &*f.buffer),
-        )
+        encode_turn(enc, dev, t, self.buf(x), shape, at)
     }
 
     /// `cols` channels of `rows` rows, from slot, channel and row width to
@@ -670,7 +683,8 @@ impl LatentPass {
                         ids: self.buf(at),
                         kept: b.kept as u32,
                         block: b.block as u32,
-                        own_read: b.own_read,
+                        own: b.own,
+                        by_kv_head: false,
                     }),
                     ..AttnMask::default()
                 };

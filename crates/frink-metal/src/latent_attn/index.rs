@@ -6,7 +6,9 @@ use std::sync::Arc;
 use super::store::{IndexStore, PoolStore};
 use super::{cols_of, raise, slot, Buffer, GainMetal, LatentPass, TurnMetal};
 use crate::bind::{At, Dev};
-use crate::block_index::{encode_select_weighted, score_stride, BlockKeys, Blocks, HeadWeights};
+use crate::block_index::{
+    encode_select_weighted, score_stride, BlockKeys, Blocks, HeadWeights, Own,
+};
 use crate::block_pool::{encode_pool, Pool};
 use crate::gdn_prefill::{encode_gemm, Enc};
 use crate::gpu::{resident_f32_shared, MetalError, MulMmSgLaunch};
@@ -86,7 +88,10 @@ impl IndexerMetal<'_> {
             kept: self.kept,
             heads: self.heads,
             dim: self.k_norm.len(),
-            own_read: self.projected().is_some(),
+            own: match self.projected() {
+                Some(_) => Own::Read,
+                None => Own::Scored,
+            },
         }
     }
 

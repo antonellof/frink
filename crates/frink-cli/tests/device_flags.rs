@@ -160,6 +160,7 @@ fn an_offload_of_latent_attention_is_done_or_explained() {
         "hy_v4_full_tiny",
         "hy_v4_flash_tiny",
         "hy_v4_flash_engram_tiny",
+        "minimax_m3_tiny",
     ] {
         an_offload_is_done_or_explained(fixture);
     }
@@ -181,6 +182,14 @@ fn minimax_m3_without_flash_attention_says_so() {
     assert_eq!(said(&["-ngl", "0"]), 0);
     assert_eq!(said(&f32_cache), 0);
     assert_eq!(said(&[&f32_cache[..], &["-fa", "off"]].concat()), 1);
+    if cfg!(feature = "metal") {
+        let off = ["-ngl", "all", "-fa", "off"];
+        refuses(
+            "minimax_m3_tiny",
+            &off,
+            "without flash attention on the CPU only",
+        );
+    }
 }
 
 fn an_offload_is_done_or_explained(fixture: &str) {

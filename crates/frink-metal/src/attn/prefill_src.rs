@@ -224,7 +224,7 @@ kernel void gqa_prefill(
     device const uint2* visible [[buffer(13)]],
     constant uint& has_visible [[buffer(14)]],
     device const uint* kept [[buffer(15)]],
-    constant uint3& blocks [[buffer(16)]],
+    constant uint4& blocks [[buffer(16)]],
     device const half* more_rows [[buffer(17)]],
     constant uint3& more [[buffer(18)]],
     uint2 tgpig [[threadgroup_position_in_grid]],
@@ -250,12 +250,14 @@ kernel void gqa_prefill(
         causal_len = visible[qi].y;
     }
     // The kept blocks' keys and then those of the blocks after the scored
-    // ones, in place of all of them (`AttnMask::blocks`). `z` is 1 where
-    // the block a query finishes is not scored.
-    const uint finished = blocks.x > 0u ? (causal_len - blocks.z) / blocks.y : 0u;
+    // ones, in place of all of them (`AttnMask::blocks`). `z` is what
+    // `Own::beyond` adds: with it the block a query is in may be a scored
+    // one, and its keys past the query are not read. `w` is 1 where each K/V
+    // head has blocks of its own.
+    const uint finished = blocks.x > 0u ? (causal_len + blocks.z) / blocks.y : 0u;
     const bool choose = blocks.x > 0u && finished > blocks.x;
     const uint picked = blocks.x * blocks.y;
-    const uint tail = finished * blocks.y;
+    const uint tail = min(finished * blocks.y, causal_len);
     const uint n_own = choose ? picked + causal_len - tail : causal_len;
     // Then rows of a second store, K and V both (`AttnMask::more`): the
     // ones finished at or before this query, or those chosen among them.
@@ -270,6 +272,8 @@ kernel void gqa_prefill(
 
     uint group_size = n_heads / max(n_kv_heads, 1u);
     uint kv_h = h / max(group_size, 1u);
+    device const uint* chosen =
+        kept + (blocks.w != 0u ? qi * n_kv_heads + kv_h : qi) * blocks.x;
     const float scale = score_args.scale;
     const float softcap = score_args.softcap;
     device const float* q_h = q + (qi * n_heads + h) * head_dim;
@@ -283,8 +287,9 @@ kernel void gqa_prefill(
     for (uint i = kv_lo + tid; i < n_keys; i += tg) {
         uint t = i;
         if (choose) {
-            t = i < picked ? kept[qi * blocks.x + i / blocks.y] * blocks.y + i % blocks.y
+            t = i < picked ? chosen[i / blocks.y] * blocks.y + i % blocks.y
                            : tail + (i - picked);
+            if (t >= causal_len) continue;
         }
         const bool second = i >= n_own;
         if (second) {

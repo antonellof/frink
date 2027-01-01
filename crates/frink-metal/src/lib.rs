@@ -311,6 +311,11 @@ pub mod glm5_next;
 #[cfg(feature = "metal")]
 pub mod latent_attn;
 
+/// Grouped-query attention whose K/V heads each choose the blocks they read,
+/// one layer of a batch at a time: MiniMax-M3's.
+#[cfg(feature = "metal")]
+pub mod grouped_attn;
+
 /// A model that is latent attention with an indexer under plain residual
 /// blocks (GLM-5.2), whole on the device in one command buffer and one
 /// wait a batch.
