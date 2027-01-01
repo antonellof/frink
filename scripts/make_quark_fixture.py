@@ -54,6 +54,7 @@ moved by one last bit, move to another token or by a KL above 1e-4, with tensor
 units and without, for the first 12 (also in batches of 5), 20, 40 (also in two
 batches of 20) and 600 tokens, and which writes the same tokens in those
 batches as in one. The cache is F16 and flash attention is on auto.
+Those are 0x6500 with prompt 1 and, for Q8_0, 0x6501 with prompt 2.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -74,7 +75,7 @@ SEED = {
     "--plain": 0x6300,
     "--q8": 0x6413,
     "--wide": 0x6500,
-    "--wide-q8": 0x6500,
+    "--wide-q8": 0x6501,
 }
 
 N_HEAD = 4
