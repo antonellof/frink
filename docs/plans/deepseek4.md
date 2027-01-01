@@ -88,7 +88,10 @@ steps. The tokens are the same and no logit is further than 8.0e-3. Against the
 CPU's f32-cache golden the F32 file is within 1.7e-2 from 6 tokens; the f16
 cache alone costs libllama's CPU up to 2.0e-2. The long prompt is held to Metal
 only: there libllama's CPU and its Metal, whose flash attention rounds the
-query to half ([ADR 0009](../adr/0009-numerics-follow-ggml.md)), are 1.6 apart.
+query to half ([ADR 0009](../adr/0009-numerics-follow-ggml.md)), are 1.6 apart. In the F32 and Q8_0
+files that Metal build scores the blocks on its CPU, by default as well: ggml-metal's
+`kernel_lightning_indexer` takes keys 128 wide and no others, and theirs are 64. The
+MXFP4 file's are 128. Frink scores all three on the GPU.
 
 **Near ties.** The indexer keeps 3 blocks, and rounding alone can move one past
 another. Of 72 prompts of 230 tokens on the three files, libllama's Metal in
