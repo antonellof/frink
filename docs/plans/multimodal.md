@@ -1198,6 +1198,20 @@ caught.
        every image, as now. An image over its limit is a finding, not a reason
        to change the limit.
 
+    Clarified after the limits were measured and before Frink was compared with
+    them or sabotaged: the limit on an embedding's mean (0.015 without tensor
+    units) follows 3 and 4 as the max does, by libmtmd's own worst mean. Qwen4's
+    three images have no other test of their rows, so they count at the
+    embedding; only its decodes keep a test of their own. An F16 tower's copies
+    move too little, since only its F32 tensors can be moved by an F32's last
+    bit: its limits under 2 come from a twin with the same values stored as F32,
+    whose unmoved answer must be the F16 file's.
+
+    The limits of 3, over 52 images at the embedding and 49 at the logits, by
+    libmtmd alone with tensor units: 1.41e-1 (max) and 1.38e-2 (mean) on an
+    embedding, 4.14e-2 on a logit. The shipped libmtmd, whose attention there is the
+    plain one, is at most 1.32e-1, 1.29e-2 and 3.02e-2 from the same goldens.
+
     The kernel of 3 is `tools/oracle/flash_narrow.patch`, which goes onto a
     copy of the pin's sources, never the oracle's (`patch -p1 <
     flash_narrow.patch`), and acts only with `FLASH_NARROW=1`. It is ggml-metal's
