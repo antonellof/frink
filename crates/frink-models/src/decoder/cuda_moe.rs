@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn the_empty_routing_and_mismatch_fences_decline_before_the_device() {
-        frink_core::weight_matrix::pin_host_backend();
+        let _host = frink_core::weight_matrix::HostScope::new();
         let decoder = Decoder::new_random_small(tiny_config(), 1, 16);
         let moe = &decoder.layers[0].moe;
         // The empty-routing fence.
