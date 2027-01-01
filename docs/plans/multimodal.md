@@ -1170,7 +1170,9 @@ caught.
 
     With tensor units it stands in for the 0.12 of step 6b on the tower with
     heads of 16: libmtmd's Metal is 0.13 from its own CPU there, and
-    computes that tower's attention on the CPU.
+    its attention is not the one Frink runs. ggml-metal has no flash
+    attention for a head of 16, so libmtmd turns it off for the tower and
+    runs two plain products and a softmax, on the GPU.
 
     Sabotaged, the BF16 tower: half tiles go past the limit without tensor units (0.28 on
     the large image) and change nothing with them, since a BF16 weight is

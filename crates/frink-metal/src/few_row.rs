@@ -61,8 +61,9 @@ pub fn takes_batch(rows: usize) -> bool {
 /// Whether the GEMM of a plain matrix rounds its activations to `half`: on
 /// simdgroups it does, in its tile. The tensor units' reads them in place
 /// (`kernel_mul_mm_tensor`), and its relaxed precision cuts them to eleven
-/// significant bits: rounding them first gives another product. The routed experts' GEMM is another kernel,
-/// which rounds on both (`kernel_mul_mm_id`'s two arms).
+/// significant bits: rounding them first gives another product. The routed
+/// experts' GEMM is another kernel, which rounds on both (`kernel_mul_mm_id`'s
+/// two arms).
 pub(crate) fn gemm_rounds_activations() -> bool {
     !crate::gpu::f32_tiles::on() && !crate::tensor_mm::has_tensor()
 }

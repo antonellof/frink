@@ -564,7 +564,10 @@ all but `mistral_large4_wide_tiny`'s and `glm_loop_tiny`'s
 (`GGML_SCHED_DEBUG=2` shows it): ggml-metal has flash attention for rows of 32, 40,
 48, 64 and some wider ones, and the indexer for keys of 128, and the files' rows are
 narrower and their keys 64. Frink runs both on the GPU. So these goldens hold frink's
-GPU attention to ggml's CPU attention, and only those two files' cover ggml-metal's. In
+GPU attention to ggml's CPU attention, and only those two files' cover ggml-metal's.
+The goldens ask for flash attention (`REF_FLASH_ATTN=1`). A default run of libllama does
+something else: it turns flash attention off for such rows and computes the attention on
+the GPU, as plain products and a softmax; the indexer stays on the CPU. In
 `glm_dsa_topk`'s last row libllama's CPU parts from itself by 1.2e-4 when only the cut of the
 prompt changes. On Metal the long prompt is held in batches of up to 8: a wider
 one takes ggml-metal's GEMM, whose half-precision rounding makes libllama's
@@ -583,8 +586,8 @@ taken, its cuts and its Metal build stay within 1.2e-4 of each other.
 
 **Where Mistral Large 4's 2.8e-4 comes from**: rounding. It was 5.2e-4 before Metal's
 RoPE kernel took ggml-metal's order, `pos * pow(base, -i / n)` (#1157). The rest appears
-in layer 0's attention, which is the GPU's here and the CPU's in libllama; it was not
-traced to one operation.
+in layer 0's attention, which is the GPU's here and the CPU's in libllama, whose golden
+asks for flash attention; it was not traced to one operation.
 
 **At the widths real files have** (#1164) `mistral_large4_wide_tiny` holds Metal: rows of
 96 with values of 64, index keys of 128, 20 index heads, 4 positions kept, with attention
