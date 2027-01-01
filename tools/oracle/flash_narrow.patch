@@ -51,6 +51,15 @@ GGML_METAL_TENSOR_DISABLE=1 on both sides is a GPU without tensor units.
      threadgroup s_t  * ss  = (threadgroup s_t  *) (shmem_f16 + Q*T); // scratch buffer for attention, mask and diagonal matrix
      threadgroup s2_t * ss2 = (threadgroup s2_t *) (shmem_f16 + Q*T); // same as above but in s2_t
  
+@@ -326,7 +327,7 @@
+                         q8x8_t mq[2];
+ 
+                         // note: too much unroll can tank the performance for large heads
+-                        #pragma unroll (MIN(DK8/2, 4*NSG))
++                        #pragma unroll (MAX(1, MIN(DK8/2, 4*NSG)))
+                         for (short i = 0; i < DK8/2; ++i) {
+                             simdgroup_barrier(mem_flags::mem_none);
+ 
 --- a/ggml/src/ggml-metal/kernels/fa_f16.metal
 +++ b/ggml/src/ggml-metal/kernels/fa_f16.metal
 @@ -21,8 +21,19 @@
