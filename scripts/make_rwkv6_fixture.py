@@ -26,6 +26,9 @@ keys and values for each, and no bias. `--q8` and `--qwen2-q8` are files of two
 layers as `llama-quantize` writes them for Q8_0: the low-rank terms, the mixes
 and every vector stay F32. `--qwen2-q8` has one head of keys and values for two.
 
+`--qwen2-norm-bias` is the `--qwen2` file with a bias on `output_norm`, which
+`rwkv6qwen2.cpp:32` takes where there is one and the converter does not write.
+
 All have the 48 tokens of a SentencePiece vocabulary. The `rwkv` tokenizer is
 held by `rwkv7_tiny`.
 
@@ -34,8 +37,8 @@ Everything is computed in f64 and cast at the end.
 
 libllama alone chooses the seeds, before frink reads a file, in the order
 0x8200, 0x8201, ... for the first file, from 0x8300 for `--old`, 0x8400 for
-`--q8`, 0x8500 for `--qwen2`, 0x8600 for `--qwen2-wide` and 0x8700 for
-`--qwen2-q8`. Each file has the first seed for which
+`--q8`, 0x8500 for `--qwen2`, 0x8600 for `--qwen2-wide`, 0x8700 for
+`--qwen2-q8` and 0x8800 for `--qwen2-norm-bias`. Each file has the first seed for which
 
   1. 64 copies, every F32 tensor moved by one last bit, do not part: the same
      32 tokens, KL at most 1e-5;
@@ -43,7 +46,7 @@ libllama alone chooses the seeds, before frink reads a file, in the order
 
 The prompts are GRAPH_PROMPT, @APERIODIC (230 tokens) whole and in batches of
 100, 1, 40 and 89, and @APERIODIC1_600, which is two ubatches of 512. The Q8_0
-files are asked with GRAPH_PROMPT only, which is what their goldens record.
+files and `--qwen2-norm-bias` are asked with GRAPH_PROMPT only, which is what their goldens record.
 Those are the first seed of three files, 0x8430, 0x8601 and 0x8708. Of the 56
 Q8_0 files before the two, seven repeated themselves and in 49 a last bit turned
 a rounding of an activation; one file of the wide ones repeated itself.
@@ -51,7 +54,7 @@ a rounding of an activation; one file of the wide ones repeated itself.
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_rwkv6_fixture.py OUT.gguf \\
-        [--old|--q8|--qwen2|--qwen2-wide|--qwen2-q8]
+        [--old|--q8|--qwen2|--qwen2-wide|--qwen2-q8|--qwen2-norm-bias]
 """
 
 import sys
@@ -68,6 +71,7 @@ SEED = {
     "--qwen2": 0x8500,
     "--qwen2-wide": 0x8601,
     "--qwen2-q8": 0x8708,
+    "--qwen2-norm-bias": 0x8800,
 }
 MIXES = "wkvrg"
 
@@ -78,8 +82,8 @@ def main(out_path: str, flag: str) -> None:
     old, wide, q8 = flag == "--old", flag.endswith("wide"), flag.endswith("q8")
     n_layer = 2 if q8 or wide else 3
     head_size = 128 if wide else 64
-    n_head = 3 if old else 4 if flag == "--qwen2" else 2
-    n_head_kv = {"--qwen2": 2, "--qwen2-wide": 2, "--qwen2-q8": 1}.get(flag, n_head)
+    n_head = 3 if old else 4 if flag in ("--qwen2", "--qwen2-norm-bias") else 2
+    n_head_kv = {"--qwen2": 2, "--qwen2-norm-bias": 2, "--qwen2-wide": 2, "--qwen2-q8": 1}.get(flag, n_head)
     n_embd, n_kv = n_head * head_size, n_head_kv * head_size
     n_ff = 96 if hybrid else 160
     mix, decay = (8, 20) if old or wide else (6, 12)
@@ -134,6 +138,8 @@ def main(out_path: str, flag: str) -> None:
     if not hybrid:
         norm("token_embd_norm")
     norm("output_norm")
+    if flag == "--qwen2-norm-bias":
+        f32("output_norm.bias", rnd(n_embd, scale=0.5))
     matrix("output.weight", dense(n_vocab, n_embd, 3.0))
 
     for il in range(n_layer):
