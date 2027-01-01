@@ -111,7 +111,9 @@ COMPRESSED_VOCAB = 40
 #   A prompt in one batch on Metal, for --engram: the first row of
 #     `default_rng(0x5902).integers(3, 48, (200, 20))`, its fifth token made 11, where no copy
 #     moves the KL by more than 1e-4, with tensor units and without.
-ENGRAM_SEEDS = {"--engram": 0x5910, "--engram-q8": 0x5910}
+# What came of it: --engram took the first seed and the first wide prompt. --engram-q8 took its
+# second, a copy of the first moving the KL by 8e-4, and the fourth prompt, 17 39 11 24 9 32.
+ENGRAM_SEEDS = {"--engram": 0x5910, "--engram-q8": 0x5911}
 
 
 def engram_multipliers(layers: list[int]) -> list[int]:
