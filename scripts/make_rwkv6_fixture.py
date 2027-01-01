@@ -44,6 +44,9 @@ libllama alone chooses the seeds, before frink reads a file, in the order
 The prompts are GRAPH_PROMPT, @APERIODIC (230 tokens) whole and in batches of
 100, 1, 40 and 89, and @APERIODIC1_600, which is two ubatches of 512. The Q8_0
 files are asked with GRAPH_PROMPT only, which is what their goldens record.
+Those are the first seed of three files, 0x8430, 0x8601 and 0x8708. Of the 56
+Q8_0 files before the two, seven repeated themselves and in 49 a last bit turned
+a rounding of an activation; one file of the wide ones repeated itself.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
@@ -61,10 +64,10 @@ from make_rwkv7_fixture import EPS, spm_vocab
 SEED = {
     "": 0x8200,
     "--old": 0x8300,
-    "--q8": 0x8400,
+    "--q8": 0x8430,
     "--qwen2": 0x8500,
-    "--qwen2-wide": 0x8600,
-    "--qwen2-q8": 0x8700,
+    "--qwen2-wide": 0x8601,
+    "--qwen2-q8": 0x8708,
 }
 MIXES = "wkvrg"
 

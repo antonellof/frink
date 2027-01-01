@@ -578,6 +578,12 @@ ricursive_mixedvres_tiny                 both-fail                    make_ricur
 ricursive_plain_tiny                     match                        make_ricursive_fixture.py OUT --plain
 ricursive_ropemismatch_tiny              both-fail                    make_ricursive_fixture.py OUT --rope-mismatch  # refusal evidence: ricursive.cpp:42-47 throws unless rope_pattern rotates exactly the sliding layers
 ricursive_tiny                           match                        make_ricursive_fixture.py OUT
+rwkv6_old_tiny                           match                        make_rwkv6_fixture.py OUT --old
+rwkv6_q8_tiny                            match                        make_rwkv6_fixture.py OUT --q8
+rwkv6_tiny                               match                        make_rwkv6_fixture.py OUT
+rwkv6qwen2_q8_tiny                       match                        make_rwkv6_fixture.py OUT --qwen2-q8
+rwkv6qwen2_tiny                          match                        make_rwkv6_fixture.py OUT --qwen2
+rwkv6qwen2_wide_tiny                     match                        make_rwkv6_fixture.py OUT --qwen2-wide
 rwkv7_gpu_q8_tiny                        match                        make_rwkv7_fixture.py OUT --gpu-q8
 rwkv7_gpu_tiny                           match                        make_rwkv7_fixture.py OUT --gpu
 rwkv7_q8_tiny                            match                        make_rwkv7_fixture.py OUT --q8

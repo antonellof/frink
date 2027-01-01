@@ -1097,3 +1097,21 @@ fixtures/decode_steps/arwkv7_gpu_q8_metal_600.txt metal REF_NGL=99 REF_KV_F16=1 
 fixtures/decode_steps/arwkv7_gpu_q8_metal_600_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/arwkv7_gpu_q8_tiny.gguf @APERIODIC1_600
 fixtures/decode_steps/arwkv7_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/arwkv7_q8_tiny.gguf @GRAPH
 fixtures/tokenizer/rwkv.txt tokenize $F/rwkv7_tiny.gguf $F/rwkv_cases.json
+fixtures/decode_steps/rwkv6.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv6_tiny.gguf @GRAPH
+fixtures/decode_steps/rwkv6_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv6_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv6_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/rwkv6_old.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv6_old_tiny.gguf @GRAPH
+fixtures/decode_steps/rwkv6_old_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6_old_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv6_old_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6_old_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv6_old_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6_old_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/rwkv6_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv6_q8_tiny.gguf @GRAPH
+fixtures/decode_steps/rwkv6qwen2.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv6qwen2_tiny.gguf @GRAPH
+fixtures/decode_steps/rwkv6qwen2_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv6qwen2_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv6qwen2_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/rwkv6qwen2_wide.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv6qwen2_wide_tiny.gguf @GRAPH
+fixtures/decode_steps/rwkv6qwen2_wide_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv6qwen2_wide_batches.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/rwkv6qwen2_wide_600.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_wide_tiny.gguf @APERIODIC1_600
+fixtures/decode_steps/rwkv6qwen2_q8.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/rwkv6qwen2_q8_tiny.gguf @GRAPH
