@@ -968,7 +968,7 @@ Each op is an existing `frink-metal` kernel where one fits (ADR 0010):
 
 | op | kernel |
 |---|---|
-| patch embedding, every linear, the fused QKV (as three row ranges) | `f32_mul_mm_sg_f16`, `kernel_mul_mm`'s staging: both sides half, f32 accumulation (`f16_`, `bf16_` and `q8_0_mul_mm_sg_f16` for the other weight types, below). The weight is uploaded once, every row zero-padded to a multiple of 32; the activations are converted to half rows padded the same way. A tower's K of 588 (a 14-pixel patch) or 3420 (Qwen2.5-VL's FFN) is no whole number of the GEMM's blocks, and ggml-metal zero-fills the same tail |
+| patch embedding, every linear, the fused QKV (as three row ranges) | the kernel ggml-metal's rule names for the rows and the width (`frink_metal::few_row`, #1200, below), for most products the GEMM: `f32_mul_mm_sg_f16`, `kernel_mul_mm`'s staging: both sides half, f32 accumulation (`f16_`, `bf16_` and `q8_0_mul_mm_sg_f16` for the other weight types, below). The weight is uploaded once, every row zero-padded to a multiple of 32; the activations are converted to half rows padded the same way. A tower's K of 588 (a 14-pixel patch) or 3420 (Qwen2.5-VL's FFN) is no whole number of the GEMM's blocks, and ggml-metal zero-fills the same tail |
 | biases, residuals, the Qwen3-VL patch bias and position add | `vec_add_f32`, `vec_add_rows_f32` |
 | RMS norm (Qwen2.5-VL) | `rms_norm_f32` |
 | SwiGLU (Qwen2.5-VL) | `silu_mul_f32` |
@@ -987,7 +987,8 @@ and Metal (the next section).
 
 ### Proof
 
-On the M5 Max (2026-12-19). The libmtmd goldens are the CPU's (steps 1
+On the M5 Max (2026-12-19; the table without its tensor units,
+2027-01-01). The libmtmd goldens are the CPU's (steps 1
 to 3); libmtmd's own Metal run is not an oracle here, so the bound is
 the device arithmetic's rounding, measured:
 
@@ -998,13 +999,13 @@ the device arithmetic's rounding, measured:
 
   | golden | max \|Metal - libmtmd\| | mean |
   |---|---|---|
-  | qwen2vl_small | 2.58e-2 | 5.31e-3 |
-  | qwen2vl_large | 4.00e-2 | 6.13e-3 |
-  | qwen2vl_f16 | 1.78e-2 | 4.18e-3 |
-  | qwen25vl_wide | 5.04e-2 | 7.88e-3 |
-  | qwen25vl_grid | 8.49e-2 | 9.60e-3 |
-  | qwen3vl_small | 1.88e-2 | 1.78e-3 |
-  | qwen3vl_large | 1.84e-2 | 1.80e-3 |
+  | qwen2vl_small | 2.19e-2 | 4.70e-3 |
+  | qwen2vl_large | 3.99e-2 | 6.11e-3 |
+  | qwen2vl_f16 | 1.54e-2 | 3.76e-3 |
+  | qwen25vl_wide | 5.03e-2 | 7.79e-3 |
+  | qwen25vl_grid | 8.41e-2 | 9.28e-3 |
+  | qwen3vl_small | 1.95e-2 | 1.73e-3 |
+  | qwen3vl_large | 1.88e-2 | 1.81e-3 |
 
   on values up to about 27, and against the CPU encoder the same to
   three digits (the CPU is libmtmd bit for bit). The bounds are 0.12
@@ -1024,7 +1025,8 @@ the device arithmetic's rounding, measured:
   the host turns it red.
 - `frink-metal`'s `vision::tests` hold each op to a scalar twin in f64
   (`#[ignore]`, in CI's `frink-metal --ignored` run): the GEMM at K of
-  108, 588, 128 and 32 against ggml-metal's sum, the activations rounded to
+  108, 588, 128 and 32 against ggml-metal's sum, the products the GEMM does not
+  take against the exact one, the activations rounded to
   half, or cut to 11 bits on tensor units (2e-3; F16 weights
   give the F32 weights' bits), LayerNorm at widths 32 to 4304 on rows
   with a mean of 40 (1e-4), GELU and quick GELU (2e-6), the vision
@@ -1110,7 +1112,28 @@ a bfloat activation for `bf16`. Here:
   patches as `src0` and the kernel as `src1`, the operands the other way
   round from here. Half tiles do not tell. A tensor unit rounds `src0`
   to half and cuts `src1` to 11 bits, so there the kernel is cut before
-  upload (`VisionWeight::PatchKernel`).
+  upload (`VisionSession::conv`).
+
+Which kernel a linear takes is `few_row::path_for`'s answer, the rule every
+other matrix has (#1200): the GEMM from nine rows over a matrix at least 32
+wide; before it, to 16 rows and where the width is a multiple of 64 (of 32 for
+Q8_0 to eight rows), the few-row kernels; the matvec a row at a time for the
+rest, which is every product of a matrix narrower than 32. The last two round
+nothing. F16 has both forms (`F16Dequant`, `f16_matvec`); a BF16 matrix takes
+the F32 ones over its widened rows. A projector of a small image, or a
+resampler with few queries, has such a batch. A patch embedding stays the
+GEMM's: the rows the rule counts there are the kernel's channels, not the
+patches.
+
+Against libmtmd's Metal over the 54 images, this took 37 nearer with tensor
+units and 3 farther, by 3% at most, and 33 nearer without them and none
+farther; 14 images have no such product. What is left is mostly
+attention: libmtmd has no flash kernel for the small heads of these files and
+multiplies them out, rounding. With a build that has one, 40 are nearer and
+none farther in both modes, and the four MiniCPM-V images, whose every layer is
+narrower than 32, go from 8.6e-4 to 1.2e-3 rms to at most 5.4e-5. The towers'
+limits are too wide to see this; `frink-metal`'s
+`a_product_the_gemm_does_not_take_rounds_nothing` holds it.
 
 ### Proof
 
@@ -1273,7 +1296,8 @@ caught.
     tower is held bit for bit to the same tower with every Q8_0 weight
     stored as the F32 it holds (the Q8_0 GEMM is its dequantized F32
     one), and that, on Metal, to the CPU encoder of the same file within
-    the F32 bounds: max 2.40e-2 and 4.08e-2, mean 4.70e-3 and 5.79e-3.
+    the F32 bounds: max 1.90e-2 and 4.00e-2, mean 4.13e-3 and 5.75e-3
+    without tensor units.
     The activation rounded to bf16 for Q8_0 too misses (0.11 in the op
     test below); GELU without its cubic term misses (0.16).
   - `frink-metal`'s `a_bf16_or_q8_0_product_is_ggml_metals_tile`: both
