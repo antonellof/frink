@@ -446,9 +446,8 @@ fn a_declined_token_leaves_the_host_the_devices_rows() {
     );
 }
 
-/// `Engine::prefill` is `forward_token` per token unless an engine
-/// overrides it; on a fresh state with Metal switched off here, the
-/// override must give the same answer as the loop.
+/// On a fresh state with Metal switched off here, `Engine::prefill` must
+/// give the same answer as `forward_token` per token.
 #[test]
 fn engine_prefill_matches_the_token_loop_on_the_host() {
     if Gemma4Engine::metal_switched_on() {

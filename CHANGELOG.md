@@ -84,6 +84,13 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   sum itself, so the experts counted for too much. This was so for routers without a selection
   bias, such as SmallThinker's, and for Kimi K3 read from safetensors.
 
+### Changed
+
+- For users of the `frink-models` crate: `Engine::prefill` has no default body any more, so an
+  engine says how it is fed a prompt, and `Decoder`'s runs the prompt as one batch, where it
+  ran a token at a time. `prefill_by_token` is the old default. `frink` and the server already
+  called the batch themselves (#1222).
+
 ## [0.97.0] - 2027-01-01
 
 ### Added

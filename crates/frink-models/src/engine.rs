@@ -36,7 +36,7 @@ use frink_core::weight_matrix::WeightMatrix;
 mod entry;
 pub mod experts;
 
-pub use entry::Engine;
+pub use entry::{prefill_by_token, Engine};
 pub use experts::{ExpertMap, Placement, RoutedLayer};
 
 /// The shared pool-entry assertion each engine's own tests call, and the
@@ -84,6 +84,12 @@ impl Engine for Decoder {
     ) -> Vec<f32> {
         Decoder::forward_token(self, token_id, pos, state)
     }
+
+    /// [`Decoder::forward_batch_last`], which `frink` and the server call
+    /// themselves.
+    fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Self::State) -> Vec<f32> {
+        self.forward_batch_last(tokens, start_pos, state)
+    }
 }
 
 /// Bundles Kimi K3's weights with the three real config structs
@@ -126,6 +132,10 @@ impl Engine for KimiEngine {
             token_id,
             state,
         )
+    }
+
+    fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Self::State) -> Vec<f32> {
+        prefill_by_token(self, tokens, start_pos, state)
     }
 }
 
@@ -346,6 +356,10 @@ impl Engine for MlaEngine {
         let mut final_normed = rms_norm(&hidden, &self.final_norm, self.rms_norm_eps);
         scale(&mut final_normed, by.pre_head);
         self.output_head.apply(&final_normed)
+    }
+
+    fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Self::State) -> Vec<f32> {
+        prefill_by_token(self, tokens, start_pos, state)
     }
 }
 

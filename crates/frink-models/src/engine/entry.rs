@@ -144,17 +144,10 @@ pub trait Engine: Sync {
     /// Runs a prompt: `tokens` at positions `start_pos..`, returning the
     /// logits after the last one (empty for no tokens).
     ///
-    /// The default is one [`Engine::forward_token`] per token, which is
-    /// what every generation loop spelled out by hand before this
-    /// existed. An engine with a batched prompt path overrides it; the
-    /// result must be what the default would have returned.
-    fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Self::State) -> Vec<f32> {
-        let mut last = Vec::new();
-        for (i, &tok) in tokens.iter().enumerate() {
-            last = self.forward_token(tok, start_pos + i, state);
-        }
-        last
-    }
+    /// Required, so that an engine says how a prompt is fed: in batches, as
+    /// llama.cpp does, or by [`prefill_by_token`]. A default of the second
+    /// let goldens of a batch pass without one being run (#1222).
+    fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Self::State) -> Vec<f32>;
 
     /// Why this sequence stopped, once the device failed one of its
     /// batches, or an encoder-decoder's prompt was never encoded. Its history is lost with the batch, so every row from there
@@ -195,6 +188,21 @@ pub trait Engine: Sync {
         let row = self.prefill(tokens, start_pos, state);
         self.failure(state).cloned().map_or(Ok(row), Err)
     }
+}
+
+/// [`Engine::prefill`] of an engine without a batched prompt path: one
+/// [`Engine::forward_token`] a token.
+pub fn prefill_by_token<E: Engine + ?Sized>(
+    engine: &E,
+    tokens: &[usize],
+    start_pos: usize,
+    state: &mut E::State,
+) -> Vec<f32> {
+    let mut last = Vec::new();
+    for (i, &tok) in tokens.iter().enumerate() {
+        last = engine.forward_token(tok, start_pos + i, state);
+    }
+    last
 }
 
 /// Whether [`par::on_workers`] promotes in this process at all.
@@ -258,7 +266,9 @@ pub(crate) fn assert_one_pool_entry_per_step<E: Engine>(engine: &E, token_id: us
 
 #[cfg(test)]
 mod tests {
-    use super::{assert_one_pool_entry_per_step, on_workers_promotes_here, Engine};
+    use super::{
+        assert_one_pool_entry_per_step, on_workers_promotes_here, prefill_by_token, Engine,
+    };
     use crate::engine::experts::{ExpertMap, Placement};
     use frink_core::par;
     use std::path::{Path, PathBuf};
@@ -355,6 +365,10 @@ mod tests {
             }
             vec![0.0]
         }
+
+        fn prefill(&self, tokens: &[usize], start_pos: usize, state: &mut Self::State) -> Vec<f32> {
+            prefill_by_token(self, tokens, start_pos, state)
+        }
     }
 
     /// The provided body promotes, and promotes ONCE.
@@ -409,6 +423,15 @@ mod tests {
             ) -> Vec<f32> {
                 par::items_mut(state, 1, |_, x| *x += 1.0);
                 vec![0.0]
+            }
+
+            fn prefill(
+                &self,
+                tokens: &[usize],
+                start_pos: usize,
+                state: &mut Self::State,
+            ) -> Vec<f32> {
+                prefill_by_token(self, tokens, start_pos, state)
             }
         }
 
