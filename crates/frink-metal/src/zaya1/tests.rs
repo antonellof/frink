@@ -285,6 +285,150 @@ fn the_elementwise_steps_are_the_hosts() {
     }
 }
 
+/// `got` is `two`, rounded after every operation, to the bit, and `one` is
+/// what the same inputs give where the compiler contracts a product.
+fn rounded_twice(got: &[f32], want: Vec<(f32, f32)>, what: &str) {
+    let (two, one): (Vec<f32>, Vec<f32>) = want.into_iter().unzip();
+    assert_ne!(two, one, "{what}: cannot tell one rounding from two");
+    assert_eq!(got, two, "{what}");
+}
+
+/// A product that is an operation of its own upstream is rounded before the
+/// sum it goes into, and the two products of the one convolution kernel are
+/// not.
+#[test]
+#[ignore = "needs Metal"]
+fn products_are_rounded_where_upstream_rounds_them() {
+    let (n, d) = (3usize, 40usize);
+    let (x, other) = (noise(n * d, 31, 3.0), noise(n * d, 32, 3.0));
+    let [a, b, c] = [33, 34, 35].map(|seed| noise(d, seed, 1.0));
+    let width = WIDE * HD;
+    let (taps, bias) = (noise(2 * width, 36, 1.0), noise(width, 37, 0.5));
+    let rows = Rows::new(1);
+    let mut got: Vec<Buf> = Vec::new();
+    run(|enc, dev| {
+        got.extend([&x, &x].map(|x| buf(dev, x)));
+        got.extend((0..2).map(|_| buf(dev, &vec![9.0; width])));
+        let [other, a, b, c] = [&other, &a, &b, &c].map(|x| buf(dev, x));
+        let [other, a, b, c] = [&other, &a, &b, &c].map(|b| At::of(b));
+        let at = |i: usize| At::of(&got[i]);
+        kernels::encode_shift(enc, dev, [at(0), a], Some([other, b]), n * d, d).unwrap();
+        kernels::encode_join(enc, dev, [other, at(1)], [a, b, c], n * d, d).unwrap();
+        let (taps, bias) = (buf(dev, &taps), buf(dev, &bias));
+        let w = [At::of(&taps), At::of(&bias)];
+        rows.on(dev, |raw| {
+            kernels::encode_conv(enc, dev, raw, w, [at(2), at(3)]).unwrap();
+        });
+    });
+    let each = |f: &dyn Fn(usize, usize) -> (f32, f32)| -> Vec<(f32, f32)> {
+        (0..n * d).map(|i| f(i, i % d)).collect()
+    };
+    let shifted = each(&|i, j| {
+        let r = x[i] + a[j];
+        (r + other[i] * b[j], other[i].mul_add(b[j], r))
+    });
+    rounded_twice(&read(&got[0], n * d), shifted, "the state handed on");
+    // Each of the two products by itself.
+    let kept = |i: usize, j: usize| x[i] * b[j] + c[j];
+    let joined = each(&|i, j| {
+        let once = other[i].mul_add(a[j], kept(i, j));
+        (other[i] * a[j] + kept(i, j), once)
+    });
+    let inner = each(&|i, j| {
+        let once = other[i] * a[j] + x[i].mul_add(b[j], c[j]);
+        (other[i] * a[j] + kept(i, j), once)
+    });
+    for want in [joined, inner] {
+        rounded_twice(&read(&got[1], n * d), want, "the residual");
+    }
+    let (before, now) = (rows.row(1), rows.row(2));
+    let convolved = (0..width).map(|c| {
+        let (x, y) = (before[c] * taps[2 * c], now[c] * taps[2 * c + 1]);
+        let once = now[c].mul_add(taps[2 * c + 1], x);
+        (once + bias[c], x + y + bias[c])
+    });
+    rounded_twice(&read(&got[3], width), convolved.collect(), "convolved");
+}
+
+/// The same for a query and a key. Three queries' heads to a key, so that the
+/// mean's third is no power of two, and heads of length 1 (a one and what is
+/// too small to count), so that the norm itself rounds nothing.
+#[test]
+#[ignore = "needs Metal"]
+fn a_normalized_head_is_rounded_after_each_step() {
+    const REP: usize = 3;
+    let heads = REP * N_KV;
+    let all = (heads + N_KV) * HD;
+    let small = |n: usize, seed: u32| {
+        let mut x = noise(n, seed, 1e-5);
+        x.iter_mut().step_by(HD).for_each(|x| *x = 0.0);
+        x
+    };
+    let (q, k) = (small(heads * HD, 41), small(N_KV * HD, 42));
+    let (mut p0, p1, bias) = (small(all, 43), small(all, 44), small(all, 45));
+    p0.iter_mut().step_by(HD).for_each(|x| *x = 1.0);
+    let temperature = [0.77f32, 1.53];
+    let mut got = Vec::new();
+    run(|enc, dev| {
+        got.extend([q.len(), k.len()].map(|n| buf(dev, &vec![9.0; n])));
+        let [p0, p1, bias, history] = [&p0, &p1, &bias, &vec![0.0; 2 * all]].map(|x| buf(dev, x));
+        let [q, k, temperature] = [&q[..], &k, &temperature].map(|x| buf(dev, x));
+        let joined = Joined {
+            taps: [At::of(&p0), At::of(&p1)],
+            bias: At::of(&bias),
+            temperature: At::of(&temperature),
+        };
+        let raw = Raw {
+            history: At::of(&history),
+            q: At::of(&q),
+            k: At::of(&k),
+            n: 1,
+            widths: (heads * HD, N_KV * HD),
+        };
+        let to = [At::of(&got[0]), At::of(&got[1])];
+        kernels::encode_qk(enc, dev, joined, raw, to).unwrap();
+    });
+    let root = (HD as f32).sqrt();
+    let half = |head: usize, c: usize| (q[head * HD + c] + k[head / REP * HD + c]) * 0.5;
+    let rest = |at: usize| p0[at] + p1[at] + bias[at];
+    let queries = (0..heads * HD).map(|i| (rest(i) + half(i / HD, i % HD)) * root);
+    assert_eq!(read(&got[0], q.len()), queries.collect::<Vec<_>>());
+    let share = 1.0 / REP as f32;
+    let key = |i: usize, mean: bool| {
+        let (g, c) = (i / HD, i % HD);
+        let sum = (1..REP).fold(half(g * REP, c), |s, r| s + half(g * REP + r, c));
+        let rest = rest(heads * HD + i);
+        let (two, one) = (rest + sum * share, sum.mul_add(share, rest));
+        let warm = |x: f32| x * root * temperature[g];
+        match mean {
+            true => (warm(two), warm(one)),
+            false => (warm(two), two * (root * temperature[g])),
+        }
+    };
+    for mean in [true, false] {
+        let want = (0..k.len()).map(|i| key(i, mean)).collect();
+        rounded_twice(&read(&got[1], k.len()), want, "keys");
+    }
+}
+
+/// A class's score is its probability, rounded, and then the bias: with the
+/// bias that takes the rounded probability away every class scores 0, and the
+/// one after the expert is never above it. Contracted, what the product lost is
+/// left, and about half of these tokens skip.
+#[test]
+#[ignore = "needs Metal"]
+fn a_score_is_a_rounded_probability_and_a_bias() {
+    for i in 0..24 {
+        let x = -0.1 - 0.13 * i as f32;
+        // The expert's own weight is its probability: the other class's, and
+        // then the one of the logit 0, whose product is exact.
+        let (_, other, _) = pick(&[x, 0.0], &[9.0, 0.0]);
+        let (_, best, _) = pick(&[0.0, x], &[9.0, 0.0]);
+        let (_, weights, ran) = pick(&[0.0, x], &[-best[0], -other[0]]);
+        assert_eq!((&ran[..], &weights), (&[0][..], &best), "logit {x}");
+    }
+}
+
 /// A batch through `zaya1_pick`: the best experts, the weights, and what ran.
 fn pick(logits: &[f32], bias: &[f32]) -> (Vec<i32>, Vec<f32>, Vec<i32>) {
     let n = logits.len() / bias.len();

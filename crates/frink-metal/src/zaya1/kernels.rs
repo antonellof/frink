@@ -4,6 +4,10 @@
 //! `447c7e64`). The host twin is `frink_models::models::zaya1`'s body,
 //! restated as a scalar reference in `super::tests`.
 //!
+//! A product or a sum that is an operation of its own there is rounded by itself
+//! here (`rounded_msl!`), and what one of ggml-metal's kernels does in one
+//! expression is one here.
+//!
 //! | kernel          | upstream                                                  |
 //! |-----------------|-----------------------------------------------------------|
 //! | `zaya1_conv`    | `:203-204`: `ggml_ssm_conv` and its bias                  |
@@ -26,6 +30,7 @@ use crate::score_order::{argsort_ties, bind_ties, score_key_msl};
 const ZAYA1_KERNEL_SRC: &str = concat!(
     score_key_msl!(),
     gelu_erf_msl!(),
+    rounded_msl!(),
     r#"
 // Channel `c` of row `r` of the raw queries and keys: two rows of history,
 // then the batch's own.
@@ -55,8 +60,11 @@ kernel void zaya1_conv(
     const size_t t = i / width;
     const uint c = i % width;
     if (t > n) return;
-    const float v = zaya1_raw(hist, q, k, nq, nk, t, c) * taps[2u * c]
-        + zaya1_raw(hist, q, k, nq, nk, t + 1u, c) * taps[2u * c + 1u] + bias[c];
+    // kernel_ssm_conv_f32_f32's `sumf += s[i] * c[i]` as it is compiled, the
+    // last product fused, and the bias in an ADD after it.
+    const float first = rounded(zaya1_raw(hist, q, k, nq, nk, t, c), taps[2u * c]);
+    const float both = fma(zaya1_raw(hist, q, k, nq, nk, t + 1u, c), taps[2u * c + 1u], first);
+    const float v = added(both, bias[c]);
     if (t < n) before[t * width + c] = v;
     if (t > 0u) now[(t - 1u) * width + c] = v;
 }
@@ -95,7 +103,9 @@ kernel void zaya1_values(
 }
 
 // One threadgroup a (token, head), the queries' heads and then the keys'.
-// `p0` and `p1` are the taps' products.
+// `p0` and `p1` are the taps' products, `share` one by the queries' heads of a
+// group. The squares are summed as kernel_l2_norm_f32_f32_4 does, or by one
+// where a head is no multiple of four.
 kernel void zaya1_qk(
     device const float* p0 [[buffer(0)]],
     device const float* p1 [[buffer(1)]],
@@ -109,6 +119,7 @@ kernel void zaya1_qk(
     constant uint& n_kv [[buffer(9)]],
     constant uint& hd [[buffer(10)]],
     constant float& root [[buffer(11)]],
+    constant float& share [[buffer(12)]],
     uint row [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint tg [[threads_per_threadgroup]],
@@ -126,27 +137,32 @@ kernel void zaya1_qk(
     device const float* q_rows = q + (t * nh + (key ? group * n_rep : head)) * hd;
     device float* out = key ? k_out + (t * n_kv + group) * hd : q_out + (t * nh + head) * hd;
     const size_t at = (size_t)row * hd;
+    const uint wide = hd % 4u == 0u ? 4u : 1u;
     float sum = 0.0f;
-    for (uint c = tid; c < hd; c += tg) {
-        float res = (q_rows[c] + k_row[c]) * 0.5f;
-        if (key) {
-            for (uint r = 1u; r < n_rep; ++r) {
-                res += (q_rows[(size_t)r * hd + c] + k_row[c]) * 0.5f;
+    for (uint i = tid; i < hd / wide; i += tg) {
+        float4 x = 0.0f;
+        for (uint j = 0u; j < wide; ++j) {
+            const uint c = i * wide + j;
+            float res = rounded(added(q_rows[c], k_row[c]), 0.5f);
+            if (key) {
+                for (uint r = 1u; r < n_rep; ++r) {
+                    res = added(res, rounded(added(q_rows[(size_t)r * hd + c], k_row[c]), 0.5f));
+                }
+                res = rounded(res, share);
             }
-            res *= 1.0f / float(n_rep);
+            x[j] = added(added(added(p0[at + c], p1[at + c]), bias[head * hd + c]), res);
+            out[c] = x[j];
         }
-        const float x = (p0[at + c] + p1[at + c] + bias[head * hd + c]) + res;
-        out[c] = x;
-        sum += x * x;
+        sum += wide == 4u ? dot(x, x) : x[0] * x[0];
     }
     sum = simd_sum(sum);
     if (lane == 0u) part[sg] = sum;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
     sum = simd_sum(lane < n_sg ? part[lane] : 0.0f);
     const float scale = 1.0f / max(sqrt(sum), 1e-6f);
     for (uint c = tid; c < hd; c += tg) {
-        const float x = out[c] * scale * root;
-        out[c] = key ? x * temperature[group] : x;
+        const float x = rounded(rounded(out[c], scale), root);
+        out[c] = key ? rounded(x, temperature[group]) : x;
     }
 }
 
@@ -162,8 +178,8 @@ kernel void zaya1_shift(
     uint i [[thread_position_in_grid]]
 ) {
     if (i >= len) return;
-    const float v = r[i] + bias[i % d];
-    r[i] = handed != 0u ? v + state[i] * eda[i % d] : v;
+    const float v = added(r[i], bias[i % d]);
+    r[i] = handed != 0u ? added(v, rounded(state[i], eda[i % d])) : v;
 }
 
 kernel void zaya1_gelu(
@@ -173,7 +189,7 @@ kernel void zaya1_gelu(
     constant uint& d [[buffer(3)]],
     uint i [[thread_position_in_grid]]
 ) {
-    if (i < len) h[i] = gelu_erf(h[i] + bias[i % d]);
+    if (i < len) h[i] = gelu_erf(added(h[i], bias[i % d]));
 }
 
 // One threadgroup of one simdgroup a token, over `experts + 1` classes.
@@ -200,11 +216,25 @@ kernel void zaya1_pick(
     float top = -INFINITY;
     for (uint i = lane; i < classes; i += 32u) top = max(top, row[i]);
     const float most = simd_max(top);
+    // In the order of kernel_soft_max_short, of kernel_soft_max_4, or of
+    // kernel_soft_max, as the classes are 8 at most, a multiple of four, or
+    // neither.
     float all = 0.0f;
-    for (uint i = lane; i < classes; i += 32u) all += exp(row[i] - most);
-    const float part = 1.0f / simd_sum(all);
+    if (classes <= 8u) {
+        for (uint i = 0u; i < classes; ++i) all += exp(row[i] - most);
+    } else if (classes % 4u == 0u) {
+        float4 by4 = 0.0f;
+        for (uint i = lane; i < classes / 4u; i += 32u) {
+            by4 += exp(float4(row[4u * i], row[4u * i + 1u], row[4u * i + 2u], row[4u * i + 3u]) - most);
+        }
+        all = simd_sum(by4[0] + by4[1] + by4[2] + by4[3]);
+    } else {
+        for (uint i = lane; i < classes; i += 32u) all += exp(row[i] - most);
+        all = simd_sum(all);
+    }
+    const float part = 1.0f / all;
     for (uint i = lane; i < classes; i += 32u) {
-        scores[i] = exp(row[i] - most) * part + bias[i];
+        scores[i] = added(rounded(exp(row[i] - most), part), bias[i]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     moe_sorted_top(scores, order, experts, 1u, block, lane, ids + t);
@@ -217,7 +247,7 @@ kernel void zaya1_pick(
     ran[t] = skipped ? int(experts) : int(best);
 }
 
-// `x = hs * s_hs + (x * s_x + b)`.
+// `x = hs * s_hs + (x * s_x + b)`, each of the four rounded.
 kernel void zaya1_join(
     device const float* hs [[buffer(0)]],
     device float* x [[buffer(1)]],
@@ -230,7 +260,7 @@ kernel void zaya1_join(
 ) {
     if (i >= len) return;
     const uint c = i % d;
-    x[i] = hs[i] * s_hs[c] + (x[i] * s_x[c] + bias[c]);
+    x[i] = added(rounded(hs[i], s_hs[c]), added(rounded(x[i], s_x[c]), bias[c]));
 }
 "#
 );
@@ -327,7 +357,13 @@ pub(crate) fn encode_qk(
     bind(
         enc,
         &[p0, p1, w.bias, raw.q, raw.k, w.temperature, q, k],
-        &[u(heads), u(N_KV), u(hd), f((hd as f32).sqrt())],
+        &[
+            u(heads),
+            u(N_KV),
+            u(hd),
+            f((hd as f32).sqrt()),
+            f(1.0 / (heads / N_KV) as f32),
+        ],
     );
     let rows = raw.n * (heads + N_KV);
     dispatch_counted(enc, size(rows, 1), size(row_threads(hd), 1));
