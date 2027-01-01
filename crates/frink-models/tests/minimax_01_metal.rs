@@ -28,7 +28,9 @@
 
 mod common;
 
-use common::engine_golden::{aperiodic_prompt_of, median_row, read_golden, worst_rows, STEPS};
+use common::engine_golden::{
+    aperiodic_prompt_of, cut, greedy, median_row, read_golden, worst_rows, STEPS,
+};
 use common::{argmax, load_graph_fixture, pin_backend, worst_vs, Backend};
 use frink_core::kv_store::{KvDtype, KvTypes};
 use frink_models::Decoder;
@@ -38,22 +40,6 @@ fn load(name: &str) -> Decoder {
     let mut d = load_graph_fixture(name);
     d.config.kv_types = KvTypes::same(KvDtype::F16);
     d
-}
-
-/// The prompt in batches of at most `rows`, then a token at a time, each the
-/// argmax of the row before, over the f16 cache. `Engine::prefill` is a
-/// token at a time on this decoder, so it would not do.
-fn greedy(d: &Decoder, prompt: &[usize], rows: usize) -> Vec<Vec<f32>> {
-    let mut kv = d.config.new_kv_caches();
-    let mut out = vec![Vec::new()];
-    for (i, batch) in prompt.chunks(rows).enumerate() {
-        out[0] = d.forward_batch_last(batch, i * rows, &mut kv);
-    }
-    while out.len() < STEPS {
-        let next = argmax(&out[out.len() - 1]);
-        out.push(d.forward_token(next, prompt.len() + out.len() - 1, &mut kv));
-    }
-    out
 }
 
 /// How far libllama's copies are from its answer, with tensor units and
@@ -114,7 +100,7 @@ fn a_greedy_decode_is_llama_cpps_own_metal() {
     for case in &CASES {
         let name = format!("{}{}", case.golden, ["", "_simd"][simd]);
         let (g, d) = (read_golden(&name), load(case.file));
-        let got = greedy(&d, &g.prompt, case.rows);
+        let got = greedy(&d, &g.prompt, &cut(&g.prompt, case.rows), STEPS);
         let prompt = worst_vs(&got[0], &g.logits[0]);
         let median = median_row(&got, &g.logits, &name);
         let tokens: Vec<usize> = got.iter().map(|r| argmax(r)).collect();
@@ -136,9 +122,9 @@ fn short_batches_are_the_single_tokens() {
     for file in ["minimax_01", "minimax_01_wide"] {
         let d = load(file);
         let prompt = aperiodic_prompt_of(24);
-        let one = greedy(&d, &prompt, 1);
+        let one = greedy(&d, &prompt, &cut(&prompt, 1), STEPS);
         for rows in [3, 8] {
-            let got = greedy(&d, &prompt, rows);
+            let got = greedy(&d, &prompt, &cut(&prompt, rows), STEPS);
             let worst = worst_rows(&got, &one);
             eprintln!("{file} by {rows}: {worst:e}");
             assert!(worst < SHORT_TOL, "{file} by {rows}: {worst:e}");
