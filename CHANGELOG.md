@@ -35,6 +35,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- `frink parity --tokens` with an id outside the model's vocabulary names the id and the
+  vocabulary's size, as `frink` does. It panicked (#1231).
 - A `gemma4` file without `attention.layer_norm_rms_epsilon`, or whose layers without K and V
   of their own would read a layer of the other kind, is refused by name. llama.cpp loads
   neither; Frink took 1e-6 for the first and failed on the second while decoding, or answered
