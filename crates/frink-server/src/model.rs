@@ -15,8 +15,8 @@
 //! [`frink_models::load_metis16_engine_from_path`] for Metis 1.6
 //! (`metis16`, on the CPU or whole on Metal),
 //! [`frink_models::load_rwkv_engine_from_path`] for RWKV-7
-//! (`rwkv7`, `arwkv7`, on the CPU or whole on Metal) and RWKV-6 (`rwkv6`,
-//! `rwkv6qwen2`, on the CPU),
+//! (`rwkv7`, `arwkv7`) and RWKV-6 (`rwkv6`, `rwkv6qwen2`), on the CPU or whole
+//! on Metal,
 //! [`frink_models::load_qwen4exp_engine_from_path`] for Qwen4
 //! (`qwen4exp`, on the CPU or Metal),
 //! [`frink_models::load_glm5_next_engine_from_path`] for GLM-5.3-Flash
@@ -163,8 +163,8 @@ pub enum LoadedModel {
     Zaya1(EngineLoaded<Zaya1Engine>),
     /// Metis 1.6 (`metis16`), on the host or whole on Metal.
     Metis16(EngineLoaded<Metis16Engine>),
-    /// RWKV-7 (`rwkv7`, `arwkv7`), on the host or whole on Metal, and RWKV-6
-    /// (`rwkv6`, `rwkv6qwen2`), on the host.
+    /// RWKV-7 (`rwkv7`, `arwkv7`) and RWKV-6 (`rwkv6`, `rwkv6qwen2`), on the
+    /// host or whole on Metal.
     Rwkv(EngineLoaded<RwkvEngine>),
     /// Qwen4 (`qwen4exp`), on the host or on Metal.
     Qwen4exp(EngineLoaded<Qwen4expEngine>),

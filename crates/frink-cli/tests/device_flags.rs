@@ -106,12 +106,7 @@ fn refuses(fixture: &str, flags: &[&str], why: &str) {
 /// engine's `HostScope` sends its matvecs to the device.
 #[test]
 fn a_host_only_engine_refuses_an_offload_and_answers_the_same_without_one() {
-    for fixture in [
-        "deepseek41_mxfp4_tiny",
-        "nemochonk_mxfp4_tiny",
-        "rwkv6_q8_tiny",
-        "rwkv6qwen2_q8_tiny",
-    ] {
+    for fixture in ["deepseek41_mxfp4_tiny", "nemochonk_mxfp4_tiny"] {
         for flags in [&["-ngl", "1"][..], &["-ngl", "99"], &["-ngl", "all"]] {
             refuses(fixture, flags, "Pass -ngl 0");
         }
@@ -155,14 +150,14 @@ fn an_offload_of_metis16_is_done_or_refused() {
     an_offload_is_done_or_refused("metis16_tiny");
 }
 
-/// And RWKV-7 (#1242). Its heads are 64 wide on the device and nothing else:
+/// And RWKV, of both versions (#1242). Its heads are 64 wide on the device and nothing else:
 /// cut into others, the same weights run on the host and are refused there.
 ///
 /// Sabotage: the same line of `run_rwkv_infer`.
 #[test]
-fn an_offload_of_rwkv7_is_done_or_refused() {
+fn an_offload_of_rwkv_is_done_or_refused() {
     // Its state is single precision whatever the cache types say.
-    for fixture in ["rwkv7_tiny", "arwkv7_tiny"] {
+    for fixture in ["rwkv7_tiny", "arwkv7_tiny", "rwkv6_tiny", "rwkv6qwen2_tiny"] {
         for ask in an_offload_is_done(fixture).into_iter().flatten() {
             assert_eq!(answers(fixture, &ask), answers(fixture, &["-ngl", "0"]));
         }

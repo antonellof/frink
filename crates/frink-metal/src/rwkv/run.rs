@@ -1,16 +1,19 @@
-//! One RWKV-7 batch, encoded into one command buffer.
+//! One RWKV batch, encoded into one command buffer. RWKV-6's time mix is in
+//! [`six`].
 //!
 //! The encoder is serial, so each dispatch reads what the one before it
 //! wrote and the scratch is reused layer after layer. An encode error
 //! commits nothing, and after any error the sequence is as it was.
+
+mod six;
 
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue};
 
 use super::kernels::{self, Act, Join, Keys};
 use super::{
-    FfnMetal, LayerDevice, LayerMetal, LowRankMetal, NormMetal, Rwkv7Device, Rwkv7Metal, GROUP_EPS,
-    HEAD_SIZE,
+    FfnMetal, LayerDevice, LayerMetal, LowRankMetal, NormMetal, RwkvDevice, RwkvMetal, TimeMetal,
+    TimeMixMetal, GROUP_EPS, HEAD_SIZE,
 };
 use crate::bind::{At, Dev};
 use crate::block_index::encode_take;
@@ -51,7 +54,13 @@ mod slot {
     pub const UP: usize = 17;
     pub const FFN_GATE: usize = 18;
     pub const LOGITS: usize = 19;
-    pub const COUNT: usize = 20;
+    /// `[n][5][rank]`: the low-rank half of RWKV-6's five mixes.
+    pub const TERMS: usize = 20;
+    pub const COUNT: usize = 21;
+    /// RWKV-6's keys and values by the heads they have, before each head has
+    /// its own in `K` and `V`.
+    pub const KV_KEY: usize = MINUS;
+    pub const KV_VALUE: usize = BY_A;
 }
 
 /// What a batch's layers share.
@@ -71,8 +80,8 @@ struct Batch<'d> {
 /// `dev` holds. The last one's logits, empty where not wanted. `model` is the
 /// one `dev` was made for.
 pub fn run_batch(
-    dev: &mut Rwkv7Device,
-    model: &Rwkv7Metal<'_>,
+    dev: &mut RwkvDevice,
+    model: &RwkvMetal<'_>,
     rows: &[f32],
     want_logits: bool,
 ) -> Result<Vec<f32>, MetalError> {
@@ -119,8 +128,8 @@ pub fn run_batch(
     encoded?;
     let Batch { mut enc, sc, .. } = batch;
     let clock = crate::timing::SubmitClock::start();
-    crate::timing::commit_wait_note(&enc.cmd, "rwkv7", 16, clock);
-    enc.spans.take().finish(&enc.cmd, "rwkv7", 4);
+    crate::timing::commit_wait_note(&enc.cmd, "rwkv", 16, clock);
+    enc.spans.take().finish(&enc.cmd, "rwkv", 4);
     if !crate::timing::completed(&enc.cmd) {
         return Err(MetalError::CommandFailed);
     }
@@ -132,15 +141,19 @@ pub fn run_batch(
 }
 
 impl Batch<'_> {
-    /// The layer walk of `rwkv7.cpp:120-213` and `arwkv7.cpp:117-206`.
-    fn encode(&mut self, model: &Rwkv7Metal<'_>, want_logits: bool) -> Result<(), MetalError> {
+    /// The layer walk of `rwkv7.cpp:120-213`, `arwkv7.cpp:117-206`,
+    /// `rwkv6.cpp:99-194` and `rwkv6qwen2.cpp:91-172`.
+    fn encode(&mut self, model: &RwkvMetal<'_>, want_logits: bool) -> Result<(), MetalError> {
         if let Some(norm) = model.tok_norm {
             self.norm(norm, [slot::XN, slot::H])?;
         }
         let last = model.layers.len() - 1;
         for (il, l) in model.layers.iter().enumerate() {
             self.norm(l.time_norm, [slot::H, slot::XN])?;
-            self.time_mix(l, il)?;
+            match &l.time {
+                TimeMetal::Rwkv6(w) => self.time_mix6(w, il)?,
+                TimeMetal::Rwkv7(w) => self.time_mix(w, il)?,
+            }
             self.residual()?;
             // `inp_out_ids`: only the row that is asked for goes on. What a
             // layer keeps is of every token.
@@ -150,13 +163,17 @@ impl Batch<'_> {
                 (true, false) => 0,
             };
             self.feed_forward(l, il, goes_on)?;
+            let every = model.rescale_every;
+            if goes_on > 0 && every > 0 && (il + 1).is_multiple_of(every) {
+                self.act(slot::H, Act::Half, (goes_on * self.d, self.d))?;
+            }
         }
         if !want_logits {
             return Ok(());
         }
         self.norm(model.output_norm, [slot::H, slot::XN])?;
         let (x, logits) = (self.sc.buf(slot::XN), self.sc.buf(slot::LOGITS));
-        let encoder = self.enc.span("rwkv7_output")?;
+        let encoder = self.enc.span("rwkv_output")?;
         encode_gemm(encoder, &self.device, &model.output, x, logits, 1)
     }
 
@@ -165,20 +182,28 @@ impl Batch<'_> {
         let (dev, n, d) = (&self.device, self.n, self.d);
         let (x, out) = (self.sc.buf(x), self.sc.buf(out));
         let weight = resident_f32_shared(dev, w.weight)?;
-        let encoder = self.enc.span("rwkv7_norm")?;
+        let encoder = self.enc.span("rwkv_norm")?;
         let Some(bias) = w.bias else {
             let (w, d, n) = (&weight.buffer, d as u32, n as u32);
             return crate::norm::encode_rms_norm_batch(encoder, dev, x, w, out, d, n, self.eps);
         };
         let bias = resident_f32_shared(dev, bias)?;
         let params = [&weight.buffer, &bias.buffer].map(|b| At::of(b));
-        kernels::encode_norm(encoder, dev, [x, out].map(At::of), params, (n, d), self.eps)
+        let how = (self.eps, w.centred);
+        kernels::encode_norm(encoder, dev, [x, out].map(At::of), params, (n, d), how)
+    }
+
+    /// `act` on the `len` values of a slot, in rows of `d`.
+    fn act(&mut self, x: usize, act: Act<'_>, len: (usize, usize)) -> Result<(), MetalError> {
+        let x = At::of(self.sc.buf(x));
+        let encoder = self.enc.span("rwkv_act")?;
+        kernels::encode_act(encoder, &self.device, x, act, len)
     }
 
     /// `slot::OUT` added to the stream.
     fn residual(&mut self) -> Result<(), MetalError> {
         let (h, out) = (self.sc.buf(slot::H), self.sc.buf(slot::OUT));
-        let encoder = self.enc.span("rwkv7_residual")?;
+        let encoder = self.enc.span("rwkv_residual")?;
         encode_vec_add_at(encoder, &self.device, h, 0, out, (self.n * self.d) as u32)
     }
 
@@ -200,7 +225,7 @@ impl Batch<'_> {
             At::row(&weights.buffer, lerp.1, d),
             At::of(self.sc.buf(slot::MIXED)),
         ];
-        let encoder = self.enc.span("rwkv7_mix")?;
+        let encoder = self.enc.span("rwkv_mix")?;
         kernels::encode_mix(encoder, &self.device, bufs, (skip, n, d))
     }
 
@@ -209,7 +234,7 @@ impl Batch<'_> {
         let d = self.d;
         let last = At::row(self.sc.buf(slot::XN), self.n - 1, d);
         let to = At::row(&self.layers[il].kept[self.side ^ 1], row, d);
-        let encoder = self.enc.span("rwkv7_keep")?;
+        let encoder = self.enc.span("rwkv_keep")?;
         encode_take(encoder, &self.device, last, to, d)
     }
 
@@ -222,7 +247,7 @@ impl Batch<'_> {
     ) -> Result<(), MetalError> {
         let (dev, sc, n) = (&self.device, &self.sc, self.n);
         let (x, low) = (sc.buf(slot::MIXED), sc.buf(slot::LOW));
-        let encoder = self.enc.span("rwkv7_low_rank")?;
+        let encoder = self.enc.span("rwkv_low_rank")?;
         encode_gemm(encoder, dev, &l.down, x, low, n)?;
         if let Some(act) = act {
             let rank = l.down.rows;
@@ -233,15 +258,15 @@ impl Batch<'_> {
 
     /// `x @ m` of `slot::MIXED` into slot `out`.
     fn product(&mut self, m: &crate::gpu::MulMmSgLaunch<'_>, out: usize) -> Result<(), MetalError> {
-        let encoder = self.enc.span("rwkv7_product")?;
+        let encoder = self.enc.span("rwkv_product")?;
         let (x, out) = (self.sc.buf(slot::MIXED), self.sc.buf(out));
         encode_gemm(encoder, &self.device, m, x, out, self.n)
     }
 
     /// `build_rwkv7_time_mix` of `slot::XN` into `slot::OUT`, and what the next
     /// batch reads of this one.
-    fn time_mix(&mut self, l: &LayerMetal<'_>, il: usize) -> Result<(), MetalError> {
-        let (w, n, d) = (&l.time, self.n, self.d);
+    fn time_mix(&mut self, w: &TimeMixMetal<'_>, il: usize) -> Result<(), MetalError> {
+        let (n, d) = (self.n, self.d);
         let (len, heads, all) = (n * d, d / HEAD_SIZE, (0, n));
         let dev = self.device.clone();
         let bias = |l: &LowRankMetal<'_>| match l.bias {
@@ -256,7 +281,7 @@ impl Batch<'_> {
         self.low_rank(&w.decay, Some(Act::Tanh), slot::W)?;
         let decay = bias(&w.decay)?;
         let (x, act) = (self.sc.buf(slot::W), Act::Decay(At::of(&decay.buffer)));
-        let encoder = self.enc.span("rwkv7_act")?;
+        let encoder = self.enc.span("rwkv_act")?;
         kernels::encode_act(encoder, &dev, At::of(x), act, (len, d))?;
 
         self.mixed(il, (w.lerp, 2), 0, all)?;
@@ -273,7 +298,7 @@ impl Batch<'_> {
             let bias = bias(mix)?;
             let [v, first, share] =
                 [slot::V, slot::FIRST, slot::SHARE].map(|s| At::of(self.sc.buf(s)));
-            let encoder = self.enc.span("rwkv7_value")?;
+            let encoder = self.enc.span("rwkv_value")?;
             kernels::encode_value(
                 encoder,
                 &dev,
@@ -286,7 +311,7 @@ impl Batch<'_> {
         self.low_rank(&w.learning_rate, None, slot::A)?;
         let rate = bias(&w.learning_rate)?;
         let (x, act) = (self.sc.buf(slot::A), Act::SigmoidOf(At::of(&rate.buffer)));
-        let encoder = self.enc.span("rwkv7_act")?;
+        let encoder = self.enc.span("rwkv_act")?;
         kernels::encode_act(encoder, &dev, At::of(x), act, (len, d))?;
 
         if let Some(gate) = &w.gate {
@@ -300,7 +325,7 @@ impl Batch<'_> {
         let k_k = resident_f32_shared(&dev, w.k_k)?;
         let k_a = resident_f32_shared(&dev, w.k_a)?;
         let r_k = resident_f32_shared(&dev, w.r_k)?;
-        let encoder = self.enc.span("rwkv7_keys")?;
+        let encoder = self.enc.span("rwkv_keys")?;
         let keys = Keys {
             k: at(slot::K),
             a: at(slot::A),
@@ -314,7 +339,7 @@ impl Batch<'_> {
 
         let rows = [slot::R, slot::W, slot::K, value, slot::MINUS, slot::BY_A].map(at);
         let state = [self.side, self.side ^ 1].map(|s| At::of(&held.matrices[s]));
-        let encoder = self.enc.span("rwkv7_wkv")?;
+        let encoder = self.enc.span("rwkv_wkv")?;
         kernels::encode_wkv(encoder, &dev, rows, state, at(slot::Y), (n, heads))?;
 
         let norm = match w.group_norm {
@@ -324,14 +349,13 @@ impl Batch<'_> {
         let norm = norm.as_ref();
         let join = Join {
             x: at(slot::Y),
-            v: at(value),
-            own: at(slot::OWN),
+            own: Some([at(value), at(slot::OWN)]),
             norm: norm.map(|[w, b]| ([&w.buffer, &b.buffer].map(|b| At::of(b)), GROUP_EPS)),
             gate: w.gate.as_ref().map(|_| at(slot::GATE)),
         };
-        let encoder = self.enc.span("rwkv7_join")?;
+        let encoder = self.enc.span("rwkv_join")?;
         kernels::encode_join(encoder, &dev, join, (n, heads))?;
-        let encoder = self.enc.span("rwkv7_product")?;
+        let encoder = self.enc.span("rwkv_product")?;
         encode_gemm(
             encoder,
             &dev,
@@ -352,7 +376,12 @@ impl Batch<'_> {
     ) -> Result<(), MetalError> {
         let skip = self.n - goes_on;
         match &l.ffn {
-            FfnMetal::ChannelMix { lerp, key, value } => {
+            FfnMetal::ChannelMix {
+                lerp,
+                key,
+                value,
+                receptance,
+            } => {
                 self.norm(l.ffn_norm, [slot::H, slot::XN])?;
                 if goes_on > 0 {
                     self.mixed(il, (lerp, 0), 1, (skip, goes_on))?;
@@ -366,9 +395,19 @@ impl Batch<'_> {
                 let (len, width) = (goes_on * key.rows, key.rows);
                 let (dev, up) = (&self.device, self.sc.buf(slot::UP));
                 let out = self.sc.buf(slot::OUT);
-                let encoder = self.enc.span("rwkv7_ffn")?;
+                let encoder = self.enc.span("rwkv_ffn")?;
                 kernels::encode_act(encoder, dev, At::of(up), Act::ReluSquared, (len, width))?;
                 encode_gemm(encoder, dev, value, up, out, goes_on)?;
+                if let Some((lerp, receptance)) = receptance {
+                    self.mixed(il, (lerp, 0), 1, (skip, goes_on))?;
+                    self.product(receptance, slot::R)?;
+                    let len = goes_on * self.d;
+                    self.act(slot::R, Act::Sigmoid, (len, len))?;
+                    let sc = &self.sc;
+                    let [out, r] = [slot::OUT, slot::R].map(|s| At::of(sc.buf(s)));
+                    let encoder = self.enc.span("rwkv_act")?;
+                    kernels::encode_act(encoder, &self.device, out, Act::Times(r), (len, len))?;
+                }
             }
             FfnMetal::Gated { gate, up, down } => {
                 if goes_on == 0 {
@@ -379,7 +418,7 @@ impl Batch<'_> {
                 let (dev, sc) = (&self.device, &self.sc);
                 let (x, wide) = (sc.buf(slot::XN), sc.buf(slot::UP));
                 let open = sc.buf(slot::FFN_GATE);
-                let encoder = self.enc.span("rwkv7_ffn")?;
+                let encoder = self.enc.span("rwkv_ffn")?;
                 encode_gemm(encoder, dev, up, x, wide, goes_on)?;
                 encode_gemm(encoder, dev, gate, x, open, goes_on)?;
                 let bufs: [&Buf; 2] = [wide, open];
@@ -398,26 +437,33 @@ impl Batch<'_> {
         }
         let h = self.sc.buf(slot::H);
         let last = At::row(h, before - 1, self.d);
-        let encoder = self.enc.span("rwkv7_crop")?;
+        let encoder = self.enc.span("rwkv_crop")?;
         encode_take(encoder, &self.device, last, At::of(h), self.d)
     }
 }
 
 /// The lengths of a batch's scratch.
-fn scratch_lens(model: &Rwkv7Metal<'_>, n: usize) -> [usize; slot::COUNT] {
+fn scratch_lens(model: &RwkvMetal<'_>, n: usize) -> [usize; slot::COUNT] {
     let mut lens = [n * model.n_embd; slot::COUNT];
-    for s in [slot::LOW, slot::UP, slot::FFN_GATE] {
+    for s in [slot::LOW, slot::TERMS, slot::UP, slot::FFN_GATE] {
         lens[s] = 1;
     }
     lens[slot::OWN] = n * model.heads();
     lens[slot::LOGITS] = model.output.rows;
     for l in &model.layers {
-        let t = &l.time;
-        let terms = [Some(&t.decay), Some(&t.learning_rate)];
-        let terms = terms
-            .into_iter()
-            .chain([t.first_value.as_ref(), t.gate.as_ref()]);
-        for term in terms.flatten() {
+        let terms = match &l.time {
+            TimeMetal::Rwkv6(t) => {
+                raise(&mut lens, slot::TERMS, n * t.mix_down.rows);
+                [Some(&t.decay), None, None, None]
+            }
+            TimeMetal::Rwkv7(t) => [
+                Some(&t.decay),
+                Some(&t.learning_rate),
+                t.first_value.as_ref(),
+                t.gate.as_ref(),
+            ],
+        };
+        for term in terms.into_iter().flatten() {
             raise(&mut lens, slot::LOW, n * term.down.rows);
         }
         match &l.ffn {
