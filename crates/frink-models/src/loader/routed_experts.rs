@@ -14,10 +14,10 @@ use crate::decoder::{ExpertBacking, MoeWeights};
 use crate::expert_fit::Weights;
 
 use super::expert_source::{
-    note_streamed, stored_expert_specs, GgufExpertSource, StoredExpertLayout,
+    note_streamed, stored_expert_specs, GgufExpertSource, StoredExpertLayout, StoredTensorSpecs,
 };
 use super::expert_store_build::{build_expert_store, LayerActivationCounts};
-use super::tensors::split_expert_tensor;
+use super::tensors::{slice_quantized_rows, split_expert_tensor};
 use super::LoadError;
 
 /// Whether the engine being loaded can read a layer's experts ahead of
@@ -72,33 +72,10 @@ impl RoutedExperts {
             // Any tensor the store cannot hold keeps the layer resident.
             if let Some(specs) = specs.into_iter().collect::<Option<Vec<_>>>() {
                 note_streamed(file, &names)?;
-                let [g, u, d] = &specs[..] else {
+                let Ok(specs) = <[StoredTensorSpecs; 3]>::try_from(specs) else {
                     unreachable!("three names give three specs")
                 };
-                let aliased = names[0] == names[1];
-                let mut layouts = Vec::with_capacity(n_experts);
-                for e in 0..n_experts {
-                    let key = ExpertKey {
-                        layer: l as u32,
-                        expert: e as u32,
-                    };
-                    let segment = |t: &super::expert_source::StoredTensorSpecs| {
-                        (t.shard, t.per_expert[e].0, t.per_expert[e].1)
-                    };
-                    let mut gate_segment = segment(g);
-                    if aliased {
-                        gate_segment.2 = 0;
-                    }
-                    self.segments
-                        .insert(key, [gate_segment, segment(u), segment(d)]);
-                    let (mut gate, mut up, mut down) = (g.expert(e), u.expert(e), d.expert(e));
-                    gate.offset = 0;
-                    up.offset = gate_segment.2;
-                    down.offset = up.offset + up.len;
-                    layouts.push(StoredExpertLayout { gate, up, down });
-                }
-                self.layouts.insert(l, layouts);
-                return Ok(ExpertBacking::Resident(Vec::new()));
+                return Ok(self.leave_on_disk(l, specs, names[0] == names[1], n_experts));
             }
         }
         let [gates, ups, downs] = names.map(|name| split_expert_tensor(file, name, n_experts));
@@ -110,6 +87,80 @@ impl RoutedExperts {
                 .map(|((gate, up), down)| ExpertWeights { gate, up, down })
                 .collect(),
         ))
+    }
+
+    /// [`Self::load_layer`] of a file whose gate and up are one tensor,
+    /// `[gate_up, down]`, the gate's rows first.
+    pub(crate) fn load_fused_layer(
+        &mut self,
+        file: &ShardedGguf,
+        l: usize,
+        names: [&str; 2],
+        n_experts: usize,
+    ) -> Result<ExpertBacking, LoadError> {
+        if self.budget.is_some() {
+            let [gate_up, down] = names.map(|name| stored_expert_specs(file, name, n_experts));
+            if let (Some(gate_up), Some(down)) = (gate_up?, down?) {
+                note_streamed(file, &names)?;
+                let [gate, up] = gate_up.halves();
+                return Ok(self.leave_on_disk(l, [gate, up, down], false, n_experts));
+            }
+        }
+        let [fused, downs] = names.map(|name| split_expert_tensor(file, name, n_experts));
+        let experts = fused?.into_iter().zip(downs?).map(|(fused, down)| {
+            let half = fused.rows() / 2;
+            let rows = |from: usize| {
+                slice_quantized_rows(&fused, from, half)
+                    .or_else(|| fused.plain_float_rows(from, half))
+                    .ok_or_else(|| {
+                        LoadError::UnsupportedFeature(
+                            names[0].to_string(),
+                            "stored in a type whose rows cannot be split into gate and up".into(),
+                        )
+                    })
+            };
+            Ok(ExpertWeights {
+                gate: rows(0)?,
+                up: rows(half)?,
+                down,
+            })
+        });
+        Ok(ExpertBacking::Resident(
+            experts.collect::<Result<_, LoadError>>()?,
+        ))
+    }
+
+    /// Notes where layer `l`'s experts lie, `aliased` where the gate is the
+    /// up tensor over again, and answers the placeholder that
+    /// [`Self::attach`] fills.
+    fn leave_on_disk(
+        &mut self,
+        l: usize,
+        [g, u, d]: [StoredTensorSpecs; 3],
+        aliased: bool,
+        n_experts: usize,
+    ) -> ExpertBacking {
+        let mut layouts = Vec::with_capacity(n_experts);
+        for e in 0..n_experts {
+            let key = ExpertKey {
+                layer: l as u32,
+                expert: e as u32,
+            };
+            let segment = |t: &StoredTensorSpecs| (t.shard, t.per_expert[e].0, t.per_expert[e].1);
+            let mut gate_segment = segment(&g);
+            if aliased {
+                gate_segment.2 = 0;
+            }
+            self.segments
+                .insert(key, [gate_segment, segment(&u), segment(&d)]);
+            let (mut gate, mut up, mut down) = (g.expert(e), u.expert(e), d.expert(e));
+            gate.offset = 0;
+            up.offset = gate_segment.2;
+            down.offset = up.offset + up.len;
+            layouts.push(StoredExpertLayout { gate, up, down });
+        }
+        self.layouts.insert(l, layouts);
+        ExpertBacking::Resident(Vec::new())
     }
 
     /// Attaches the one shared store to every layer [`Self::load_layer`]

@@ -46,7 +46,7 @@ impl Weights {
             }
             let bytes = t.byte_len().unwrap_or(0) as u64;
             w.total = w.total.saturating_add(bytes);
-            if is_streamable_expert(t) {
+            if is_streamable_expert(arch, t) {
                 w.experts = w.experts.saturating_add(bytes);
             }
         }

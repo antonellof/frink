@@ -226,6 +226,17 @@ fixtures/decode_steps/quark_plain_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 R
 fixtures/decode_steps/quark_plain_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/quark_plain_tiny.gguf @APERIODIC
 fixtures/decode_steps/quark_plain_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/quark_plain_tiny.gguf @APERIODIC
 fixtures/decode_steps/quark_q8.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/quark_q8_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_tiny.gguf @GRAPH
+fixtures/decode_steps/zaya1_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_tiny.gguf @GRAPH
+fixtures/decode_steps/zaya1_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/zaya1_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_wide.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_wide_tiny.gguf @GRAPH
+fixtures/decode_steps/zaya1_wide_long.txt decode REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_wide_f16.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_wide_tiny.gguf @GRAPH
+fixtures/decode_steps/zaya1_wide_f16_long.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/zaya1_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_wide_f16_batches.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=100,1,40,89 REF_N_CTX=512 $F/zaya1_wide_tiny.gguf @APERIODIC
+fixtures/decode_steps/zaya1_q8.txt decode REF_KV_F16=1 REF_FLASH_ATTN=1 REF_DECODE_STEPS=32 REF_LAST_ONLY=1 $F/zaya1_q8_tiny.gguf @GRAPH
 # Quark's Metal files: `make_quark_fixture.py` says how libllama alone chose
 # seed and prompt.
 fixtures/decode_steps/quark_wide_metal_12.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=512 $F/quark_wide_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35

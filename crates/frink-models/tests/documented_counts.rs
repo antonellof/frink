@@ -133,7 +133,7 @@ fn runs_on_its_own_engine(kind: SelectedEngineKind) -> bool {
     use SelectedEngineKind as K;
     match kind {
         K::Mla | K::Gemma4 | K::Inkling2 | K::Deepseek4 => true,
-        K::Nemochonk | K::Qwen4exp | K::Glm5Next | K::MlaDsa => true,
+        K::Nemochonk | K::Zaya1 | K::Qwen4exp | K::Glm5Next | K::MlaDsa => true,
         K::EncoderDecoder => true,
         // The audited count's.
         K::GenericDecoder => false,

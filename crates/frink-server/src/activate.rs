@@ -192,6 +192,7 @@ pub(crate) fn activate_loaded_model(
             None,
             None,
         ),
+        model::LoadedModel::Zaya1(m) => (Loaded::Generative(Arc::new(Model::Zaya1(m))), None, None),
         model::LoadedModel::Nemochonk(m) => (
             Loaded::Generative(Arc::new(Model::Nemochonk(m))),
             None,
@@ -293,6 +294,7 @@ pub(crate) fn dedicated_engine_name(loaded: &model::LoadedModel) -> Option<&'sta
         model::LoadedModel::Inkling2(_) => Some("Inkling 2"),
         model::LoadedModel::Deepseek4(_) => Some("DeepSeek-V4"),
         model::LoadedModel::Nemochonk(_) => Some("NemoChonk"),
+        model::LoadedModel::Zaya1(_) => Some("ZAYA1"),
         model::LoadedModel::Qwen4exp(_) => Some("Qwen4"),
         model::LoadedModel::Glm5Next(_) => Some("GLM-5.3-Flash"),
     }

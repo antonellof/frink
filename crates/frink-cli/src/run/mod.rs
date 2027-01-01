@@ -27,7 +27,7 @@ pub use args::*;
 use engines::{
     refuse_what_dedicated_engines_ignore, run_deepseek4_infer, run_gemma4_infer,
     run_glm5_next_infer, run_inkling2_infer, run_mla_dsa_infer, run_mla_infer, run_nemochonk_infer,
-    run_qwen4exp_infer, run_t5_infer,
+    run_qwen4exp_infer, run_t5_infer, run_zaya1_infer,
 };
 use frink_models::text_loop::{TextLoop, TextOut};
 use frink_models::tokenizer::StopTokens;
@@ -563,6 +563,7 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
             | SelectedEngineKind::Inkling2
             | SelectedEngineKind::Deepseek4
             | SelectedEngineKind::Nemochonk
+            | SelectedEngineKind::Zaya1
             | SelectedEngineKind::Qwen4exp
             | SelectedEngineKind::Glm5Next
             | SelectedEngineKind::EncoderDecoder
@@ -587,6 +588,12 @@ pub fn run_infer(args: InferArgs) -> anyhow::Result<()> {
         Ok(SelectedEngineKind::Nemochonk)
     ) {
         return run_nemochonk_infer(args, path, &file);
+    }
+    if matches!(
+        select_engine_kind(&arch_early),
+        Ok(SelectedEngineKind::Zaya1)
+    ) {
+        return run_zaya1_infer(args, path, &file);
     }
     if matches!(
         select_engine_kind(&arch_early),
