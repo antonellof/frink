@@ -10,44 +10,9 @@ use super::*;
 use crate::attn::{LayerRope, MetalRope, MetalRopeLayout};
 use crate::bind::testing::{buf, noise, read, run, within, Buf, EPS};
 use crate::bind::At;
+use crate::error_bound::{apply, close, mul, softmax, sum, v, V};
 use crate::gpu::{f32_mul_mm_sg_launch, shared_metal};
 use crate::timing::FAIL_NEXT;
-
-/// A value, and how far single precision may be off it.
-#[derive(Clone, Copy, Debug)]
-struct V(f64, f64);
-
-fn v(x: f32) -> V {
-    V(f64::from(x), 0.0)
-}
-
-/// A sum in whatever order: a rounding a term, of at most all of them.
-fn sum(terms: &[V]) -> V {
-    let most: f64 = terms.iter().map(|t| t.0.abs() + t.1).sum();
-    let carried: f64 = terms.iter().map(|t| t.1).sum();
-    let value = terms.iter().map(|t| t.0).sum();
-    V(value, carried + 1.01 * EPS * terms.len() as f64 * most)
-}
-
-fn mul(a: V, b: V) -> V {
-    let value = a.0 * b.0;
-    let carried = a.0.abs() * b.1 + b.0.abs() * a.1 + a.1 * b.1;
-    V(value, carried + 1.01 * EPS * (value.abs() + carried))
-}
-
-/// `f` at `x`, no steeper than `slope` near it, itself off by `ulps` units
-/// in the last place (Metal's table of fast-math accuracies).
-fn apply(x: V, f: impl Fn(f64) -> f64, slope: f64, ulps: f64) -> V {
-    let value = f(x.0);
-    let carried = slope * x.1;
-    V(value, carried + 2.02 * EPS * ulps * (value.abs() + carried))
-}
-
-fn close(got: &[f32], want: &[V], what: &str) {
-    assert!(got.iter().any(|g| *g != 0.0), "{what}: all zero");
-    let want: Vec<(f64, f64)> = want.iter().map(|w| (w.0, w.1)).collect();
-    within(got, &want, what);
-}
 
 const HD: usize = 40;
 const HEADS: usize = 4;
@@ -366,15 +331,8 @@ fn the_best_expert_weighs_its_probability() {
     let ties = crate::score_order::argsort_ties(&shared_metal().unwrap().device);
     let (mut skipped, mut moved) = (0, 0);
     for (t, row) in logits.chunks_exact(experts + 1).enumerate() {
-        let most = row.iter().copied().fold(f32::MIN, f32::max);
-        let exps = row.iter().map(|x| {
-            let x = sum(&[v(*x), v(-most)]);
-            apply(x, f64::exp, x.0.exp() * 1.01, 2.0)
-        });
-        let exps: Vec<V> = exps.collect();
-        let all = sum(&exps);
-        let part = apply(all, |a| 1.0 / a, 1.01 / (all.0 * all.0), 2.5);
-        let probs: Vec<V> = exps.iter().map(|e| mul(*e, part)).collect();
+        let row: Vec<V> = row.iter().copied().map(v).collect();
+        let probs = softmax(&row);
         let scores: Vec<f32> = probs
             .iter()
             .zip(&bias)

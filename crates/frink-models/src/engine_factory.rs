@@ -309,7 +309,7 @@ fn is_inkling2_arch(arch: &str) -> bool {
 /// offload asked for by name is refused, and without one the engine pins
 /// itself there ([`frink_core::weight_matrix::HostScope`]).
 pub fn is_host_only_arch(arch: &str) -> bool {
-    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH, METIS16_ARCH].contains(&arch)
+    [DEEPSEEK41_ARCH, NEMOCHONK_ARCH].contains(&arch)
 }
 
 /// The issue of an architecture whose engine runs on the CPU and on Metal
@@ -319,7 +319,7 @@ pub fn metal_only_engine_issue(arch: &str) -> Option<&'static str> {
     match arch {
         QWEN4EXP_ARCH => Some("#1086"),
         GLM5_NEXT_ARCH => Some("#1100"),
-        ZAYA1_ARCH => Some("#1212"),
+        ZAYA1_ARCH | METIS16_ARCH => Some("#1212"),
         DEEPSEEK4_ARCH => Some("#1110"),
         _ => is_inkling2_arch(arch).then_some("#693"),
     }

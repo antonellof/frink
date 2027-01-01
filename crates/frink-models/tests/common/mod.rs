@@ -15,6 +15,8 @@
 
 mod backend;
 pub mod deepseek4;
+#[cfg(feature = "metal")]
+pub mod device_run;
 pub mod engine_golden;
 pub mod glm5_next;
 #[cfg(feature = "metal")]

@@ -13,7 +13,7 @@
 //! [`frink_models::load_zaya1_engine_from_path`] for ZAYA1
 //! (`zaya1`, on the CPU or whole on Metal),
 //! [`frink_models::load_metis16_engine_from_path`] for Metis 1.6
-//! (`metis16`, on the CPU),
+//! (`metis16`, on the CPU or whole on Metal),
 //! [`frink_models::load_qwen4exp_engine_from_path`] for Qwen4
 //! (`qwen4exp`, on the CPU or Metal),
 //! [`frink_models::load_glm5_next_engine_from_path`] for GLM-5.3-Flash
@@ -153,7 +153,7 @@ pub enum LoadedModel {
     Nemochonk(EngineLoaded<NemochonkEngine>),
     /// ZAYA1 (`zaya1`), on the host or whole on Metal.
     Zaya1(EngineLoaded<Zaya1Engine>),
-    /// Metis 1.6 (`metis16`), on the host.
+    /// Metis 1.6 (`metis16`), on the host or whole on Metal.
     Metis16(EngineLoaded<Metis16Engine>),
     /// Qwen4 (`qwen4exp`), on the host or on Metal.
     Qwen4exp(EngineLoaded<Qwen4expEngine>),
@@ -612,8 +612,8 @@ pub(crate) fn load_zaya1_checkpoint(
     Ok(loaded)
 }
 
-/// Metis 1.6, on the host, its experts streamed through a store of
-/// `budget` bytes when given.
+/// Metis 1.6, on the host or on Metal, its experts streamed through a store
+/// of `budget` bytes when given, which the host alone reads.
 pub(crate) fn load_metis16_checkpoint(
     path: &str,
     file: &ShardedGguf,
@@ -633,6 +633,9 @@ pub(crate) fn load_metis16_checkpoint(
         frink_models::engine_kv_dtype("Metis 1.6", crate::budget::server_host_kv_types()?)
             .map_err(anyhow::Error::msg)?;
     loaded.engine.flash_attn = crate::budget::server_flash_attn()?;
+    if crate::cli::offload_ask().is_explicit() {
+        loaded.engine.require_device().map_err(anyhow::Error::msg)?;
+    }
     Ok(loaded)
 }
 

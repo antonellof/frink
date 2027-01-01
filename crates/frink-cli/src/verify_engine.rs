@@ -663,10 +663,10 @@ mod tests {
 
     #[test]
     fn an_engine_without_a_device_path_ran_on_the_cpu() {
-        for arch in ["nemochonk", "metis16", "deepseek41"] {
+        for arch in ["nemochonk", "deepseek41"] {
             assert_eq!(backend_for(arch, Backend::Metal), Backend::Cpu, "{arch}");
         }
-        for arch in ["deepseek4", "zaya1"] {
+        for arch in ["deepseek4", "zaya1", "metis16"] {
             assert_eq!(backend_for(arch, Backend::Metal), Backend::Metal, "{arch}");
         }
     }

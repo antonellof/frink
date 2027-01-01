@@ -344,10 +344,15 @@ pub mod delta_attn;
 #[cfg(feature = "metal")]
 pub mod glm5_next;
 
+#[cfg(all(test, feature = "metal"))]
+mod error_bound;
 /// Latent attention with a lightning indexer, one layer of a batch at a
 /// time: GLM-5.3-Flash's and GLM-5.2's.
 #[cfg(feature = "metal")]
 pub mod latent_attn;
+/// Metis 1.6 whole in one command buffer a batch.
+#[cfg(feature = "metal")]
+pub mod metis16;
 /// ZAYA1 whole in one command buffer a batch.
 #[cfg(feature = "metal")]
 pub mod zaya1;

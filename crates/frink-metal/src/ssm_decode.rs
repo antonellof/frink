@@ -700,10 +700,50 @@ pub struct Mamba2Weights<'a, P = MatvecLaunch<'a>> {
     pub n_group: usize,
 }
 
-impl<P> Mamba2Weights<'_, P> {
+impl<P: SsmProj> Mamba2Weights<'_, P> {
     /// The conv's channels, `d_inner + 2 n_group d_state`.
     fn conv_width(&self) -> usize {
         self.d_inner + 2 * self.n_group * self.d_state
+    }
+
+    /// The floats a sequence holds: the conv's window and the scan's state.
+    pub(crate) fn state_floats(&self) -> [usize; 2] {
+        [
+            (self.d_conv - 1) * self.conv_width(),
+            self.d_inner * self.d_state,
+        ]
+    }
+
+    /// Whether every shape agrees with the others and with the kernels.
+    pub(crate) fn fits(&self) -> bool {
+        let width = self.conv_width();
+        self.d_conv >= 2
+            && self.d_conv <= 8
+            && self.n_head > 0
+            && self.d_inner.is_multiple_of(self.n_head)
+            && self.n_group > 0
+            && self.n_head.is_multiple_of(self.n_group)
+            && self.in_proj.out_rows() == self.d_inner + width + self.n_head
+            && self.conv1d.len() == self.d_conv * width
+            && self.conv_bias.len() == width
+            && self.dt_bias.len() == self.n_head
+            && self.a.len() == self.n_head
+            && self.d.len() == self.n_head
+            && self.d_inner.is_multiple_of(self.n_group)
+            && self.norm.is_none_or(|n| n.len() == self.d_inner)
+            && self.out_proj.in_cols() == self.d_inner
+            && (1..=1024).contains(&self.d_state)
+    }
+
+    /// The scratch PER ROW: `zxBCdt` in the Q buffer, `xBC` in the
+    /// attention buffer, `y` in the gate buffer.
+    pub(crate) fn widths(&self) -> ScratchNeed {
+        ScratchNeed {
+            q: self.in_proj.out_rows(),
+            kv: 0,
+            attn: self.conv_width(),
+            gate: self.d_inner,
+        }
     }
 }
 
@@ -719,25 +759,11 @@ impl<'a, P: SsmProj> Mamba2Mixer<'a, P> {
         conv_state: (*mut f32, usize),
         ssm_state: (*mut f32, usize),
     ) -> Option<Self> {
-        let width = w.conv_width();
-        let ok = w.d_conv >= 2
-            && w.d_conv <= 8
-            && w.n_head > 0
-            && w.d_inner.is_multiple_of(w.n_head)
-            && w.n_group > 0
-            && w.n_head.is_multiple_of(w.n_group)
-            && w.in_proj.out_rows() == w.d_inner + width + w.n_head
-            && w.conv1d.len() == w.d_conv * width
-            && w.conv_bias.len() == width
-            && w.dt_bias.len() == w.n_head
-            && w.a.len() == w.n_head
-            && w.d.len() == w.n_head
-            && w.d_inner.is_multiple_of(w.n_group)
-            && w.norm.is_none_or(|n| n.len() == w.d_inner)
-            && w.out_proj.in_cols() == w.d_inner
-            && (1..=1024).contains(&w.d_state)
-            && conv_state.1 >= (w.d_conv - 1) * width * 4
-            && ssm_state.1 >= w.d_inner * w.d_state * 4;
+        let holds = |state: (*mut f32, usize), floats: usize| state.1 >= floats * 4;
+        let ok = w.fits() && {
+            let [conv, ssm] = w.state_floats();
+            holds(conv_state, conv) && holds(ssm_state, ssm)
+        };
         ok.then_some(Self {
             w,
             conv_state,
@@ -753,15 +779,8 @@ impl<'a, P: SsmProj> Mamba2Mixer<'a, P> {
         self.w.in_proj.in_cols()
     }
 
-    /// The scratch PER ROW: `zxBCdt` in the Q buffer, `xBC` in the
-    /// attention buffer, `y` in the gate buffer.
     pub(crate) fn widths(&self) -> ScratchNeed {
-        ScratchNeed {
-            q: self.w.in_proj.out_rows(),
-            kv: 0,
-            attn: self.w.conv_width(),
-            gate: self.w.d_inner,
-        }
+        self.w.widths()
     }
 }
 
@@ -774,7 +793,8 @@ pub(crate) struct Mamba2Bufs<'b> {
     pub out: &'b ProtocolObject<dyn MTLBuffer>,
 }
 
-/// The Mamba-2 block over `rows` consecutive tokens, `out = mamba2(x)`.
+/// The Mamba-2 block over `rows` consecutive tokens, `out = mamba2(x)`, the
+/// host's states advanced in place.
 pub(crate) fn encode_mamba2<P: SsmProj>(
     encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
     mrs: &mut MemRanges,
@@ -783,24 +803,45 @@ pub(crate) fn encode_mamba2<P: SsmProj>(
     b: &Mamba2Bufs<'_>,
     rows: usize,
 ) -> Result<(), MetalError> {
-    use crate::gpu::resident_f32_shared;
-    let w = &m.w;
-    let (n, width) = (w.d_inner, w.conv_width());
-    let stride = w.in_proj.out_rows();
-    let need = m.widths();
-    fits(b.zxbcdt, rows * need.q)?;
-    fits(b.xbc, rows * need.attn)?;
-    fits(b.y, rows * need.gate)?;
     // SAFETY: `Mamba2Mixer::new`'s contract.
     let conv_state = unsafe { crate::gdn::buffer_no_copy(device, m.conv_state.0, m.conv_state.1) }
         .ok_or(MetalError::BufferAllocFailed)?;
     // SAFETY: as above.
     let ssm_state = unsafe { crate::gdn::buffer_no_copy(device, m.ssm_state.0, m.ssm_state.1) }
         .ok_or(MetalError::BufferAllocFailed)?;
-    let (conv_state, ssm_state): (
-        &ProtocolObject<dyn MTLBuffer>,
-        &ProtocolObject<dyn MTLBuffer>,
-    ) = (&conv_state, &ssm_state);
+    encode_mamba2_on(
+        encoder,
+        mrs,
+        device,
+        &m.w,
+        [&conv_state, &ssm_state],
+        b,
+        rows,
+    )
+}
+
+/// The block with its two states in `[conv_state, ssm_state]`, which hold
+/// [`Mamba2Weights::state_floats`] and are advanced there. A run whose batch
+/// may fail hands it copies (`crate::metis16`).
+pub(crate) fn encode_mamba2_on<P: SsmProj>(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    mrs: &mut MemRanges,
+    device: &Retained<ProtocolObject<dyn MTLDevice>>,
+    w: &Mamba2Weights<'_, P>,
+    [conv_state, ssm_state]: [&ProtocolObject<dyn MTLBuffer>; 2],
+    b: &Mamba2Bufs<'_>,
+    rows: usize,
+) -> Result<(), MetalError> {
+    use crate::gpu::resident_f32_shared;
+    let (n, width) = (w.d_inner, w.conv_width());
+    let stride = w.in_proj.out_rows();
+    let need = w.widths();
+    fits(b.zxbcdt, rows * need.q)?;
+    fits(b.xbc, rows * need.attn)?;
+    fits(b.y, rows * need.gate)?;
+    let [conv_len, ssm_len] = w.state_floats();
+    fits(conv_state, conv_len)?;
+    fits(ssm_state, ssm_len)?;
     let taps = resident_f32_shared(device, w.conv1d)?;
     let conv_b = resident_f32_shared(device, w.conv_bias)?;
     let dt_b = resident_f32_shared(device, w.dt_bias)?;
