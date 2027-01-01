@@ -13,8 +13,8 @@ Where a layer chooses (an indexer's positions, a router's experts), two
 candidates can be so close that rounding decides between them. A golden of such
 a prompt is one of two right answers, and another GPU gives the other. Frink is
 not asked here: a prompt is chosen by what libllama says, never by where frink
-passes. libllama's Metal, with an f16 cache and flash attention, is compared
-with itself and with its CPU:
+passes. libllama's Metal, with an f16 cache and flash attention on auto, as a
+default run has both, is compared with itself and with its CPU:
 
   batches  the prompt in batches of each size, tensor units on and off. A size
            of 9 or more takes ggml-metal's GEMM, which rounds to half and
@@ -63,7 +63,7 @@ def answer(binary, path, prompt, steps, batch=None, simd=False, metal=True):
         "REF_DECODE_STEPS": str(steps),
         "REF_LAST_ONLY": "1",
         "REF_KV_F16": "1",
-        "REF_FLASH_ATTN": "1",
+        "REF_FLASH_ATTN": "auto",
         "REF_N_CTX": str(max(128, len(prompt) + steps + 1)),
     }
     if metal:
