@@ -1127,7 +1127,7 @@ patches.
 
 Against libmtmd's Metal over the 54 images, this took 37 nearer with tensor
 units and 3 farther, by 3% at most, and 33 nearer without them and none
-farther; the other images have no such product. What is left is mostly
+farther; 14 images have no such product. What is left is mostly
 attention: libmtmd has no flash kernel for the small heads of these files and
 multiplies them out, rounding. With a build that has one, 40 are nearer and
 none farther in both modes, and the four MiniCPM-V images, whose every layer is
