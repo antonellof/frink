@@ -30,10 +30,13 @@ use objc2_metal::{
 use crate::gpu::{ensure_pipeline, MatvecLaunch, MetalError, MulMmSgLaunch};
 use crate::mem_ranges::MemRanges;
 
-pub const SSM_DECODE_KERNEL_SRC: &str = r#"
+pub const SSM_DECODE_KERNEL_SRC: &str = concat!(
+    r#"
 #include <metal_stdlib>
 using namespace metal;
-
+"#,
+    rounded_msl!(),
+    r#"
 // y = (y + x * D[c / head_dim]) * silu(z), one thread per element of
 // `rows` rows of `n` (`mamba-base.cpp:121-122,268-269`; Mamba-1's heads
 // are one channel wide). `y` is `[rows][n]`; row r's x and z are
@@ -56,7 +59,9 @@ kernel void ssm_skip_gate(
     const uint c = i - r * n;
     const float zi = z[(size_t)r * dims.w + c];
     const float xi = x[(size_t)r * dims.z + c];
-    y[i] = (y[i] + xi * d[c / dims.y]) * (zi / (1.0f + exp(-zi)));
+    // MUL, ADD and the swiglu.
+    const float all = added(y[i], rounded(xi, d[c / dims.y]));
+    y[i] = (zi / (1.0f + exp(-zi))) * all;
 }
 
 // An RMSNorm over each of `n_group` groups of `gw` floats in each of
@@ -64,7 +69,9 @@ kernel void ssm_skip_gate(
 // slice of `weight` (`[n_group][gw]`), or by nothing when `dims.w` is 0
 // (`build_norm(x, NULL, ..)`). One threadgroup per (row, group).
 // `mamba-base.cpp:271-274` on Mamba-2's `y`, and Mamba-1's dt / B / C
-// norms (`:84-88`, a "group" per vector, the weights concatenated).
+// norms (`:84-88`, a "group" per vector, the weights concatenated). The
+// squares are summed as kernel_rms_norm_f32_4 does, or by one where `gw` is no
+// multiple of four.
 kernel void ssm_group_rms_norm(
     device float* x [[buffer(0)]],
     device const float* weight [[buffer(1)]],
@@ -85,9 +92,11 @@ kernel void ssm_group_rms_norm(
     device float* row = x + (size_t)r * stride + (size_t)g * gw;
     device const float* w = weight + (size_t)g * gw;
     float partial = 0.0f;
-    for (uint i = tid; i < gw; i += n_threads) {
-        const float v = row[i];
-        partial += v * v;
+    const uint wide = gw % 4u == 0u ? 4u : 1u;
+    for (uint i = tid; i < gw / wide; i += n_threads) {
+        float4 v = 0.0f;
+        for (uint j = 0u; j < wide; ++j) v[j] = row[i * wide + j];
+        partial += wide == 4u ? dot(v, v) : v[0] * v[0];
     }
     partial = simd_sum(partial);
     if (lane == 0u) {
@@ -105,7 +114,8 @@ kernel void ssm_group_rms_norm(
         row[i] = dims.w != 0u ? row[i] * scale * w[i] : row[i] * scale;
     }
 }
-"#;
+"#
+);
 
 /// The conv, its bias and SiLU over `rows` tokens of `width` channels
 /// read `x_stride` apart from `x`: the gated delta-net's conv kernel
