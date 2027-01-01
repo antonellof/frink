@@ -4,8 +4,8 @@
 //! `tools/oracle/goldens.tsv`), with tensor units and without.
 //!
 //! libllama turns flash attention off for the heads of 8 that two of the files
-//! have, and Frink does not (ADR 0009). That shows from 17 tokens on, so those
-//! two have a prompt of 12, and `smallthinker_wide`, with heads of 32, one of 40.
+//! have, and Frink does not (ADR 0009). That shows with a prompt of 40 and
+//! not of 12, so those two have 12, and `smallthinker_wide`, with heads of 32, one of 40.
 //! `scripts/make_smallthinker_fixture.py --wide` makes it; libllama alone chose
 //! its seed and prompt, the first whose 64 copies keep every token and where the
 //! lowest index takes a wrong expert in the prompt and in the steps.
@@ -52,7 +52,6 @@ const CASES: [Case; 3] = [
         worst_row: [4.0e-4, 4.7e-4],
         median_row: [9.2e-5, 3.2e-4],
     },
-    // Past the 16 rows from which the attention takes the GEMM as well.
     Case {
         file: "smallthinker_wide",
         tokens: 40,
