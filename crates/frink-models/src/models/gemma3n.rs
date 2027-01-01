@@ -63,15 +63,17 @@ pub(crate) fn fix_hparams(hp: &mut Gemma4Hparams) {
 }
 
 /// The way in and out of the streams.
-pub(crate) struct Streams {
+pub struct Streams {
     /// `altup_proj`, one matrix for each stream after the first.
-    enter: Vec<WeightMatrix>,
+    pub enter: Vec<WeightMatrix>,
     /// `altup_unembd_proj`.
-    leave: Vec<WeightMatrix>,
+    pub leave: Vec<WeightMatrix>,
+    /// The length a projected stream has in common with the first one.
+    pub length: fn(&[f32]) -> f32,
 }
 
 /// What a layer has beside Gemma 4's.
-pub(crate) struct LayerStreams {
+pub struct LayerStreams {
     router: WeightMatrix,
     router_norm: Arc<[f32]>,
     /// `[N_STREAMS * N_STREAMS, N_STREAMS]`.
@@ -81,7 +83,10 @@ pub(crate) struct LayerStreams {
     correct_scale: Arc<[f32]>,
     laurel_l: WeightMatrix,
     laurel_r: WeightMatrix,
-    laurel_norm: Arc<[f32]>,
+    pub laurel_norm: Arc<[f32]>,
+    /// How many deviations above the mean the feed-forward gate opens, in a
+    /// layer where it is sparse.
+    pub sparse: Option<f32>,
 }
 
 /// Refuses a tensor of the file that is absent or of another shape than
@@ -141,6 +146,7 @@ impl Streams {
         Ok(Self {
             enter: each("altup_proj.weight")?,
             leave: each("altup_unembd_proj.weight")?,
+            length: magnitude,
         })
     }
 
@@ -152,10 +158,10 @@ impl Streams {
     /// The streams of one embedded token, one after the other: itself, and
     /// three projections made as long as it is (`:128-140`).
     pub(crate) fn open(&self, x: &[f32]) -> Vec<f32> {
-        let length = magnitude(x);
+        let length = (self.length)(x);
         let mut streams = x.to_vec();
         for m in &self.enter {
-            streams.extend(at_length(product(m, x), length));
+            streams.extend(self.at_length(product(m, x), length));
         }
         streams
     }
@@ -165,13 +171,22 @@ impl Streams {
     pub(crate) fn close(&self, streams: &[f32]) -> Vec<f32> {
         let d = streams.len() / N_STREAMS;
         let (first, rest) = streams.split_at(d);
-        let length = magnitude(first);
+        let length = (self.length)(first);
         let mut sum = first.to_vec();
         for (m, x) in self.leave.iter().zip(rest.chunks_exact(d)) {
-            add_rows(&mut sum, &at_length(product(m, x), length));
+            add_rows(&mut sum, &self.at_length(product(m, x), length));
         }
         scale(&mut sum, 1.0 / N_STREAMS as f32);
         sum
+    }
+
+    /// `x` made `length` long.
+    fn at_length(&self, mut x: Vec<f32>, length: f32) -> Vec<f32> {
+        let own = (self.length)(&x);
+        for v in &mut x {
+            *v = *v * length / own;
+        }
+        x
     }
 }
 
@@ -188,6 +203,7 @@ impl LayerStreams {
             laurel_l: mat("laurel_l")?,
             laurel_r: mat("laurel_r")?,
             laurel_norm: vec("laurel_post_norm")?.into(),
+            sparse: (il < SPARSE_LAYERS).then_some(SPARSE_DEVIATIONS),
         })
     }
 
@@ -269,13 +285,12 @@ fn correct_by(coefs: &[f32], predicted: &[f32], active: &[f32]) -> Vec<f32> {
     out
 }
 
-/// Layer `il` over the streams of one token, `input` being its share of the
+/// `layer` over the streams of one token, `input` being its share of the
 /// per-layer embedding. `attend` takes the predicted first stream and answers
 /// with its normed row and the attention ahead of its output projection.
 pub(crate) fn layer_forward(
     hp: &Gemma4Hparams,
     layer: &Gemma4LayerWeights,
-    il: usize,
     streams: &mut Vec<f32>,
     input: Option<&[f32]>,
     attend: impl FnOnce(&[f32]) -> (Vec<f32>, Vec<f32>),
@@ -292,8 +307,8 @@ pub(crate) fn layer_forward(
     add_rows(&mut cur, &own.laurel(&normed, eps));
     scale(&mut cur, 1.0 / 2f32.sqrt());
     let cur = layer.add_feed_forward(hp, cur, |gate| {
-        if il < SPARSE_LAYERS {
-            sparsify(gate);
+        if let Some(deviations) = own.sparse {
+            sparsify(gate, deviations);
         }
     });
 
@@ -312,15 +327,15 @@ pub(crate) fn layer_forward(
 }
 
 /// `gaussian_topk` (`:394-401`) of one row: what each value is above
-/// [`SPARSE_DEVIATIONS`] deviations over the mean, and zero below. It has no
+/// `deviations` deviations over the mean, and zero below. It has no
 /// jump at the cutoff, so a value next to it moves the answer by no more
 /// than its distance to it.
-fn sparsify(x: &mut [f32]) {
+fn sparsify(x: &mut [f32], deviations: f32) {
     let n = x.len() as f32;
     let mean = vec_sum(x) / n;
     let squares: Vec<f32> = x.iter().map(|v| (v - mean) * (v - mean)).collect();
     let deviation = (vec_sum(&squares) * (1.0 / (n - 1.0))).sqrt();
-    let cutoff = mean + deviation * SPARSE_DEVIATIONS;
+    let cutoff = mean + deviation * deviations;
     for v in x {
         *v = (*v - cutoff).max(0.0);
     }
@@ -330,15 +345,6 @@ fn sparsify(x: &mut [f32]) {
 fn magnitude(x: &[f32]) -> f32 {
     let squares: Vec<f32> = x.iter().map(|v| v * v).collect();
     vec_sum(&squares).sqrt()
-}
-
-/// `x` made `length` long.
-fn at_length(mut x: Vec<f32>, length: f32) -> Vec<f32> {
-    let own = magnitude(&x);
-    for v in &mut x {
-        *v = *v * length / own;
-    }
-    x
 }
 
 fn scale(x: &mut [f32], by: f32) {

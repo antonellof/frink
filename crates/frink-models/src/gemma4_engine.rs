@@ -214,7 +214,7 @@ pub struct Gemma4LayerWeights {
     pub per_layer_post_norm: Option<std::sync::Arc<[f32]>>,
     pub out_scale: Option<f32>,
     /// What Gemma 3n's layers have beside these.
-    pub(crate) streams: Option<LayerStreams>,
+    pub streams: Option<LayerStreams>,
 }
 
 /// Every `weight.len()` floats of `rows` through [`rms_norm`].
@@ -367,7 +367,7 @@ pub struct Gemma4Weights {
     /// Full-attn RoPE frequency factors (`rope_freqs.weight`), length `head_dim_full/2`.
     pub rope_freqs: Option<Vec<f32>>,
     /// The way in and out of Gemma 3n's residual streams.
-    pub(crate) streams: Option<Streams>,
+    pub streams: Option<Streams>,
 }
 
 /// `gelu(inp_gate(x)) * per_layer_input` (`gemma4.cpp`, `ggml_gelu` then
@@ -632,7 +632,7 @@ impl Gemma4Engine {
             let mut rows = streams.open(&hidden);
             for (il, layer) in self.weights.layers.iter().enumerate() {
                 let attend = |x: &[f32]| self.attend_host(il, x, pos, state);
-                gemma3n::layer_forward(hp, layer, il, &mut rows, input(il), attend);
+                gemma3n::layer_forward(hp, layer, &mut rows, input(il), attend);
             }
             hidden = streams.close(&rows);
         } else {

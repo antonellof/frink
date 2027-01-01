@@ -79,6 +79,7 @@ fn every_part_of_its_own_is_ggmls() {
     let mut ends = Streams {
         enter,
         leave: Vec::new(),
+        length: magnitude,
     };
     check("open", &ends.open(&x));
 
@@ -102,6 +103,7 @@ fn every_part_of_its_own_is_ggmls() {
         laurel_l: draw.matrix(LAUREL_RANK, D, 0.5),
         laurel_r: draw.matrix(D, LAUREL_RANK, 0.5),
         laurel_norm: draw.input(D, 0.2, 1.0).into(),
+        sparse: None,
     };
     check("predict", &layer.predict(&streams, EPS));
     check("correct", &layer.correct(&streams, &active, EPS));
@@ -111,7 +113,7 @@ fn every_part_of_its_own_is_ggmls() {
     for raised in [7, 27, 47] {
         gate[raised] += 2.5;
     }
-    sparsify(&mut gate);
+    sparsify(&mut gate, SPARSE_DEVIATIONS);
     assert_eq!(gate.iter().filter(|v| **v > 0.0).count(), 3);
     check("sparse", &gate);
 }
