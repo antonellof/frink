@@ -38,8 +38,6 @@ use crate::mamba2::Mamba2;
 /// What the run reads beside the engine's own tensors.
 pub(crate) struct DevicePlan {
     layers: Vec<LayerPlan>,
-    /// `1 / n_stream` for each stream.
-    even: Arc<[f32]>,
 }
 
 struct LayerPlan {
@@ -169,10 +167,8 @@ impl Metis16Engine {
     fn plan(&self) -> Result<&DevicePlan, Refused> {
         let built = self.device_plan.get_or_init(|| {
             let layers = self.weights.layers.iter().map(LayerPlan::new);
-            let n = self.hp.n_stream;
             let plan = DevicePlan {
                 layers: layers.collect::<Result<_, _>>()?,
-                even: vec![1.0 / n as f32; n].into(),
             };
             self.describe(&plan, None)?.check().map_err(unsupported)?;
             Ok(plan)
@@ -245,7 +241,7 @@ impl Metis16Engine {
             rms_eps: hp.rms_eps,
             passes: hp.n_pass,
             starts: &w.stream_embd,
-            even: &plan.even,
+            streams: hp.n_stream,
             layers: layers.collect::<Result<_, Refused>>()?,
             memory: MemoryMetal {
                 state_write: launch(&m.state_write, what)?,

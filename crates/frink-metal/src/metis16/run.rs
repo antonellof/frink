@@ -28,7 +28,7 @@ use crate::moe_ids::IdsBinding;
 use crate::rope::EncodedPositions;
 use crate::scratch_pool::Scratch;
 use crate::ssm_decode::{encode_mamba2_on, Mamba2Bufs, Mamba2Weights};
-use crate::streams::{encode_reduce, encode_write};
+use crate::streams::encode_reduce;
 
 /// The run's own scratch, beside the blocks' (`gdn_prefill::slot`).
 mod own {
@@ -269,20 +269,10 @@ impl<'d> Batch<'d> {
 
     /// The mean over the streams of slot `from` into slot `to`.
     fn mean(&mut self, from: usize, to: usize) -> Result<(), MetalError> {
-        let (dev, shape) = (&self.device, (self.model.streams(), self.model.n_embd));
-        let even = resident_f32_shared(dev, self.model.even)?;
+        let shape = (self.model.streams(), self.model.n_embd);
         let encoder = self.enc.span("metis16_mean")?;
-        let [from, to] = [from, to].map(|i| At::of(self.own.buf(i)));
-        encode_reduce(
-            encoder,
-            dev,
-            from,
-            At::of(&even.buffer),
-            to,
-            self.n,
-            shape,
-            0,
-        )
+        let bufs = [from, to].map(|i| At::of(self.own.buf(i)));
+        kernels::encode_mean(encoder, &self.device, bufs, self.n, shape)
     }
 
     /// `hc_read` (`:184-198`): the streams as a sublayer takes them, in
@@ -321,18 +311,9 @@ impl<'d> Batch<'d> {
         let dev = &self.device;
         let table = resident_f32_shared(dev, &site.tables[pass])?;
         let encoder = self.enc.span("metis16_write")?;
-        let (x, out) = (At::of(self.own.buf(own::X)), At::of(self.sc.buf(slot::OUT)));
+        let bufs = [self.own.buf(own::X), self.sc.buf(slot::OUT), &*table.buffer];
         let shape = (self.model.streams(), self.model.n_embd);
-        encode_write(
-            encoder,
-            dev,
-            x,
-            out,
-            At::of(&table.buffer),
-            self.n,
-            shape,
-            0,
-        )
+        kernels::encode_write(encoder, dev, bufs.map(At::of), self.n, shape)
     }
 
     /// `slot::XN` through the attention into `slot::OUT` (`:302-314`).

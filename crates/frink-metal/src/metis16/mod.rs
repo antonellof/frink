@@ -130,8 +130,8 @@ pub struct Metis16Metal<'a> {
     pub passes: usize,
     /// `[streams][n_embd]`: what sets the streams apart.
     pub starts: &'a Arc<[f32]>,
-    /// `1 / streams` for each: the weights of their mean.
-    pub even: &'a Arc<[f32]>,
+    /// How many residual streams there are.
+    pub streams: usize,
     pub layers: Vec<LayerMetal<'a>>,
     pub memory: MemoryMetal<'a>,
     pub continuation: ContinuationMetal<'a>,
@@ -229,7 +229,7 @@ impl MemoryMetal<'_> {
 
 impl Metis16Metal<'_> {
     fn streams(&self) -> usize {
-        self.even.len()
+        self.streams
     }
 
     /// Entries a token's memory has in the end: one an attention layer and

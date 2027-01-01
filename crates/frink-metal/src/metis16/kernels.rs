@@ -6,6 +6,8 @@
 //!
 //! | kernel          | upstream                                                     |
 //! |-----------------|--------------------------------------------------------------|
+//! | `metis_mean`    | `stream_mean`: the streams' sum by their number              |
+//! | `metis_write`   | `hc_write` of `hc_read`'s `mixed` (`:180-206`)               |
 //! | `metis_start`   | `:277-278`: the embedding in every stream, and its own start |
 //! | `metis_qkv`     | `:304-311`: the low-rank term by its gate, and the three cuts |
 //! | `metis_find`    | `:209-215`: each stream's query over the memory's entries    |
@@ -28,6 +30,53 @@ const METIS16_KERNEL_SRC: &str = concat!(
     r#"
 static inline float metis_sigmoid(float x) {
     return 1.0f / (1.0f + exp(-x));
+}
+
+// A product that upstream has in a kernel of its own, so that it is rounded
+// before the sum it goes into: contracted to one rounding, the last bit
+// differs, and the GEMMs' half tiles make 2^-11 of it.
+static inline float metis_rounded(float a, float b) {
+    #pragma METAL fp contract(off)
+    return a * b;
+}
+
+// The mean over the streams: `x` is `[n][s][d]`, `out` `[n][d]`.
+kernel void metis_mean(
+    device const float* x [[buffer(0)]],
+    device float* out [[buffer(1)]],
+    constant uint& n [[buffer(2)]],
+    constant uint& s [[buffer(3)]],
+    constant uint& d [[buffer(4)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i >= n * d) return;
+    device const float* at = x + (size_t)(i / d) * s * d + i % d;
+    float sum = 0.0f;
+    for (uint k = 0u; k < s; ++k) sum += at[k * d];
+    out[i] = sum / float(s);
+}
+
+// Stream `dst` becomes every stream `src` times `mix[dst + s * src]`, and
+// `out * write[dst]` is added to that. `table` is `[read | write | mix]`, of
+// 8 streams at most. A thread owns one element of all.
+kernel void metis_write(
+    device float* x [[buffer(0)]],
+    device const float* out [[buffer(1)]],
+    device const float* table [[buffer(2)]],
+    constant uint& n [[buffer(3)]],
+    constant uint& s [[buffer(4)]],
+    constant uint& d [[buffer(5)]],
+    uint i [[thread_position_in_grid]]
+) {
+    if (i >= n * d) return;
+    device float* at = x + (size_t)(i / d) * s * d + i % d;
+    float was[8];
+    for (uint k = 0u; k < s; ++k) was[k] = at[k * d];
+    for (uint dst = 0u; dst < s; ++dst) {
+        float mixed = 0.0f;
+        for (uint src = 0u; src < s; ++src) mixed += table[(2u + src) * s + dst] * was[src];
+        at[dst * d] = mixed + metis_rounded(table[s + dst], out[i]);
+    }
 }
 
 // `x` is `[n][s][d]`, `emb` `[n][d]`, `starts` `[s][d]`.
@@ -61,7 +110,7 @@ kernel void metis_qkv(
     if (i >= n * width) return;
     const size_t t = i / width;
     const uint c = i % width;
-    const float x = fused[i] + low[i] * gate;
+    const float x = fused[i] + metis_rounded(low[i], gate);
     if (c < nq) {
         q[t * nq + c] = x;
     } else if (c < nq + nk) {
@@ -139,7 +188,7 @@ kernel void metis_blend(
     device float* add = found + (size_t)row * d;
     device const float* w = gate + (size_t)stream * d;
     float sum = 0.0f;
-    for (uint c = tid; c < d; c += tg) sum += at[c] * w[c];
+    for (uint c = tid; c < d; c += tg) sum += metis_rounded(at[c], w[c]);
     sum = simd_sum(sum);
     if (lane == 0u) part[sg] = sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -148,7 +197,7 @@ kernel void metis_blend(
     for (uint c = tid; c < d; c += tg) {
         const float v = add[c] + bias[c];
         add[c] = v;
-        at[c] += v * open;
+        at[c] += metis_rounded(v, open);
     }
 }
 
@@ -237,7 +286,7 @@ kernel void metis_pick(
     float best = 0.0f;
     for (uint i = lane; i < experts; i += 32u) {
         const float p = exp(row[i] - top) * part;
-        entropy += p * log(clamp(p, 1.0e-9f, 1.0f));
+        entropy += metis_rounded(p, log(clamp(p, 1.0e-9f, 1.0f)));
         best = max(best, p);
     }
     entropy = simd_sum(entropy);
@@ -293,7 +342,7 @@ kernel void metis_cont(
     float2 sum = 0.0f;
     for (uint c = tid; c < d; c += tg) {
         const float2 x = float2(state[(size_t)t * d + c], diff[(size_t)t * d + c]);
-        sum += x * x;
+        sum += float2(metis_rounded(x.x, x.x), metis_rounded(x.y, x.y));
     }
     sum = simd_sum(sum);
     if (lane == 0u) part[sg] = sum;
@@ -320,6 +369,35 @@ fn room(enc: &Enc, floats: usize) {
     unsafe {
         enc.setThreadgroupMemoryLength_atIndex((floats * 4).next_multiple_of(16), 0);
     }
+}
+
+/// `[x, out]` of `n` tokens, `shape` the streams and their width.
+pub(super) fn encode_mean(
+    enc: &Enc,
+    dev: &Dev,
+    bufs: [At<'_>; 2],
+    n: usize,
+    (s, d): (usize, usize),
+) -> Result<(), MetalError> {
+    pipe(enc, dev, "metis_mean")?;
+    bind(enc, &bufs, &[u(n), u(s), u(d)]);
+    elementwise(enc, n * d);
+    Ok(())
+}
+
+/// `[x, out, table]`, `table` one pass' `[read | write | mix]`. Of
+/// [`MOST_STREAMS`](crate::streams::MOST_STREAMS) at most, which the run checks.
+pub(super) fn encode_write(
+    enc: &Enc,
+    dev: &Dev,
+    bufs: [At<'_>; 3],
+    n: usize,
+    (s, d): (usize, usize),
+) -> Result<(), MetalError> {
+    pipe(enc, dev, "metis_write")?;
+    bind(enc, &bufs, &[u(n), u(s), u(d)]);
+    elementwise(enc, n * d);
+    Ok(())
 }
 
 /// `metis_start` over `n` tokens of `(streams, channels)`.

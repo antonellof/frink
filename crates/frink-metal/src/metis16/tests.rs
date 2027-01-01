@@ -86,6 +86,77 @@ fn the_elementwise_steps_are_the_hosts() {
     }
 }
 
+/// The mean of the streams is their sum by their number, a product that
+/// upstream rounds in a kernel of its own is rounded here too, to the bit, and
+/// a stream is written from what all of them were.
+#[test]
+#[ignore = "needs Metal"]
+fn products_are_rounded_where_upstream_rounds_them() {
+    let (n, s, d) = (3usize, 3usize, 50usize);
+    let (x, out) = (noise(n * s * d, 1, 2.0), noise(n * d, 2, 2.0));
+    let (fused, low) = (noise(n * d, 3, 2.0), noise(n * d, 4, 2.0));
+    let gate = -0.37f32;
+    let table = noise(s * (2 + s), 5, 1.0);
+    // Every stream keeps itself: nothing but the one product is rounded.
+    let mut alone = table.clone();
+    for (i, m) in alone[2 * s..].iter_mut().enumerate() {
+        *m = f32::from(i % (s + 1) == 0);
+    }
+    let mut got: Vec<Buf> = Vec::new();
+    run(|enc, dev| {
+        got.extend([buf(dev, &x), buf(dev, &x), buf(dev, &vec![9.0; n * d])]);
+        got.extend((0..3).map(|_| buf(dev, &vec![9.0; n * d])));
+        let held = [&x, &out, &table, &alone, &fused, &low].map(|x| buf(dev, x));
+        let [x, out, table, alone, fused, low] = held.each_ref().map(|b| At::of(b));
+        let at = |i: usize| At::of(&got[i]);
+        kernels::encode_write(enc, dev, [at(0), out, table], n, (s, d)).unwrap();
+        kernels::encode_write(enc, dev, [at(1), out, alone], n, (s, d)).unwrap();
+        kernels::encode_mean(enc, dev, [x, at(2)], n, (s, d)).unwrap();
+        // All queries but two columns.
+        let to = [at(3), at(4), at(5)];
+        kernels::encode_qkv(enc, dev, [fused, low], to, n, (d - 2, 1), gate).unwrap();
+    });
+    // The stream, the token and the column of element `i` of `x`.
+    let place = |i: usize| (i / d % s, i / (s * d), i % d);
+    let mixed = (0..n * s * d).map(|i| {
+        let (dst, t, c) = place(i);
+        let of = |src: usize| mul(v(table[(2 + src) * s + dst]), v(x[(t * s + src) * d + c]));
+        let mixed = sum(&(0..s).map(of).collect::<Vec<_>>());
+        sum(&[mixed, mul(v(table[s + dst]), v(out[t * d + c]))])
+    });
+    close(
+        &read(&got[0], x.len()),
+        &mixed.collect::<Vec<_>>(),
+        "the write",
+    );
+    let mean = (0..n * d).map(|i| {
+        let of = |k: usize| v(x[(i / d * s + k) * d + i % d]);
+        let all = sum(&(0..s).map(of).collect::<Vec<_>>());
+        apply(all, |a| a / s as f64, 1.0 / s as f64, 2.5)
+    });
+    close(&read(&got[2], n * d), &mean.collect::<Vec<_>>(), "the mean");
+
+    let twice = |a: f32, b: f32, c: f32| (a + b * c, b.mul_add(c, a));
+    let kept: Vec<_> = (0..x.len())
+        .map(|i| {
+            let (dst, t, c) = place(i);
+            twice(x[i], table[s + dst], out[t * d + c])
+        })
+        .collect();
+    let cut: Vec<_> = (0..n * d)
+        .filter(|i| i % d < d - 2)
+        .map(|i| twice(fused[i], low[i], gate))
+        .collect();
+    for (got, want) in [
+        (read(&got[1], x.len()), kept),
+        (read(&got[3], n * (d - 2)), cut),
+    ] {
+        let (two, one): (Vec<f32>, Vec<f32>) = want.into_iter().unzip();
+        assert_ne!(two, one, "the rows cannot tell one rounding from two");
+        assert_eq!(got, two);
+    }
+}
+
 /// A term that is not there is none, not a zero through the bias, and a row
 /// goes where the stride says.
 #[test]
@@ -362,7 +433,6 @@ struct Small {
     table: Vec<Arc<[f32]>>,
     entries: Arc<[f32]>,
     streams: Arc<[f32]>,
-    even: Arc<[f32]>,
     one: Arc<[f32]>,
     gate_b: Arc<[f32]>,
     conv: Arc<[f32]>,
@@ -389,7 +459,6 @@ impl Small {
                 .collect(),
             entries: vector(PASSES * 2 * MEM, 27),
             streams: vector(S * D, 28),
-            even: vec![1.0 / S as f32; S].into(),
             one: vec![0.1].into(),
             gate_b: vector(S, 29),
             conv: vector(4 * wide, 30),
@@ -517,7 +586,7 @@ impl Small {
             rms_eps: 1e-5,
             passes: PASSES,
             starts: &self.streams,
-            even: &self.even,
+            streams: S,
             layers: vec![self.layer(self.mamba2()), self.layer(self.attention())],
             memory: MemoryMetal {
                 state_write: self.m(52, MEM, D),
