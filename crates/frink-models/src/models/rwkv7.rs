@@ -26,7 +26,7 @@ pub(super) fn load_layer(r: &Reader<'_>, il: usize, hp: &RwkvHparams) -> Result<
         time: TimeMix::load(r, il, hp, true)?,
         ffn_norm: norm(r, "attn_norm_2", d)?,
         ffn: Ffn::ChannelMix {
-            lerp: r.vec("channel_mix_lerp_k", &[d])?,
+            lerp: r.vec("channel_mix_lerp_k", &[d])?.into(),
             key: r.mat("channel_mix_key", &[d, ff])?,
             value: r.mat("channel_mix_value", &[ff, d])?,
         },

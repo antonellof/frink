@@ -25,6 +25,8 @@ arcee_gated_tiny                         both-fail                    make_arcee
 arcee_tiny                               match                        make_arcee_fixture.py OUT
 arctic_tiny                              match                        make_arctic_fixture.py OUT
 arctic_wscale_tiny                       match                        make_arctic_fixture.py OUT --weights-scale 2.5
+arwkv7_gpu_q8_tiny                       match                        make_rwkv7_fixture.py OUT --arwkv7-gpu-q8
+arwkv7_gpu_tiny                          match                        make_rwkv7_fixture.py OUT --arwkv7-gpu
 arwkv7_q8_tiny                           match                        make_rwkv7_fixture.py OUT --arwkv7-q8
 arwkv7_tiny                              match                        make_rwkv7_fixture.py OUT --arwkv7
 arwkv7_wide_tiny                         match                        make_rwkv7_fixture.py OUT --arwkv7-wide
@@ -576,6 +578,8 @@ ricursive_mixedvres_tiny                 both-fail                    make_ricur
 ricursive_plain_tiny                     match                        make_ricursive_fixture.py OUT --plain
 ricursive_ropemismatch_tiny              both-fail                    make_ricursive_fixture.py OUT --rope-mismatch  # refusal evidence: ricursive.cpp:42-47 throws unless rope_pattern rotates exactly the sliding layers
 ricursive_tiny                           match                        make_ricursive_fixture.py OUT
+rwkv7_gpu_q8_tiny                        match                        make_rwkv7_fixture.py OUT --gpu-q8
+rwkv7_gpu_tiny                           match                        make_rwkv7_fixture.py OUT --gpu
 rwkv7_q8_tiny                            match                        make_rwkv7_fixture.py OUT --q8
 rwkv7_tiny                               match                        make_rwkv7_fixture.py OUT
 rwkv7_wide_tiny                          match                        make_rwkv7_fixture.py OUT --wide

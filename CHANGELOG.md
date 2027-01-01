@@ -19,6 +19,12 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- RWKV-7 (`rwkv7`, `arwkv7`) runs whole on Metal, where the host waits once for a prompt batch or a
+  token. Held to libllama's own Metal on synthetic files; no real checkpoint has been run. `-ngl`
+  above 0 is refused for a head size other than 64, the one that ggml-metal has (#1242).
+
 ## [0.98.0] - 2027-01-01
 
 ### Added
