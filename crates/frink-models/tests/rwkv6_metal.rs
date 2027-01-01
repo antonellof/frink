@@ -21,7 +21,7 @@ mod common;
 
 use common::engine_golden::metal_limit;
 use common::metal_cases::{hold_pieces_to_libllamas_metal, hold_to_libllamas_metal, MetalCase};
-use common::{device_run, pin_backend, Backend};
+use common::{alone, device_run, pin_backend, Backend};
 use frink_models::{Engine, RwkvEngine};
 
 const FILES: [&str; 4] = [
@@ -30,13 +30,6 @@ const FILES: [&str; 4] = [
     "rwkv6qwen2_gpu",
     "rwkv6qwen2_gpu_q8",
 ];
-
-/// Held by every test: one counts the process's dispatches.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// The file as a run loads it, whose sequences are on the device.
 fn load(name: &str) -> RwkvEngine {
