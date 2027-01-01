@@ -13,6 +13,20 @@
 
 #![allow(dead_code)]
 
+/// Held by a test that counts what the process does (dispatches, uploads,
+/// profiles written), sets what the whole process reads, or counts the
+/// waits of its own thread while it computes with rayon: a worker that
+/// waits for a join takes up whatever is queued, which may be a step of the
+/// test beside it, and then counts that one's waits too.
+///
+/// A test that only counts its own thread's waits, and leaves the host
+/// nothing to do in parallel meanwhile, needs no turn.
+pub fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A test that failed has poisoned nothing the next one reads.
+    ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 mod backend;
 pub mod deepseek4;
 #[cfg(feature = "metal")]

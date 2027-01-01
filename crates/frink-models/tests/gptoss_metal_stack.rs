@@ -92,6 +92,7 @@ fn prints_synthetic_cpu_rows_for_the_parent() {
 #[test]
 #[ignore = "needs a real Metal-capable GPU"]
 fn a_synthetic_gpt_oss_runs_the_metal_stacks_and_matches_the_cpu() {
+    let _alone = common::alone();
     #[cfg(not(feature = "metal"))]
     eprintln!("skip: built without --features metal");
     #[cfg(feature = "metal")]
@@ -188,6 +189,7 @@ fn prints_cpu_rows_for_the_parent() {
 #[test]
 #[ignore = "needs Apple Metal and models/gpt-oss-20b-MXFP4.gguf"]
 fn gpt_oss_runs_the_metal_stacks_and_matches_the_cpu() {
+    let _alone = common::alone();
     if path().is_none() {
         eprintln!("skip: no {FILE} under {}", common::model_dir().display());
         return;

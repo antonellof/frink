@@ -27,17 +27,10 @@ use common::engine_golden::{
     cut, forced, greedy_of, long_prompt, median_row, read_golden, worst_rows, STEPS,
 };
 use common::qwen4exp::{load_for_metal, load_on_metal as load};
-use common::{argmax, GRAPH_PROMPT};
+use common::{alone, argmax, GRAPH_PROMPT};
 use frink_core::kv_store::KvDtype;
 use frink_metal::{metal_encode_stats, metal_waits_on_this_thread};
 use frink_models::{Engine, Qwen4expEngine};
-
-/// Held by every test: one counts the process's dispatches.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// Every layout.
 const LAYOUTS: [&str; 5] = [
