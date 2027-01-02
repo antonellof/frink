@@ -4,7 +4,7 @@
     tools/oracle/goldens.py <work-dir> [--tol T] [--summary FILE]
 
 <work-dir> is what `tools/oracle/llama_build.sh` built (its
-`ref_logits`, `llama_logits`, `dflash_ref`, `eagle3_ref`, `mtp_ref`, `mtmd_embd`, `mtmd_decode` and
+`ref_logits`, `llama_logits`, `diffusion_ref`, `dflash_ref`, `eagle3_ref`, `mtp_ref`, `mtmd_embd`, `mtmd_decode` and
 `image_rgb`).
 `tools/oracle/goldens.tsv` says which dumper invocation answers each
 golden. A golden whose fresh answer differs
@@ -15,6 +15,11 @@ at all; a rewrite is left for the caller's diff to report.
 
 A `tokenize` golden is libllama's ids of each text of a JSON list, one line a
 text: without the special tokens' names read as such, a bar, and with.
+
+A `diffusion` golden is whole runs of llama.cpp's masked-diffusion loop, and
+what it draws with: tokens and bits, compared exactly. `diffusion_rows` is the
+logits of every row of one pass, or of every n-th. `diffusion_cli` is what
+`llama-diffusion-cli` itself prints for each of `DIFFUSION_COMMANDS`.
 
 A `metal` golden is a `decode` or an `--embed` one answered by the same
 dumper over a libllama at the pin built with Metal. No CI host has that build, so the
@@ -68,7 +73,50 @@ def aperiodic_prompt(seed=1, n=230):
     return " ".join(out)
 
 
+def diffusion_runs():
+    # Both schedules, every algorithm, greedy and drawn. The first is long
+    # enough for ggml's tiled attention, the second cuts its last block off.
+    schedules = ["steps=12,length=96,eps=0.001", "steps=12,length=48,block=16"]
+    chains = ["top_k=1", "top_k=40,top_p=0.95,temp=0.8"]
+    return ";".join(
+        f"{s},algorithm={a},{c},seed=1261" for s in schedules for a in range(5) for c in chains
+    )
+
+
+# One of each kind of thing the command does before and after the loop: its
+# defaults, a system prompt and an escape, each schedule, a prompt that holds
+# special tokens, and the noise.
+DIFFUSION_COMMANDS = [
+    ["-p", "Say hi", "-ub", "64", "--diffusion-block-length", "16", "--diffusion-steps", "16", "--seed", "7"],
+    ["-p", "two\\nlines  here", "-sys", "Be brief", "-ub", "96", "--diffusion-eps", "0.001",
+     "--diffusion-steps", "32", "--seed", "9", "--diffusion-algorithm", "1", "--temp", "0.6", "--top-k", "5",
+     "--top-p", "0.8"],
+    ["-p", "a</s>b<mask>c", "-ub", "48", "--diffusion-eps", "0.1", "--diffusion-steps", "9", "--seed", "3",
+     "--diffusion-algorithm", "0", "--top-k", "0", "--top-p", "1"],
+    ["-p", "x", "-ub", "512", "--diffusion-eps", "0.001", "--top-k", "1", "--seed", "1"],
+    ["-p", "noise", "-ub", "64", "--diffusion-block-length", "64", "--diffusion-steps", "8", "--seed", "5",
+     "--diffusion-algorithm", "3", "--diffusion-add-gumbel-noise", "1"],
+]
+
+
+def diffusion_cli(work, model):
+    """The answer is what stands after the loop's closing line in its log."""
+    told = []
+    for args in DIFFUSION_COMMANDS:
+        cmd = [os.path.join(work, "diffusion_cli"), "-m", model, "--no-log-prefix", "-t", "1"] + args
+        out = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        answer = re.split(r"sampling time per step: [\d.]+ms\n\n", out.stderr)
+        if out.returncode != 0 or len(answer) != 2:
+            return None, out.stderr.strip().splitlines()[-1:] or [f"exit {out.returncode}"]
+        told.append({"args": args, "answer": answer[1].removesuffix("\n")})
+    return json.dumps(told, indent=1) + "\n", None
+
+
 MACROS = {
+    "@DIFFUSION_RUNS": diffusion_runs,
+    # 47 is the fixtures' mask.
+    "@MASKED_24": lambda: GRAPH_PROMPT + " 47" * 18,
+    "@APERIODIC1_300": lambda: aperiodic_prompt(1, 300),
     "@GRAPH": lambda: GRAPH_PROMPT,
     "@LLAMA4_LONG": llama4_long_prompt,
     "@LONG": long_prompt,
@@ -125,6 +173,10 @@ def run(work, words):
     args = [a for w in rest for a in expand(w)]
     if kind == "logits" or kind == "decode":
         cmd = [os.path.join(work, "ref_logits")] + args
+    elif kind in ("diffusion", "diffusion_rows"):
+        cmd = [os.path.join(work, "diffusion_ref")] + args
+    elif kind == "diffusion_cli":
+        return diffusion_cli(work, *args)
     elif kind == "dflash":
         cmd = [os.path.join(work, "dflash_ref")] + args
     elif kind == "eagle3":
@@ -274,13 +326,13 @@ def check(work, words, tol):
                 f.write(out)
             return target, "REWRITTEN", None, "decoded bytes differ"
         return target, "SAME", 0.0, ""
-    if kind == "tokenize":
+    if kind in ("tokenize", "diffusion", "diffusion_cli"):
         path = os.path.join(TESTS, target)
         old = open(path).read() if os.path.exists(path) else ""
         if old != out:
             with open(path, "w") as f:
                 f.write(out)
-            return target, "REWRITTEN", None, "ids differ"
+            return target, "REWRITTEN", None, "the text differs"
         return target, "SAME", 0.0, ""
     if kind in ("dflash", "eagle3", "mtp"):
         path = os.path.join(TESTS, target)
@@ -294,6 +346,20 @@ def check(work, words, tol):
             with open(path, "w") as f:
                 f.write(header + out)
             return target, "REWRITTEN", delta, "tokens differ" if t0 != t1 else ""
+        return target, "SAME", delta, ""
+    if kind == "diffusion_rows":
+        path = os.path.join(TESTS, target)
+        old = open(path).read() if os.path.exists(path) else ""
+        t0, t1 = ([[float(v) for v in row.split()] for row in text.splitlines()] for text in (old, out))
+        delta = float("inf")
+        if [len(r) for r in t0] == [len(r) for r in t1]:
+            delta = max(diff(a, b) for r0, r1 in zip(t0, t1) for a, b in zip(r0, r1))
+        if any(v != v for row in t1 for v in row):
+            return target, "FAIL", None, "libllama gave a NaN"
+        if delta > tol:
+            with open(path, "w") as f:
+                f.write(out)
+            return target, "REWRITTEN", delta, ""
         return target, "SAME", delta, ""
     if kind in ("decode", "mtmd_decode"):
         path = os.path.join(TESTS, target)

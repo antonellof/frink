@@ -1166,3 +1166,23 @@ fixtures/decode_steps/rwkv6qwen2_gpu_q8_metal_40_by_20.txt metal REF_NGL=99 REF_
 fixtures/decode_steps/rwkv6qwen2_gpu_q8_metal_40_by_20_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_BATCHES=20,20 REF_N_CTX=512 $F/rwkv6qwen2_gpu_q8_tiny.gguf 11 46 36 13 4 5 18 42 15 39 7 35 42 3 8 41 27 36 30 9 14 31 23 9 30 42 24 8 40 44 17 23 47 10 14 35 22 46 39 9
 fixtures/decode_steps/rwkv6qwen2_gpu_q8_metal_600.txt metal REF_NGL=99 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_gpu_q8_tiny.gguf @APERIODIC1_600
 fixtures/decode_steps/rwkv6qwen2_gpu_q8_metal_600_simd.txt metal REF_NGL=99 GGML_METAL_TENSOR_DISABLE=1 REF_KV_F16=1 REF_FLASH_ATTN=auto REF_DECODE_STEPS=32 REF_LAST_ONLY=1 REF_N_CTX=633 REF_N_UBATCH=512 $F/rwkv6qwen2_gpu_q8_tiny.gguf @APERIODIC1_600
+# The masked-diffusion loop. Its draws and its transfer counts are this
+# host's: another standard library or a fused product gives others.
+# A limit is libllama's own spread over 64 copies with the last bit of every
+# weight moved, which leaves the tokens of all the runs as they are:
+# dream_24 5.4e-4, dream_300 3.4e-3, dream_tied_24 1.9e-3, llada_24 2.3e-4,
+# llada_300 1.4e-2. What Frink on an arm64 Mac is from the goldens, what it
+# is from libllama built on that Mac, and what the two builds are apart:
+# dream_24 5.14e-4, 5.17e-5, 5.15e-4; dream_300 8.27e-4, 1.76e-3, 1.45e-3;
+# dream_tied_24 2.98e-5, 7.37e-5, 7.5e-5; llada_24 9.23e-5, 2.09e-4, 2.26e-4;
+# llada_300 9.51e-4, 1.17e-3, 1.18e-3.
+fixtures/diffusion/random.txt diffusion random
+fixtures/diffusion/table.txt diffusion table
+fixtures/diffusion/commands.json diffusion_cli $F/llada_text_tiny.gguf
+fixtures/diffusion/dream_24.txt diffusion_rows logits $F/dream_tiny.gguf @MASKED_24
+fixtures/diffusion/dream_300.txt diffusion_rows DIFFUSION_ROWS=7 logits $F/dream_tiny.gguf @APERIODIC1_300
+fixtures/diffusion/dream_runs.txt diffusion run $F/dream_tiny.gguf @DIFFUSION_RUNS @GRAPH
+fixtures/diffusion/dream_tied_24.txt diffusion_rows logits $F/dream_tied_tiny.gguf @MASKED_24
+fixtures/diffusion/llada_24.txt diffusion_rows logits $F/llada_tiny.gguf @MASKED_24
+fixtures/diffusion/llada_300.txt diffusion_rows DIFFUSION_ROWS=7 logits $F/llada_tiny.gguf @APERIODIC1_300
+fixtures/diffusion/llada_runs.txt diffusion run $F/llada_tiny.gguf @DIFFUSION_RUNS @GRAPH

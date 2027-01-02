@@ -19,6 +19,9 @@
 #                 one mmproj and one image (the multimodal oracle)
 #   mtmd_decode   tools/oracle/mtmd_decode.cpp, libmtmd + libllama's greedy
 #                 decode of a prompt holding one or more images
+#   diffusion_cli llama-diffusion-cli
+#   diffusion_ref tools/oracle/diffusion_ref.cpp, diffusion.cpp's loop over a
+#                 model or a table of logits
 #   image_rgb     tools/oracle/image_rgb.c, the RGB bytes libmtmd's image
 #                 decoder (Wuffs, vendor/wuffs at <sha>) gives one file
 #
@@ -141,6 +144,16 @@ c++ -std=c++17 -O2 -Wno-deprecated-declarations "$ROOT/tools/oracle/suppress_dec
 c++ -std=c++17 -O2 "$ROOT/tools/oracle/ngram_drafts.cpp" \
   -I"$SRC/common" -I"$SRC/include" -I"$SRC/ggml/include" \
   -L"$BUILD/bin" -lllama-common -lllama -Wl,-rpath,"$BUILD/bin" -o "$WORK/ngram_drafts"
+# The masked-diffusion loop (kinds `diffusion` and `diffusion_rows`), which
+# the driver compiles in from the pin's examples/diffusion.
+c++ -std=c++17 -O2 "$ROOT/tools/oracle/diffusion_ref.cpp" \
+  -I"$SRC/examples/diffusion" -I"$SRC/common" -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/vendor" \
+  -L"$BUILD/bin" -lllama-common -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/diffusion_ref"
+# And its command, `llama-diffusion-cli`, which the build leaves out with the
+# other examples (kind `diffusion_cli`).
+c++ -std=c++17 -O2 "$SRC/examples/diffusion/diffusion-cli.cpp" "$SRC/examples/diffusion/diffusion.cpp" \
+  -I"$SRC/examples/diffusion" -I"$SRC/common" -I"$SRC/include" -I"$SRC/ggml/include" -I"$SRC/vendor" \
+  -L"$BUILD/bin" -lllama-common -lllama -lggml -lggml-base -Wl,-rpath,"$BUILD/bin" -o "$WORK/diffusion_cli"
 # DFlash drafting rounds (`tools/oracle/goldens.tsv`, kind `dflash`):
 # reads `src/llama-ext.h`, the speculative extension API.
 c++ -std=c++17 -O2 "$ROOT/scripts/dflash_reference.cpp" \
