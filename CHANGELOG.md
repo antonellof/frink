@@ -27,6 +27,23 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   `--diffusion-cfg-scale` are refused, since llama-diffusion-cli never uses them. `frink run` and
   `frink-server` refuse these files and name the command (#1261).
 
+### Changed
+
+- On Metal the prompt of an F32, F16 or BF16 model on the generic decoder runs on the same stack as
+  a quantized one's, where its layers went to the device a matrix at a time, and its requests in a
+  server batch decode together on the device. Last digits move, so a token can change where two are
+  nearly tied. The speed was not measured (#1260).
+
+### Fixed
+
+- On Metal the last layer's feed-forward of a prompt runs on the output row alone, as in llama.cpp,
+  and as on the CPU since #838. It ran on the whole prompt, which put the first logits a few
+  thousandths from llama.cpp's own Metal. This concerns every model on the generic decoder: last
+  digits move, so a token can change where two are nearly tied. The speed was not measured (#1260).
+- On Metal a prompt's chunk of one row runs on the same stack as a longer one. It ran on the host's
+  norms and sums, so the last digits depended on where the prompt was cut, and a prompt with a
+  cached prefix could differ from the same one without, where llama.cpp's own Metal does not (#1260).
+
 ## [0.99.1] - 2027-01-02
 
 ### Fixed

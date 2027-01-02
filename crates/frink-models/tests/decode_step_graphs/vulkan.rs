@@ -106,10 +106,14 @@ const MIN_SERVED: usize = 49;
 ///   matrix is a submission of its own.
 /// - `qwen3_qk_bias_q8`: its head is Q8_0, a second submission, as for
 ///   `llama_q2k` and the others there.
+/// - `llama_gpu_q8`: a Q8_0 head, as `qwen3_qk_bias_q8`.
+/// - `deepseek_gpu_q8`: routed experts, as `glm4moe_qk_bias_q8`.
 pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
+    "deepseek_gpu_q8",
     "gemma_kv_q8",
     "glm4moe_qk_bias_q8",
     "grovemoe_q8",
+    "llama_gpu_q8",
     "llama_gpu_q8_bias",
     "llama_q2k",
     "llama_q3k",

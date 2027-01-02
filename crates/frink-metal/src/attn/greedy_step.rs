@@ -170,6 +170,7 @@ pub unsafe fn launch_greedy_step(
         n_heads: run.n_heads,
         batch,
         skipped: 0,
+        keep_last: false,
         rope_layout: run.rope_layout,
         rms_eps: run.rms_eps,
         gelu_ffn: run.gelu_ffn,

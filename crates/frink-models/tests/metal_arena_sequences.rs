@@ -192,8 +192,9 @@ fn growing_the_arena_keeps_the_rows_only_the_device_holds() {
     assert_eq!(run(160, false), run(160, true));
 }
 
-/// The batched step attends on the host, so a sequence prefilled onto the
-/// device brings its rows with it and stops holding the device copy.
+/// The batched step of a model with a layer that no stack serves attends on
+/// the host, so a sequence prefilled onto the device brings its rows with it
+/// and stops holding the device copy.
 #[test]
 #[ignore = "needs an Apple Metal GPU"]
 fn a_batched_step_reads_the_rows_a_fused_prefill_left_on_the_device() {
@@ -201,7 +202,12 @@ fn a_batched_step_reads_the_rows_a_fused_prefill_left_on_the_device() {
         eprintln!("skip: no Metal GPU detected");
         return;
     }
-    let d = decoder();
+    let mut d = decoder();
+    d.layers[0].moe.dense_bias = Some(frink_moe::DenseBias {
+        gate: None,
+        up: None,
+        down: Some(vec![0.1; 256]),
+    });
     let prompt = tokens(3, 1);
     let step = |host_kv: bool| {
         let mut kv = vec![d.config.new_kv_caches()];

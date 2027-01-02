@@ -1113,8 +1113,8 @@ at a time on the private decode loop.
 
 On Metal a step of the batch is one command buffer for all its requests,
 each attending over its own KV on the device (#1081). That takes a model
-whose every layer the prefill stack runs: quantized weights with a Metal
-matrix kernel, and attention, dense or routed FFNs of the shapes in
+whose every layer the prefill stack runs: weights with a Metal matrix
+kernel, floats included, and attention, dense or routed FFNs of the shapes in
 [`KERNELS.md`](KERNELS.md). Any other model, and any model on the paged
 store, attends on the host in the batch, which is much slower at long
 context. The matrix kernel follows the number of rows in the step, by

@@ -278,8 +278,11 @@ impl Decoder {
             let out_width = n_heads * v_head_dim;
 
             // Multi-layer dense prefill: one CB, activations stay on GPU.
+            // One row too: llama.cpp's graph has one set of kernels for a
+            // chunk of any length, so where a prompt is cut moves no bit
+            // that the choice by row count does not (#1260).
             #[cfg(feature = "metal")]
-            if use_metal_attn && frink_metal::few_row::takes_batch(batch_size) {
+            if use_metal_attn {
                 if let Some(arena) = metal_kv.as_mut() {
                     if let Some(metal_kvs) = arena.as_mut() {
                         if let Some(run_len) = self
@@ -302,6 +305,7 @@ impl Decoder {
                                 metal_kvs,
                                 kv_caches,
                                 host_kv_authoritative,
+                                trim.outputs(l + run_len == n_layers),
                             ) {
                                 hidden_batch = h_out;
                                 l += run_len;
@@ -386,7 +390,6 @@ impl Decoder {
             // It attends causally: a non-causal batch is the per-layer
             // arm's below.
             if use_metal_attn
-                && frink_metal::few_row::takes_batch(batch_size)
                 && !rows.non_causal()
                 && Self::metal_prefill_dense_layer_eligible(
                     layer,
@@ -402,16 +405,17 @@ impl Decoder {
                             if metal_kvs[l].seq_len == cache.positions() && rows.continues(cache) {
                                 layer.moe.record_activations(&[0]);
                                 let fused = layer.moe.with_expert(0, |ex| {
+                                    use crate::metal_launch::gemm;
                                     let (q, k, v, o) = (
-                                        layer.attn.q_proj.mul_mm_sg_launch()?,
-                                        layer.attn.k_proj.mul_mm_sg_launch()?,
-                                        layer.attn.v_proj.mul_mm_sg_launch()?,
-                                        layer.attn.o_proj.mul_mm_sg_launch()?,
+                                        gemm(&layer.attn.q_proj)?,
+                                        gemm(&layer.attn.k_proj)?,
+                                        gemm(&layer.attn.v_proj)?,
+                                        gemm(&layer.attn.o_proj)?,
                                     );
                                     let ffn = frink_metal::attn::PrefillFfnMetal::Dense {
-                                        gate: ex.gate.mul_mm_sg_launch()?,
-                                        up: ex.up.mul_mm_sg_launch()?,
-                                        down: ex.down.mul_mm_sg_launch()?,
+                                        gate: gemm(&ex.gate)?,
+                                        up: gemm(&ex.up)?,
+                                        down: gemm(&ex.down)?,
                                     };
                                     let gelu = self
                                         .config
@@ -448,6 +452,7 @@ impl Decoder {
                                         self.config.rms_norm_eps,
                                         gelu,
                                         self.metal_score(),
+                                        trim.outputs(l + 1 == n_layers),
                                     )
                                     .ok()
                                 });
@@ -722,6 +727,8 @@ impl Decoder {
                         }
                     }
                     if did_metal_prefill {
+                        let batch_size =
+                            trim.apply(l, n_layers, &inputs, &mut hidden_batch, batch_size);
                         self.ffn_block_batch(
                             l,
                             layer,

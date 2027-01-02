@@ -1,5 +1,8 @@
-//! The layers at the end of a stack that write no K/V, on the rows
-//! something reads and no other.
+//! The end of a stack on the rows something reads and no other.
+//!
+//! llama.cpp's graphs gather the output rows (`inp_out_ids`) right after the
+//! last layer's attention: its FFN runs on them alone
+//! ([`OutputRows::ends_in_the_last_layer`]).
 //!
 //! llama.cpp's Gemma 4 gathers the ubatch's output rows ahead of the first
 //! layer that reads another layer's K/V (`prune_shared`, `gemma4.cpp`):
@@ -40,6 +43,19 @@ impl OutputRows {
         );
         let owner = layers.iter().rposition(|l| l.kv.own().is_some());
         owner.map_or(0, |last| last + 1)
+    }
+
+    /// Whether the last of the layers, `whole` of which run on the whole
+    /// batch, drops every row but the last after its attention. Streams do
+    /// not: `gemma3n.cpp` gathers after its last layer.
+    pub(super) fn ends_in_the_last_layer(
+        self,
+        whole: usize,
+        layers: usize,
+        batch: usize,
+        streams: bool,
+    ) -> bool {
+        self == Self::Last && whole == layers && batch > 1 && !streams
     }
 }
 
