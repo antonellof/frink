@@ -317,6 +317,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
         let mask = AttnMask {
             sinks: Some(&sinks.buffer),
             window: a.window as u32,
+            first: raw.first as u32,
             more: compressed.as_ref().map(|c| MoreRows {
                 rows: &c.blocks.buf,
                 kept: kept.map(|ix| (self.own.buf(own::KEPT), ix.kept as u32)),
@@ -340,7 +341,7 @@ impl<'d, 'a> Deepseek4Run<'d, 'a> {
             crate::attn::Score::per_head_width(None),
             mask,
             PrefillAttnKernel::Auto,
-            false,
+            crate::kv_wire::MetalKvDtype::F16,
         )?;
         self.turn(rope, rope.back, own::ATTENDED, (n, nh, hd), start)?;
         let bound = resident_weight_buffer(&self.device, a.o_a.weights)?;
@@ -587,10 +588,12 @@ fn scratch_lens(
         };
         rows(&[own::LOW], hd.max(a.q_a.rows));
         rows(&[own::QR], a.q_a.rows);
-        rows(&[own::Q, own::ATTENDED], heads * hd);
+        rows(&[own::Q], heads * hd);
         rows(&[own::KV], hd);
         rows(&[own::OUT_LOW], groups * a.o_a.rows);
         rows(&[own::GROUP_IDS, own::LISTS], groups);
+        let answer = crate::attn::answer_len(heads, hd, &[n]);
+        raise(&mut own, own::ATTENDED, answer);
         raise(&mut own, own::TILES, mm_id_tpe_words(n * groups, groups));
         let compressors = a
             .compressor

@@ -19,13 +19,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{
-    MTLBuffer, MTLComputeCommandEncoder, MTLComputePipelineState, MTLDevice, MTLResourceOptions,
-};
+use objc2_metal::{MTLBuffer, MTLComputeCommandEncoder, MTLDevice, MTLResourceOptions};
 
-use crate::bind::{bind, elementwise, f, size, u, At, Dev, Enc};
+use crate::bind::{bind, each_summed_row, elementwise, f, u, At, Dev, Enc};
 use crate::copy_cols::encode_copy_cols;
-use crate::dispatch::dispatch_counted;
 use crate::gpu::{
     encode_matvec, encode_mul_mm_sg, ensure_pipeline, resident_f32_shared, resident_weight_buffer,
     MatvecLaunch, MetalError, MulMmSgLaunch, ResidentWeightBuffer,
@@ -159,10 +156,11 @@ pub struct LayerAltupMetal<'a, L> {
     pub sparse: Option<f32>,
 }
 
-const ALTUP_KERNEL_SRC: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
+const ALTUP_KERNEL_SRC: &str = concat!(
+    "#include <metal_stdlib>\nusing namespace metal;\n",
+    rounded_msl!(),
+    sum_across_msl!(),
+    r#"
 // `kernel_mul_mv_t_t_short`: `out[r][i] = w[i] . tanh(routed[r])`, for `rows`
 // rows of `n` coefficients. The `tanh` is ggml's own step ahead of it.
 kernel void altup_coefs(
@@ -202,7 +200,7 @@ kernel void altup_predict(
     for (uint i = 0; i < 4; ++i) {
         res += streams[i * plane + at] * c[i];
     }
-    predicted[id] = res + streams[id];
+    predicted[id] = added(res, streams[id]);
 }
 
 // Each predicted stream and its share of what the layer changed of the first.
@@ -218,9 +216,9 @@ kernel void altup_correct(
     if (id >= 4 * plane) return;
     const uint s = id / plane;
     const uint at = id - s * plane;
-    const float changed = active[at] - predicted[at];
-    const float c = coefs[(at / d) * 4 + s] + 1.0f;
-    streams[id] = changed * c + predicted[id];
+    const float changed = added(active[at], -predicted[at]);
+    const float c = added(coefs[(at / d) * 4 + s], 1.0f);
+    streams[id] = added(rounded(changed, c), predicted[id]);
 }
 
 // `out[r] = x[r] * w`, for rows of `d`.
@@ -255,26 +253,8 @@ kernel void altup_join(
     uint id [[thread_position_in_grid]]
 ) {
     if (id < n) {
-        const float sum = h[id] + attended[id];
-        h[id] = (sum + laurel[id]) * by;
+        h[id] = rounded(added(added(h[id], attended[id]), laurel[id]), by);
     }
-}
-
-// The end of `kernel_sum_rows_impl`: the sum of every thread's own.
-static float row_sum(
-    float4 own,
-    threadgroup float4* shared,
-    ushort sgitg,
-    ushort tiisg
-) {
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (sgitg == 0) shared[tiisg] = 0.0f;
-    own = simd_sum(own);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tiisg == 0) shared[sgitg] = own;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    own = simd_sum(shared[tiisg]);
-    return own.x + own.y + own.z + own.w;
 }
 
 // `calc_magnitude` of each row.
@@ -291,8 +271,8 @@ kernel void altup_length(
 ) {
     device const float4* row = x + r * (d / 4);
     float4 own = 0.0f;
-    for (uint i = t; i < d / 4; i += nth) own += row[i] * row[i];
-    const float sum = row_sum(own, shared, sgitg, tiisg);
+    for (uint i = t; i < d / 4; i += nth) own = added(own, rounded(row[i], row[i]));
+    const float sum = sum_across(own, shared, sgitg, tiisg);
     if (t == 0) out[r] = sqrt(sum);
 }
 
@@ -310,17 +290,24 @@ kernel void altup_to_length(
 ) {
     device float4* row = x + r * (d / 4);
     float4 own = 0.0f;
-    for (uint i = t; i < d / 4; i += nth) own += row[i] * row[i];
-    const float length = sqrt(row_sum(own, shared, sgitg, tiisg));
-    for (uint i = t; i < d / 4; i += nth) row[i] = row[i] * want[r] / length;
+    for (uint i = t; i < d / 4; i += nth) own = added(own, rounded(row[i], row[i]));
+    const float sum = sum_across(own, shared, sgitg, tiisg);
+    // By way of memory: a quotient by a root in sight is taken as a product
+    // with the inverse root, which rounds otherwise than SQRT and DIV.
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t == 0) shared[0].x = sqrt(sum);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float length = shared[0].x;
+    for (uint i = t; i < d / 4; i += nth) row[i] = rounded(row[i], float4(want[r])) / length;
 }
 
 // `gaussian_topk`, in place: what each value is above `deviations` deviations
-// over its row's mean, and zero below.
+// over its row's mean, and zero below. `share` is `1 / (d - 1)`.
 kernel void altup_sparsify(
     device float4* x [[buffer(0)]],
     constant uint& d [[buffer(1)]],
     constant float& deviations [[buffer(2)]],
+    constant float& share [[buffer(3)]],
     threadgroup float4* shared [[threadgroup(0)]],
     uint r [[threadgroup_position_in_grid]],
     ushort t [[thread_position_in_threadgroup]],
@@ -331,18 +318,19 @@ kernel void altup_sparsify(
     device float4* row = x + r * (d / 4);
     float4 own = 0.0f;
     for (uint i = t; i < d / 4; i += nth) own += row[i];
-    const float mean = row_sum(own, shared, sgitg, tiisg) / d;
+    const float mean = sum_across(own, shared, sgitg, tiisg) / d;
     own = 0.0f;
     for (uint i = t; i < d / 4; i += nth) {
-        const float4 off = row[i] - mean;
-        own += off * off;
+        const float4 off = added(row[i], float4(-mean));
+        own = added(own, rounded(off, off));
     }
-    const float squares = row_sum(own, shared, sgitg, tiisg);
-    const float deviation = sqrt(squares * (1.0f / float(d - 1)));
-    const float cutoff = mean + deviation * deviations;
-    for (uint i = t; i < d / 4; i += nth) row[i] = fmax(0.0f, row[i] - cutoff);
+    const float squares = sum_across(own, shared, sgitg, tiisg);
+    const float deviation = sqrt(rounded(squares, share));
+    const float cutoff = added(mean, rounded(deviation, deviations));
+    for (uint i = t; i < d / 4; i += nth) row[i] = fmax(0.0f, added(row[i], float4(-cutoff)));
 }
-"#;
+"#
+);
 
 /// One thread per element of `n`.
 fn each(
@@ -360,9 +348,7 @@ fn each(
     Ok(())
 }
 
-/// One threadgroup per row of `d`, with the threads `ggml_metal_op_sum_rows`
-/// gives a row of fours: simdgroups doubled up to the row, and no more
-/// threads than fours.
+/// One threadgroup per row of `d`, which is summed.
 fn each_row(
     enc: &Enc,
     device: &Dev,
@@ -376,15 +362,7 @@ fn each_row(
     let pipe = ensure_pipeline(device, ALTUP_KERNEL_SRC, name)?;
     enc.setComputePipelineState(&pipe.0);
     bind(enc, bufs, consts);
-    let (fours, most) = (d / 4, pipe.0.maxTotalThreadsPerThreadgroup());
-    let mut threads = 32;
-    while threads < fours && threads < most {
-        threads *= 2;
-    }
-    // SAFETY: index 0 is the kernels' one threadgroup buffer: a `float4` for
-    // each of the 32 lanes, and for each of at most 32 simdgroups.
-    unsafe { enc.setThreadgroupMemoryLength_atIndex(32 * 16, 0) };
-    dispatch_counted(enc, size(rows, 1), size(threads.min(most).min(fours), 1));
+    each_summed_row(enc, &pipe.0, d, rows);
     Ok(())
 }
 
@@ -682,7 +660,8 @@ impl<'a> Planes<'a> {
         width: usize,
     ) -> Result<(), MetalError> {
         s.op(&[gate], &[gate], |enc, device| {
-            let (bufs, consts) = ([At::of(gate)], [u(width), f(deviations)]);
+            let share = 1.0 / (width - 1) as f32;
+            let (bufs, consts) = ([At::of(gate)], [u(width), f(deviations), f(share)]);
             let name = "altup_sparsify";
             each_row(enc, device, name, &bufs, &consts, width, self.rows)
         })
@@ -763,5 +742,7 @@ pub(crate) fn wide(l: &LayerAltupMetal<'_, impl Product>) -> usize {
     l.laurel_l.rows().max(STREAMS * STREAMS)
 }
 
+#[cfg(test)]
+mod steps_tests;
 #[cfg(test)]
 mod tests;

@@ -181,6 +181,7 @@ fn encode_prefill_dense_layer(
         AttnMask {
             sinks: resident.extras.sinks(),
             window: window_u32(layer.window),
+            first: 0,
             visible: None,
             blocks: None,
             more: None,
@@ -435,9 +436,9 @@ impl StackRun<'_> {
         positions: &RopePositions<'_>,
     ) -> Result<PrefillScratchCaps, MetalError> {
         let (layers, batch, ple) = (self.layers, self.batch, self.ple);
-        // One row is one request's step in a continuous batch. A single
-        // sequence's own decode step has its own launch
-        // (`crate::few_row::takes_batch`, which its callers ask).
+        // One row is one request's step in a continuous batch, or a chunk
+        // of a prompt. A single sequence's own decode step has its own
+        // launch.
         assert!(batch > 0);
         assert!(!layers.is_empty());
         check_lanes(lanes, batch, positions)?;
@@ -503,8 +504,16 @@ impl StackRun<'_> {
             })
             .max()
             .unwrap();
+        let rows: Vec<usize> = lanes.iter().map(|l| l.rows).collect();
+        // The layers past the last that writes K/V may have one row
+        // ([`OutputRows`]), behind which a longer batch may leave no room.
+        let attn = |l: &PrefillDenseLayerMetal<'_>| {
+            let of = |rows: &[usize]| answer_len(self.n_heads, l.q.rows / self.n_heads, rows);
+            of(&rows).max(of(&[1]))
+        };
         Ok(PrefillScratchCaps {
             batch,
+            attn: layers.iter().map(attn).max().unwrap(),
             hidden: hidden_dim,
             max_q: layers.iter().map(|l| l.q.rows).max().unwrap(),
             max_kv: layers
@@ -908,6 +917,7 @@ pub fn launch_prefill_dense_layer(
     rms_eps: f32,
     gelu_ffn: bool,
     score: Score,
+    outputs: OutputRows,
 ) -> Result<Vec<f32>, MetalError> {
     launch_prefill_dense_stack(
         hidden,
@@ -925,6 +935,6 @@ pub fn launch_prefill_dense_layer(
         score,
         None,
         None,
-        OutputRows::All,
+        outputs,
     )
 }

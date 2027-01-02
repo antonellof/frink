@@ -675,6 +675,7 @@ mod tests {
             crate::attn::AttnMask {
                 sinks: None,
                 window: t.window.map_or(0, |w| w as u32),
+                first: 0,
                 visible: None,
                 blocks: None,
                 more: None,

@@ -1,4 +1,5 @@
-//! The RWKV-7 ops no other Metal kernel in this crate computes.
+//! The RWKV ops no other Metal kernel in this crate computes, but for the time
+//! mix of RWKV-6, which is in [`super::kernels6`].
 //!
 //! Each names the lines it stands for at the pin (`447c7e64`), of
 //! `rwkv7-base.cpp` where no other file is named. The host twin is
@@ -11,13 +12,13 @@
 //!
 //! | kernel        | upstream                                                     |
 //! |---------------|--------------------------------------------------------------|
-//! | `rwkv7_norm`  | `build_norm` of `LLM_NORM`: `kernel_norm_mul_add_f32_4`      |
+//! | `rwkv7_norm`  | `build_norm` with a bias: `kernel_norm_mul_add_f32_4` and, of `LLM_NORM_RMS`, `kernel_rms_norm_mul_add_f32_4` |
 //! | `rwkv7_mix`   | `:50-54`, `rwkv7.cpp:33-34`: a row mixed with the one before |
 //! | `rwkv7_act`   | an activation of its own, [`Act`]                            |
 //! | `rwkv7_value` | `:80-84`: what a layer takes of the first one's value        |
 //! | `rwkv7_keys`  | `:95-100,109,137-138`: the key's three readers               |
 //! | `rwkv7_wkv`   | `:109`: `kernel_rwkv_wkv7_f32`                               |
-//! | `rwkv7_join`  | `:118-144`: the group norm, the token's own term, the gate   |
+//! | `rwkv7_join`  | `:118-144`, `rwkv6-base.cpp:162-173`: the group norm, the token's own term, the gate |
 //! | `rwkv7_silu`  | `build_ffn` of `LLM_FFN_SILU`, `LLM_FFN_PAR`                 |
 
 use objc2_metal::MTLComputeCommandEncoder;
@@ -46,6 +47,7 @@ kernel void rwkv7_norm(
     device float4* out [[buffer(3)]],
     constant int& d [[buffer(4)]],
     constant float& eps [[buffer(5)]],
+    constant uint& centred [[buffer(6)]],
     uint row [[threadgroup_position_in_grid]],
     uint tid [[thread_position_in_threadgroup]],
     uint tg [[threads_per_threadgroup]],
@@ -57,14 +59,18 @@ kernel void rwkv7_norm(
     const uint n4 = uint(d) / 4u;
     device const float4* from = x + (size_t)row * n4;
     device float4* y = out + (size_t)row * n4;
-    float4 by4 = 0.0f;
-    for (uint i = tid; i < n4; i += tg) by4 += from[i];
-    float sum = simd_sum(dot(by4, float4(1.0f)));
-    if (lane == 0u) part[sg] = sum;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    sum = simd_sum(lane < n_sg ? part[lane] : 0.0f);
-    const float mean = sum / d;
-    sum = 0.0f;
+    float mean = 0.0f;
+    float sum = 0.0f;
+    if (centred != 0u) {
+        float4 by4 = 0.0f;
+        for (uint i = tid; i < n4; i += tg) by4 += from[i];
+        sum = simd_sum(dot(by4, float4(1.0f)));
+        if (lane == 0u) part[sg] = sum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        sum = simd_sum(lane < n_sg ? part[lane] : 0.0f);
+        mean = sum / d;
+        sum = 0.0f;
+    }
     for (uint i = tid; i < n4; i += tg) {
         y[i] = from[i] - mean;
         sum += dot(y[i], y[i]);
@@ -117,10 +123,16 @@ kernel void rwkv7_act(
             x[i] = exp(rounded(open, -0.606531f));
             break;
         }
-        default: {
+        case 4u: {
             const float y = fmax(0.0f, x[i]);
             x[i] = y * y;
+            break;
         }
+        case 5u: x[i] = added(x[i], bias[i % d]); break;
+        case 6u: x[i] = x[i] / (1.0f + exp(-x[i])); break;
+        case 7u: x[i] = exp(-exp(added(x[i], bias[i % d]))); break;
+        case 8u: x[i] = rounded(x[i], bias[i % d]); break;
+        default: x[i] = 0.5f * x[i];
     }
 }
 
@@ -267,6 +279,7 @@ kernel void rwkv7_join(
     constant float& eps [[buffer(8)]],
     constant uint& normed [[buffer(9)]],
     constant uint& gated [[buffer(10)]],
+    constant uint& joined [[buffer(11)]],
     uint row [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
@@ -295,7 +308,7 @@ kernel void rwkv7_join(
             z = rounded(added(z, -mean), scale);
             z = added(rounded(z, weight[c + i]), bias[c + i]);
         }
-        z = added(z, rounded(v[at + i], own[row]));
+        if (joined != 0u) z = added(z, rounded(v[at + i], own[row]));
         x[at + i] = gated != 0u ? rounded(z, gate[at + i]) : z;
     }
 }
@@ -324,17 +337,19 @@ fn by_head(enc: &Enc, rows: usize) {
     dispatch_counted(enc, size(rows, 1), size(32, 1));
 }
 
-/// `n` rows of `x` normed by `[weight, bias]` into `out`, which is not `x`.
+/// `n` rows of `x` normed by `[weight, bias]` into `out`, which is not `x`:
+/// a LayerNorm where `centred`, an RMS norm otherwise.
 pub(crate) fn encode_norm(
     enc: &Enc,
     dev: &Dev,
     [x, out]: [At<'_>; 2],
     [weight, bias]: [At<'_>; 2],
     (n, d): (usize, usize),
-    eps: f32,
+    (eps, centred): (f32, bool),
 ) -> Result<(), MetalError> {
     pipe(enc, dev, "rwkv7_norm")?;
-    bind(enc, &[x, weight, bias, out], &[u(d), f(eps)]);
+    let words = [u(d), f(eps), u(usize::from(centred))];
+    bind(enc, &[x, weight, bias, out], &words);
     dispatch_counted(enc, size(n, 1), size(row_threads(d / 4), 1));
     Ok(())
 }
@@ -366,6 +381,16 @@ pub(crate) enum Act<'b> {
     Decay(At<'b>),
     /// `relu(x)^2` (`rwkv7.cpp:38`).
     ReluSquared,
+    /// `x + b` (`rwkv6-base.cpp:98-106`).
+    Plus(At<'b>),
+    /// `silu(x)` (`rwkv6-base.cpp:111`).
+    Silu,
+    /// `exp(-exp(x + b))` (`rwkv6-base.cpp:130-131`).
+    DoubleExp(At<'b>),
+    /// `x * b` (`rwkv6-base.cpp:25`).
+    Times(At<'b>),
+    /// `x / 2` (`rwkv6.cpp:177`).
+    Half,
 }
 
 pub(crate) fn encode_act(
@@ -382,6 +407,11 @@ pub(crate) fn encode_act(
         Act::SigmoidOf(b) => (2, b),
         Act::Decay(b) => (3, b),
         Act::ReluSquared => (4, x),
+        Act::Plus(b) => (5, b),
+        Act::Silu => (6, x),
+        Act::DoubleExp(b) => (7, b),
+        Act::Times(b) => (8, b),
+        Act::Half => (9, x),
     };
     pipe(enc, dev, "rwkv7_act")?;
     bind(enc, &[x, bias], &[u(len), u(d), u(kind)]);
@@ -455,8 +485,8 @@ pub(crate) fn encode_wkv(
 /// What follows the recurrence, in place on its rows `x`.
 pub(crate) struct Join<'b> {
     pub x: At<'b>,
-    pub v: At<'b>,
-    pub own: At<'b>,
+    /// RWKV-7's value and the sum it is scaled by.
+    pub own: Option<[At<'b>; 2]>,
     /// `time_mix_ln`, the weight and the bias, and its epsilon.
     pub norm: Option<([At<'b>; 2], f32)>,
     pub gate: Option<At<'b>>,
@@ -470,17 +500,19 @@ pub(crate) fn encode_join(
 ) -> Result<(), MetalError> {
     pipe(enc, dev, "rwkv7_join")?;
     // What is not there is not read.
-    let ([weight, bias], eps) = j.norm.unwrap_or(([j.v; 2], 0.0));
-    let gate = j.gate.unwrap_or(j.v);
+    let ([weight, bias], eps) = j.norm.unwrap_or(([j.x; 2], 0.0));
+    let gate = j.gate.unwrap_or(j.x);
+    let [v, own] = j.own.unwrap_or([j.x; 2]);
     bind(
         enc,
-        &[j.x, j.v, j.own, weight, bias, gate],
+        &[j.x, v, own, weight, bias, gate],
         &[
             u(heads),
             u(HEAD_SIZE),
             f(eps),
             u(usize::from(j.norm.is_some())),
             u(usize::from(j.gate.is_some())),
+            u(usize::from(j.own.is_some())),
         ],
     );
     by_head(enc, n * heads);

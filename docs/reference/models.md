@@ -34,7 +34,7 @@ supported stops at load with the reason.
 | Zyphra | ZAYA1 (CPU and Metal) | `zaya1` |
 | Lernex | Metis 1.6 (CPU and Metal) | `metis16` |
 | RWKV | RWKV-7 (CPU and Metal) | `rwkv7`, `arwkv7` |
-| | RWKV-6 (CPU only) | `rwkv6`, `rwkv6qwen2` |
+| | RWKV-6 (CPU and Metal) | `rwkv6`, `rwkv6qwen2` |
 | IBM | Granite 3, 4.0 and 4.1, Granite Switch | `granite`, `granitemoe`, `granite-moe`, `granitehybrid`, `granite-hybrid`, `granite_swa`, `graniteswitch` |
 | NVIDIA | Nemotron 4, Nemotron-H, Nemotron 3 Nano | `nemotron`, `nemotron_h`, `nemotron_h_moe` |
 | Cohere | Command R, Command R7B, Command A, Aya 23, North Mini Code | `command-r`, `cohere2`, `cohere2moe` |

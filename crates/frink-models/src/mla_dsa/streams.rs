@@ -41,7 +41,13 @@ pub use crate::models::deepseek4::hc::{HcForm, HcParams, HcSite};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StreamDims {
     Chart(GateDims),
-    Apart(GateDims),
+    Apart {
+        gates: GateDims,
+        /// Whether the graph asks for the fused reduction and write, which
+        /// round once where the others round twice: `hy-v4-flash.cpp` does,
+        /// `hy-v4.cpp` does not.
+        fused: bool,
+    },
     /// Four streams.
     Sinkhorn {
         iters: usize,
@@ -100,6 +106,8 @@ pub struct ApartSite {
 
 pub struct Apart {
     pub dims: GateDims,
+    /// [`StreamDims::Apart`]'s, for the device. The host rounds twice.
+    pub fused: bool,
     pub rms_eps: f32,
     /// As [`Chart::sites`].
     pub sites: Vec<[ApartSite; 2]>,
@@ -160,10 +168,11 @@ impl Streams {
                 })?,
                 helmert: helmert(dims.count).into(),
             }),
-            StreamDims::Apart(dims) => {
+            StreamDims::Apart { gates: dims, fused } => {
                 let (top, count) = (Reader::top(file), dims.count);
                 Self::Apart(Apart {
                     dims,
+                    fused,
                     rms_eps,
                     sites: sites(n_layer, |il, of| {
                         let (r, width) = (Reader::block(file, il), 2 * count);

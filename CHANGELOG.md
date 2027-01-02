@@ -21,26 +21,55 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
-- RWKV-7 (`rwkv7`, `arwkv7`) runs whole on Metal, where the host waits once for a prompt batch or a
-  token. Held to libllama's own Metal on synthetic files; no real checkpoint has been run. `-ngl`
-  above 0 is refused for a head size other than 64, the one that ggml-metal has (#1242).
-- RWKV-6 (`rwkv6`, `rwkv6qwen2`) runs on the CPU, on RWKV-7's engine with the time mix of its own,
-  files from before the converter fused the mixes included. Held to libllama on synthetic files;
-  no real checkpoint has been run. `-ngl` above 0 is refused by name (#1242).
 - The text halves of PaddleOCR-VL (`paddleocr`), DeepSeek-OCR (`deepseek2-ocr`) and CogVLM
   (`cogvlm`) run on the CPU and on Metal. Held to libllama on synthetic files; no real checkpoint
   has been run. Their projectors are not in Frink: `--mmproj` is refused by name (#1254).
 
 ### Changed
 
-- On Metal the prompt of an F32, F16 or BF16 model runs in the same command buffers as a
-  quantized one's, where its layers went to the device a matrix at a time (#1254).
+- On Metal the prompt of an F32, F16 or BF16 model on the generic decoder runs on the same stack as
+  a quantized one's, where its layers went to the device a matrix at a time, and its requests in a
+  server batch decode together on the device. Last digits move, so a token can change where two are
+  nearly tied. The speed was not measured (#1260).
 
 ### Fixed
 
-- On Metal the last layer's feed-forward of a prompt runs on the output row alone, as in
-  llama.cpp and as on the CPU since #838. It ran on the whole batch, so the prompt's last logits
-  could differ from llama.cpp's Metal by a few hundredths (#1254).
+- On Metal the last layer's feed-forward of a prompt runs on the output row alone, as in llama.cpp,
+  and as on the CPU since #838. It ran on the whole prompt, which put the first logits a few
+  thousandths from llama.cpp's own Metal. This concerns every model on the generic decoder: last
+  digits move, so a token can change where two are nearly tied. The speed was not measured (#1260).
+- On Metal a prompt's chunk of one row runs on the same stack as a longer one. It ran on the host's
+  norms and sums, so the last digits depended on where the prompt was cut, and a prompt with a
+  cached prefix could differ from the same one without, where llama.cpp's own Metal does not (#1260).
+- On Metal a model whose Q and K have both a bias and a norm could answer the same prompt
+  differently from run to run, and with wrong tokens: the norm did not wait for the bias it reads.
+  GLM-4.5 is built that way, and any other model that norms Q and K may be where its file has the
+  biases. In every version since 0.3.0; the CPU was right (#1262).
+- On Metal, the prompt of a quantized model with biases in its gated FFN (`ffn_gate.bias`,
+  `ffn_up.bias`, `ffn_down.bias`) was computed without them: a wrong answer, and no message.
+  Those layers now run one at a time, with their biases. In every version since 0.22.0; the CPU
+  was right (#1257).
+- On Metal a prompt batch of fewer than 20 tokens attends in the steps of ggml-metal's vector kernel,
+  for heads 32, 64, 96, 128, 256 or 512 wide, with its table of sizes for a cache of 1024 cells
+  or more. It took the tiled kernel from 8 tokens on, and below that one that adds up in another
+  order. A token by itself and a batch in which each query has keys of its own are as before (#1239).
+- On Metal the residual streams of DeepSeek-V4, GLM-5.3-Flash, Xing 4.0, Hy4 and Hy4 Flash, and
+  the kernels of Gemma 3n and Qwen4 around theirs, round and sum as ggml-metal's do, where some took
+  a product and a sum in one rounding. On the small files they are tested with, Hy4, DeepSeek-V4,
+  Hy4 Flash, GLM-5.3-Flash and Gemma 3n answer closer to llama.cpp on average, Xing 4.0 and Qwen4
+  slightly farther, and all within the limits of their goldens (#1245).
+
+## [0.99.0] - 2027-01-01
+
+### Added
+
+- RWKV-7 (`rwkv7`, `arwkv7`) runs whole on Metal, where the host waits once for a prompt batch or a
+  token. Held to libllama's own Metal on synthetic files; no real checkpoint has been run. `-ngl`
+  above 0 is refused for a head size other than 64, the one that ggml-metal has (#1242).
+- RWKV-6 (`rwkv6`, `rwkv6qwen2`) runs on the CPU and whole on Metal, on RWKV-7's engine with the
+  time mix of its own, files from before the converter fused the mixes included. Held to libllama
+  on synthetic files; no real checkpoint has been run. The gated linear attention of `rwkv6qwen2` runs on Metal too,
+  where llama.cpp takes that step to the CPU, and a head size other than 64 is refused there (#1242).
 
 ## [0.98.0] - 2027-01-01
 

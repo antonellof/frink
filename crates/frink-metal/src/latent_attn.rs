@@ -706,7 +706,7 @@ impl LatentPass {
             score,
             mask,
             PrefillAttnKernel::Auto,
-            false,
+            crate::kv_wire::MetalKvDtype::F16,
         )?;
         let read = match a.tail() {
             0 => slot::ATTENDED,
@@ -749,7 +749,6 @@ fn raise_lens(
     rows(&[slot::HEAD_Q], a.q.rows);
     rows(&[slot::LATENT], latent);
     rows(&[slot::ABSORBED], heads * latent);
-    rows(&[slot::ATTENDED], heads * w);
     if a.tail() > 0 {
         rows(&[slot::RAW], latent);
         rows(&[slot::ROW], w);
@@ -766,6 +765,8 @@ fn raise_lens(
         rows(&[slot::GATE], g.rows);
     }
     raise(lens, tiles, mm_id_tpe_words(n * heads, heads));
+    let answer = crate::attn::answer_len(heads, w, &[n]);
+    raise(lens, slot::ATTENDED, answer);
     if let Some(ix) = &a.indexer {
         index::raise_lens(lens, ix, kept, n, start);
     }

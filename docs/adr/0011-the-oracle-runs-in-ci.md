@@ -35,6 +35,11 @@ changed under us.
   `GGML_METAL_TENSOR_DISABLE=1`. Where the two answers part, record both
   (`encoder_metal.rs`). CI's Mac has no bfloat either: run the Metal suites a
   third time with `FRINK_METAL_TENSOR=0 FRINK_METAL_BF16=0`.
+  Where ggml-metal has no kernel for a step, libllama's `-ngl 99` answer is a
+  mixed run: its scheduler takes that step to the CPU and back. It is still the
+  golden, since it is what llama.cpp answers, and the test names the step, which
+  the scheduler's log (`GGML_SCHED_DEBUG=2`) shows with all the others on the
+  GPU (`rwkv6_metal.rs`: the gated linear attention of `rwkv6qwen2`).
 - Where a layer chooses (an indexer's positions, a router's experts), a
   Metal golden's prompt passes `tools/oracle/prompt_margin.py` first:
   libllama alone gives one answer over the cuts of the prompt, under
@@ -65,6 +70,14 @@ changed under us.
   has other last bits than on a real one. With six experts that tie, libllama
   on that runner takes the CPU's order and not ggml-metal's. So a golden is
   neither made nor questioned by a libllama on that runner.
+- The same rule gives a limit to Frink's batch of 48 against its batches of 7
+  (`deepseek4_metal_f32_tiles.rs`, `xing4_0_metal_f32_tiles.rs`), prompt by
+  prompt: `tools/oracle/sevens_limits.py` runs libllama's Metal in sevens over
+  the file and 64 copies and writes twice the farthest move. Where one copy alone
+  turns a near tie, it is left out of that prompt's limit; where more do, the
+  limit keeps them and is weak, and the test names the prompt. These limits
+  replaced a flat one after Frink had missed it on two prompts (#1245), so the
+  rule was written before libllama's runs but not before Frink's.
 
 ## Consequences
 

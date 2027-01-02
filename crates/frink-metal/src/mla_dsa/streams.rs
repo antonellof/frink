@@ -17,8 +17,8 @@ use crate::gdn_prefill::{cols_of, encode_gemm};
 use crate::gpu::{ensure_pipeline, resident_f32_shared, MetalError, MulMmSgLaunch};
 use crate::scratch_pool::Scratch;
 use crate::streams::{
-    self, encode_head_reduce, encode_reduce, encode_site_reduce, encode_write, HcForm, StreamBufs,
-    MIX, MOST_STREAMS, STREAMS,
+    self, encode_head_reduce, encode_reduce, encode_site_reduce, encode_write, HcForm, Steps,
+    StreamBufs, MIX, MOST_STREAMS, STREAMS,
 };
 
 /// `hc_{attn,ffn}_{fn,base,scale}`, whose products are `SCALES` kinds of
@@ -64,6 +64,8 @@ pub struct SinkhornMetal<'a> {
 /// Streams that never mix.
 pub struct ApartMetal<'a> {
     pub count: usize,
+    /// Whether upstream's graph takes its fused reduction and write.
+    pub fused: bool,
     /// `hyper_connection.{epsilon,magnitude}`.
     pub eps: f32,
     pub magnitude: f32,
@@ -215,7 +217,8 @@ impl StreamsMetal<'_> {
         let bufs = [streams, At::of(picked), base, helmert, gates];
         encode_gates(enc, dev, made, bufs, n)?;
         let (shape, out) = ((c.count, d), At::of(out));
-        encode_reduce(enc, dev, streams, gates, out, n, shape, self.gates())
+        let (stride, steps) = (self.gates(), Steps::Fused);
+        encode_reduce(enc, dev, streams, gates, out, n, shape, stride, steps)
     }
 
     /// The answers `out` given to the streams, by the gates of the last
@@ -230,7 +233,12 @@ impl StreamsMetal<'_> {
     ) -> Result<(), MetalError> {
         let [streams, gates] = [slot::STREAMS, slot::GATES].map(|i| At::of(sc.buf(i)));
         let shape = (self.count(), d);
-        encode_write(enc, dev, streams, out, gates, n, shape, self.gates())
+        let steps = match self {
+            Self::Chart(_) | Self::Sinkhorn(_) => Steps::Fused,
+            Self::Apart(a) => a.form().writes(),
+        };
+        let stride = self.gates();
+        encode_write(enc, dev, streams, out, gates, n, shape, stride, steps)
     }
 
     /// What the output's norm reads of token `row` into `out`: the mean of
@@ -259,6 +267,7 @@ impl StreamsMetal<'_> {
             1,
             (self.count(), d),
             0,
+            Steps::Fused,
         )
     }
 }
@@ -277,12 +286,17 @@ impl SinkhornMetal<'_> {
 }
 
 impl ApartMetal<'_> {
+    fn form(&self) -> HcForm {
+        HcForm::Apart {
+            count: self.count,
+            magnitude: self.magnitude,
+            fused: self.fused,
+        }
+    }
+
     fn shared(&self, n_embd: usize) -> streams::Streams<'_> {
         streams::Streams {
-            form: HcForm::Apart {
-                count: self.count,
-                magnitude: self.magnitude,
-            },
+            form: self.form(),
             n_embd,
             rms_eps: self.rms_eps,
             sinkhorn_iters: 0,
@@ -529,22 +543,24 @@ mod tests {
                 let (t, stream, e) = (i / (hc * d), i / d % hc, i % d);
                 *v += answer[t * d + e] * gates[t * stride + hc + stream];
             }
+            let form = HcForm::Apart {
+                count: hc,
+                magnitude,
+                fused: true,
+            };
             let mut got = Vec::new();
             run(|enc, dev| {
                 let [x, m, b, a] = [&x, &picked, &base, &answer].map(|v| buf(dev, v));
                 let g = buf(dev, &vec![9.0; n * stride]);
                 let params = streams::GateParams {
-                    form: HcForm::Apart {
-                        count: hc,
-                        magnitude,
-                    },
+                    form,
                     iters: 0,
                     eps,
                     scale: [scale[0], scale[1], 0.0],
                 };
                 let [xa, ma, ba, aa, ga] = [&x, &m, &b, &a, &g].map(|b| At::of(b));
                 streams::encode_gates(enc, dev, ma, ba, ga, n, stride, params).unwrap();
-                encode_write(enc, dev, xa, aa, ga, n, (hc, d), stride).unwrap();
+                encode_write(enc, dev, xa, aa, ga, n, (hc, d), stride, form.writes()).unwrap();
                 got = vec![g, x];
             });
             let what = format!("{hc} streams");

@@ -19,7 +19,7 @@ use crate::gpu::{resident_f32_shared, shared_metal, MetalError};
 use crate::latent_attn::{LatentPass, LayerRun};
 use crate::scratch_pool::Scratch;
 use crate::streams::{
-    encode_reduce, encode_site_read, encode_site_write, StreamBufs, MIX, STREAMS,
+    encode_reduce, encode_site_read, encode_site_write, Steps, StreamBufs, MIX, STREAMS,
 };
 
 /// The run's own scratch, beside the feed-forward's (`gdn_prefill::slot`).
@@ -225,6 +225,7 @@ impl<'d, 'a> Glm5NextRun<'d, 'a> {
             1,
             (STREAMS, d),
             0,
+            Steps::Fused,
         )?;
         self.norm(own::REDUCED, m.output_norm, None, 1)?;
         let (x, logits) = (self.sc.buf(slot::XN), self.own.buf(own::LOGITS));

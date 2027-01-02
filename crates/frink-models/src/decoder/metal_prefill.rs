@@ -129,6 +129,9 @@ impl Decoder {
         lora_attached: bool,
         slab: Option<&StackSlab<'a>>,
     ) -> Option<frink_metal::attn::PrefillFfnMetal<'a>> {
+        if Self::ffn_needs_host(&layer.moe) {
+            return None;
+        }
         if let Some(moe) = self.metal_prefill_moe(l, layer, config, lora_attached, slab) {
             return Some(frink_metal::attn::PrefillFfnMetal::Moe(moe));
         }

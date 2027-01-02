@@ -255,7 +255,7 @@ pub fn launch_prefill_attn_block(
     let q_buf = upload_f32(device, q)?;
     let k_buf = upload_f32(device, k)?;
     let v_buf = upload_f32(device, v)?;
-    let attn_buf = alloc_f32_buffer(device, n_q * q_width)?;
+    let attn_buf = alloc_f32_buffer(device, answer_len(n_heads, head_dim, &[n_q]))?;
     let ff_buf = match freq_factors {
         Some(ff) => Some(upload_f32(device, ff)?),
         None => None,
@@ -318,6 +318,7 @@ pub fn launch_prefill_attn_block(
         AttnMask {
             sinks: None,
             window: window_u32(window),
+            first: 0,
             visible: visible.as_deref(),
             blocks: None,
             more: None,
@@ -403,7 +404,7 @@ pub fn launch_gqa_prefill_host_ex(
 /// The dispatch picks the fastest kernel for the shape and there is no way
 /// to ask it for a different one, which is correct for production and
 /// useless for a parity test: `Auto` would silently send every d=64 case
-/// with `n_q >= 8` to `fa_ext` and leave FA-vec unchecked at that width.
+/// with `n_q >= 20` to `fa_ext` and leave FA-vec unchecked at that width.
 /// Naming the kernel here is how the tests reach both, without a switch
 /// that shipped builds would also honour.
 #[allow(clippy::too_many_arguments)]
@@ -466,7 +467,7 @@ pub fn launch_gqa_prefill_host_masked(
     let q_buf = upload_f32(device, q)?;
     let k_buf = upload_f16_from_f32(device, k_cache)?;
     let v_buf = upload_f16_from_f32(device, v_cache)?;
-    let out_buf = alloc_f32_buffer(device, n_q * n_heads * head_dim)?;
+    let out_buf = alloc_f32_buffer(device, answer_len(n_heads, head_dim, &[n_q]))?;
     let sinks_buf = sinks
         .map(|s| {
             assert_eq!(s.len(), n_heads);
@@ -476,9 +477,7 @@ pub fn launch_gqa_prefill_host_masked(
     let mask = AttnMask {
         sinks: sinks_buf.as_deref(),
         window: window_u32(window),
-        visible: None,
-        blocks: None,
-        more: None,
+        ..AttnMask::default()
     };
 
     let cmd_buf = shared
@@ -503,7 +502,7 @@ pub fn launch_gqa_prefill_host_masked(
         score.into(),
         mask,
         kernel,
-        false,
+        crate::kv_wire::MetalKvDtype::F16,
     );
     encoder.endEncoding();
     enc_result?;

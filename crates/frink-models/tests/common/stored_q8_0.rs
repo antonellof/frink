@@ -1,5 +1,5 @@
-//! F32 fixtures with their matrices stored as Q8_0, for a device whose
-//! stacks have no kernel for F32.
+//! F32 fixtures with their matrices stored as Q8_0, for the stacks' quantized
+//! kernels.
 
 use frink_core::weight_matrix::{QuantKind, WeightBytes, WeightMatrix};
 use frink_models::decoder::ExpertBacking;
@@ -28,8 +28,7 @@ pub fn store_as_q8_0(m: &mut WeightMatrix, rows: usize) {
     };
 }
 
-/// `d` with the matrices the stack multiplies by stored as Q8_0: it has no
-/// kernel for the fixtures' F32. An FFN whose width is not whole blocks
+/// `d` with the matrices the stack multiplies by stored as Q8_0. An FFN whose width is not whole blocks
 /// gets units that are always zero.
 pub fn stored_as_q8_0(mut d: Decoder) -> Decoder {
     let hidden = d.config.hidden_dim;
