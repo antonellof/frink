@@ -18,6 +18,11 @@ tokens and a KL of at most 1e-4), with tensor units and without, over the first
 answer has at least 8 different tokens and is the same in those batches as in
 one. It took the first of both.
 
+Its prompts were chosen anew after that, by the rule of
+`tools/oracle/first_prompt.py` (12:5,5,2 20 40 600): on GitHub's virtual GPU one
+token of the 40-token answer fell the other way, where libllama's own two best
+logits are 3.7e-4 apart.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_llama_gpu_fixture.py OUT.gguf --q8-bias
