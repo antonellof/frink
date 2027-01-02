@@ -263,7 +263,9 @@ mod tests {
             why.contains("cogvlm.cpp") && why.contains("rebuild"),
             "{why}"
         );
-        let dumper = include_str!("../../../../tools/llama_logits.c");
+        // Read, not included: the published crate has no `tools/`.
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/llama_logits.c");
+        let dumper = std::fs::read_to_string(source).expect("the dumper's source");
         assert!(dumper.contains(&format!("printf(\"{EVERY_ROW_LINE}\\n\")")));
         for def in frink_models::models::REGISTRY {
             if def.facts.topology.keeps_every_row.is_some() {
