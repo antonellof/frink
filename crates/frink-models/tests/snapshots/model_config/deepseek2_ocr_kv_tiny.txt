@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/deepseek2_ocr_kv_tiny.gguf
+config: REFUSED: architecture 'deepseek2-ocr' requires unimplemented feature: `deepseek2-ocr.attention.head_count_kv` is not the head count: the graph reads one K and V head for each Q head (deepseek2.cpp:473-474)

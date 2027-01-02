@@ -23,12 +23,14 @@ pub mod bloom;
 pub mod chatglm;
 pub mod clover_moe;
 pub mod codeshell;
+pub mod cogvlm;
 pub mod cohere2;
 pub mod cohere2moe;
 pub mod command_r;
 pub mod dbrx;
 pub mod deci;
 pub mod deepseek;
+pub mod deepseek2_ocr;
 pub mod deepseek32;
 pub mod deepseek4;
 pub mod deepseek41;
@@ -125,6 +127,7 @@ pub mod olmo2;
 pub mod olmoe;
 pub mod openelm;
 pub mod orion;
+pub mod paddleocr;
 pub mod pangu_embedded;
 pub mod phi2;
 pub mod phi3;
@@ -218,6 +221,9 @@ pub const REGISTRY: &[ModelDef] = &[
     qwen3::DEF,
     qwen3vl::DEF,
     qwen3vlmoe::DEF,
+    paddleocr::DEF,
+    deepseek2_ocr::DEF,
+    cogvlm::DEF,
     aion::DEF,
     qwen3moe::DEF,
     bienenelfe1::DEF,

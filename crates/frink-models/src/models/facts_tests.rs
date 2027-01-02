@@ -318,6 +318,8 @@ fn the_facts_agree_with_every_public_lookup() {
                     128,
                     Some(50.0),
                 ) != 10_000.0,
+                // No legacy table: only a definition states it.
+                fixed_rope: def.and_then(|f| f.scaling.fixed_rope),
                 // The definition's statement, else the legacy row.
                 rope_factors: def.map_or(crate::rope_factors::rope_factors_from_table(name), |f| {
                     f.scaling.rope_factors
@@ -327,6 +329,8 @@ fn the_facts_agree_with_every_public_lookup() {
                 pure_recurrent_block: crate::layer_shapes::pure_recurrent_block(name),
                 rope_pattern_read: crate::rope_layers::rope_pattern_read(name),
                 skip_stream: crate::skip_stream::has_skip_stream(name),
+                // No legacy table: only a definition states it.
+                keeps_every_row: def.and_then(|f| f.topology.keeps_every_row),
                 beside_attention: def.map_or(crate::beside_attention::BesideAttention::None, |f| {
                     f.topology.beside_attention
                 }),

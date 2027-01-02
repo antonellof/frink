@@ -63,6 +63,12 @@ clover_moe_tiny                          match                        make_clove
 codeshell_nooutput_tiny                  both-fail                    make_proj_bias_fixture.py codeshell OUT --no-output  # refusal evidence: codeshell.cpp:25 creates output.weight REQUIRED; frink tied the head to the embedding (#667)
 codeshell_notokenembd_tiny               match                        make_proj_bias_fixture.py codeshell OUT --no-token-embd
 codeshell_tiny                           match                        make_proj_bias_fixture.py codeshell OUT
+cogvlm_gpu_q8_tiny                       match                        make_ocr_text_fixture.py OUT cogvlm --gpu-q8
+cogvlm_gpu_tiny                          match                        make_ocr_text_fixture.py OUT cogvlm --gpu
+cogvlm_kv_tiny                           refused                      make_ocr_text_fixture.py OUT cogvlm --kv  # libllama reads the front of each third of attn_qkv (cogvlm.cpp:123-128), a layout no converter writes
+cogvlm_no_visexp_tiny                    both-fail                    make_ocr_text_fixture.py OUT cogvlm --no-visexp  # refusal evidence: cogvlm.cpp:33 creates blk.N.vis_attn_qkv.weight REQUIRED
+cogvlm_plain_tiny                        match                        make_ocr_text_fixture.py OUT cogvlm --plain
+cogvlm_tiny                              match                        make_ocr_text_fixture.py OUT cogvlm
 cohere2_nowindow_tiny                    both-fail                    make_cohere2_fixture.py OUT --no-window  # refusal evidence: the window key is REQUIRED upstream
 cohere2_pattern_tiny                     match                        make_cohere2_fixture.py OUT --pattern-key
 cohere2_rope_tiny                        both-fail                    make_cohere2_fixture.py OUT --rope-freqs  # refusal evidence: cohere2.cpp creates no rope_freqs, libllama fails its tensor count; frink rotated by it (#667)
@@ -85,11 +91,20 @@ deci_tiny                                match                        make_deci_
 deepseek2_groups_tiny                    match                        make_deepseek2_fixture.py OUT --groups  # #658: expert_group_count = 3, used = 1; the grouped top-k differs from the plain file's
 deepseek2_legacy_tiny                    match                        make_deepseek2_fixture.py OUT --legacy-kv-b
 deepseek2_noused_tiny                    both-fail                    make_deepseek2_fixture.py OUT --no-used-count  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0 with experts; the MLA engine defaulted it to 6 (#655)
+deepseek2_ocr_base_tiny                  both-fail                    make_ocr_text_fixture.py OUT deepseek2-ocr --base  # refusal evidence: deepseek2.cpp:479 asserts a base of 10000
+deepseek2_ocr_gpu_q8_tiny                match                        make_ocr_text_fixture.py OUT deepseek2-ocr --gpu-q8
+deepseek2_ocr_gpu_tiny                   match                        make_ocr_text_fixture.py OUT deepseek2-ocr --gpu
+deepseek2_ocr_kv_tiny                    both-fail                    make_ocr_text_fixture.py OUT deepseek2-ocr --kv  # refusal evidence: K is viewed with Q's head count over a smaller cache, ggml.c:4161 aborts
+deepseek2_ocr_no_shared_count_tiny       both-fail                    make_ocr_text_fixture.py OUT deepseek2-ocr --no-shared-count  # refusal evidence: deepseek2ocr.cpp:8 reads expert_shared_count REQUIRED
+deepseek2_ocr_plain_tiny                 match                        make_ocr_text_fixture.py OUT deepseek2-ocr --plain
+deepseek2_ocr_tiny                       match                        make_ocr_text_fixture.py OUT deepseek2-ocr
 deepseek2_temp_tiny                      refused                      make_deepseek2_fixture.py OUT --temperature
 deepseek2_tiny                           match                        make_deepseek2_fixture.py OUT
 deepseek2_yarn_legacy_tiny               match                        make_deepseek2_fixture.py OUT --legacy-kv-b --yarn 0.707
 deepseek2_yarn_v2_tiny                   match                        make_deepseek2_fixture.py OUT --yarn 0.707
 deepseek2_yarn_v3_tiny                   match                        make_deepseek2_fixture.py OUT --yarn 1.0
+deepseek_gpu_q8_tiny                     match                        make_output_row_fixture.py OUT deepseek --q8
+deepseek_gpu_tiny                        match                        make_output_row_fixture.py OUT deepseek
 deepseek_noshared_tiny                   both-fail                    make_deepseek_fixture.py OUT --no-shared-count  # refusal evidence: deepseek.cpp:7 reads expert_shared_count REQUIRED (#650)
 deepseek_noused_tiny                     both-fail                    make_deepseek_fixture.py OUT --zero-used-count  # refusal evidence: llama-model.cpp:1446 asserts expert_used_count > 0, deepseek.cpp:53-55 throws (#650)
 deepseek_tiny                            match                        make_deepseek_fixture.py OUT
@@ -293,7 +308,10 @@ kimi_k31_tiny                            match                        make_kimi_
 bailingmoe3_open_tiny                    match                        make_bailingmoe3_fixture.py OUT --open
 bailingmoe3_q8_tiny                      match                        make_bailingmoe3_fixture.py OUT --q8
 bailingmoe3_tiny                         match                        make_bailingmoe3_fixture.py OUT
-llama_gpu_q8_bias_tiny                   match                        make_llama_gpu_fixture.py OUT --q8-bias
+llama_gpu_one_layer_tiny                 match                        make_output_row_fixture.py OUT llama --one-layer
+llama_gpu_q8_bias_tiny                   match                        make_output_row_fixture.py OUT llama --q8-bias
+llama_gpu_q8_tiny                        match                        make_output_row_fixture.py OUT llama --q8
+llama_gpu_tiny                           match                        make_output_row_fixture.py OUT llama
 llada_text_tiny                          refused                      make_diffusion_text_fixture.py OUT llada --text  # as `llada_tiny`
 llada_tiny                               refused                      make_diffusion_text_fixture.py OUT llada  # only `frink diffusion` is to run it (#1261); the decode libllama is asked for here forgets every token before the last
 metis16_gpu_q8_tiny                      match                        make_metis16_fixture.py OUT --gpu-q8
@@ -304,6 +322,11 @@ metis16_tiny                             match                        make_metis
 metis16_uneven_tiny                      both-fail                    make_metis16_fixture.py OUT --uneven  # refusal evidence: metis16.cpp:32-34 throws on 7 layers in 3 passes
 metis16_unlike_tiny                      both-fail                    make_metis16_fixture.py OUT --unlike  # refusal evidence: metis16.cpp:39-41 throws on a pass with another layout
 metis16_wide_tiny                        match                        make_metis16_fixture.py OUT --wide
+paddleocr_gpu_q8_tiny                    match                        make_ocr_text_fixture.py OUT paddleocr --gpu-q8
+paddleocr_gpu_tiny                       match                        make_ocr_text_fixture.py OUT paddleocr --gpu
+paddleocr_no_sections_tiny               both-fail                    make_ocr_text_fixture.py OUT paddleocr --no-sections  # refusal evidence: ggml_rope_multi asserts a section (ggml-cpu/ops.cpp:6572)
+paddleocr_plain_tiny                     match                        make_ocr_text_fixture.py OUT paddleocr --plain
+paddleocr_tiny                           match                        make_ocr_text_fixture.py OUT paddleocr
 quark_global_first_tiny                  match                        make_quark_fixture.py OUT --global-first
 quark_global_sinks_tiny                  both-fail                    make_quark_fixture.py OUT --global-sinks  # refusal evidence: quark.cpp:70-82 creates attn_sinks on the sliding layers only, libllama fails on the extra tensor
 quark_no_sinks_tiny                      both-fail                    make_quark_fixture.py OUT --no-sinks  # refusal evidence: quark.cpp:71 creates attn_sinks.weight REQUIRED on a sliding layer

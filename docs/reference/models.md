@@ -28,9 +28,11 @@ supported stops at load with the reason.
 | DeepSeek | V1, V2, V3, R1 | `deepseek`, `deepseek2` |
 | | V4 (CPU and Metal) | `deepseek4` |
 | | V4.1 (CPU only) | `deepseek41` |
+| | DeepSeek-OCR (text only) | `deepseek2-ocr` |
 | OpenAI | gpt-oss, GPT-2 | `gpt-oss`, `gpt2` |
 | Z.ai | ChatGLM, GLM-4, GLM-4.5, GLM-4.6 | `chatglm`, `glm4`, `glm4moe` |
 | | GLM-5.3-Flash (CPU and Metal) | `glm5-next` |
+| | CogVLM, CogVLM2 (text only) | `cogvlm` |
 | Zyphra | ZAYA1 (CPU and Metal) | `zaya1` |
 | Lernex | Metis 1.6 (CPU and Metal) | `metis16` |
 | RWKV | RWKV-7 (CPU and Metal) | `rwkv7`, `arwkv7` |
@@ -45,6 +47,7 @@ supported stops at load with the reason.
 | OpenBMB | MiniCPM, MiniCPM3, MiniCPM5, MiniCPM5 MoE | `minicpm`, `minicpm3`, `llama`, `minicpm5_moe` |
 | LG | EXAONE 3, EXAONE 4, EXAONE-MoE | `exaone`, `exaone4`, `exaone-moe` |
 | Baidu | ERNIE 4.5 | `ernie4_5`, `ernie4_5-moe` |
+| | PaddleOCR-VL (text only) | `paddleocr` |
 | Tencent | Hunyuan, HY V3, Hy4, Hy4 Flash | `hunyuan-dense`, `hunyuan-moe`, `hy_v3`, `hy_v4`, `hy_v4_flash` |
 | ByteDance | Seed-OSS | `seed_oss` |
 | Ant Group | Ling, GroveMoE | `bailingmoe`, `bailingmoe2`, `bailingmoe3`, `grovemoe` |
@@ -155,7 +158,7 @@ Only [`frink diffusion`](../CLI.md#masked-diffusion-frink-diffusion) runs these,
 
 | Models | Why |
 |---|---|
-| GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, MiniMax M3 (text), Gemma 3n (text), DeepSeek V3.2, dots3-note (text), Mistral Large 4 | They run on test files only; no published file has been tried |
+| GLM-5.2, GLM-5.4, Kimi Linear, Kimi K3 (GGUF), Kimi K3.1, Ling 3.0, Raon-1 mini, Xing 4.0, Hy4, Hy4 Flash, MiniMax M3 (text), Gemma 3n (text), DeepSeek V3.2, dots3-note (text), Mistral Large 4, DeepSeek-OCR, PaddleOCR-VL, CogVLM (text) | They run on test files only; no published file has been tried |
 | Command R+, StableLM 2 12B | Use a normalization the others do not |
 | Speech and audio models | Audio is not supported |
 

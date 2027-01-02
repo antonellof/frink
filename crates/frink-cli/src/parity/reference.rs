@@ -23,16 +23,22 @@ const DUMPER_ENV: &str = "FRINK_LLAMA_LOGITS";
 /// loud, because a run that silently lost its calibration would print a
 /// WRONG line derived from one reference while looking like a
 /// two-reference run.
+///
+/// `gathers_no_row` names the graph that picks no output rows
+/// (`TopologyFacts::keeps_every_row`), whose dumper must have asked for all.
 pub(super) fn collect_references(
     dumpers: &[PathBuf],
     model: &str,
     tokens: &[u32],
     n_vocab: usize,
+    gathers_no_row: Option<&str>,
 ) -> anyhow::Result<Vec<Reference>> {
     let mut out: Vec<Reference> = Vec::new();
     for (i, dumper) in dumpers.iter().enumerate() {
         let primary = i == 0;
-        let reference = match reference_logits(dumper, model, tokens, i, None) {
+        let reference = match reference_logits(dumper, model, tokens, i, None)
+            .and_then(|r| r.with_the_last_row(gathers_no_row))
+        {
             Ok(r) => r,
             Err(e) if primary => return Err(e),
             Err(e) => {
@@ -130,6 +136,25 @@ pub(super) struct Reference {
     /// still usable, it just cannot be attributed, and that is worth
     /// saying rather than guessing a path from the dumper's own.
     pub(super) libllama: Option<String>,
+    /// The dumper asked libllama for every row of the prompt, not the last.
+    asked_every_row: bool,
+}
+
+impl Reference {
+    /// llama.cpp copies its answer from the first row on, so a graph that
+    /// gathers no output rows answers the last row's question with the FIRST
+    /// row's logits. A dumper from before it asked for every row there would
+    /// make a right engine look wrong, and a one-token prompt would not show it.
+    fn with_the_last_row(self, gathers_no_row: Option<&str>) -> anyhow::Result<Self> {
+        match gathers_no_row {
+            Some(graph) if !self.asked_every_row => anyhow::bail!(
+                "{graph} picks no output rows, so libllama returns the first row's logits unless \
+                 every row is asked for, and this dumper did not ask: rebuild it with \
+                 tools/build_llama_logits.sh"
+            ),
+            _ => Ok(self),
+        }
+    }
 }
 
 /// Prefix the dumper uses to report the library it loaded. Spelled once
@@ -137,6 +162,9 @@ pub(super) struct Reference {
 /// its absence precisely because those two are the only things that
 /// have to agree and nothing links them.
 const LIBLLAMA_LINE: &str = "libllama ";
+
+/// What the dumper prints where it asked for every row, in both places again.
+const EVERY_ROW_LINE: &str = "asked for every row";
 
 /// Runs the reference dumper on the SAME token ids and reads back its
 /// logit vector.
@@ -177,6 +205,7 @@ pub(super) fn reference_logits(
     if bytes.len() % 4 != 0 {
         anyhow::bail!("reference logits file is not a whole number of f32");
     }
+    let stdout = String::from_utf8_lossy(&out.stdout);
     Ok(Reference {
         logits: bytes
             .as_chunks::<4>()
@@ -184,7 +213,8 @@ pub(super) fn reference_logits(
             .iter()
             .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect(),
-        libllama: parse_libllama(&String::from_utf8_lossy(&out.stdout)),
+        libllama: parse_libllama(&stdout),
+        asked_every_row: stdout.lines().any(|l| l.trim() == EVERY_ROW_LINE),
     })
 }
 
@@ -210,6 +240,39 @@ mod tests {
         assert_eq!(reference_ngl(Some("0")), None);
         assert_eq!(reference_ngl(Some("metal")), None);
         assert_eq!(reference_ngl(Some("99")), Some(99));
+    }
+
+    /// A graph that gathers no output rows is held to a dumper that asked for
+    /// all of them, and no other graph is. The dumper's source prints the line.
+    ///
+    /// Sabotage: return `Ok(self)` always, or change either spelling; red.
+    #[test]
+    fn a_graph_without_output_rows_needs_a_dumper_that_asked_for_all() {
+        let of = |asked_every_row| Reference {
+            logits: Vec::new(),
+            libllama: None,
+            asked_every_row,
+        };
+        assert!(of(true).with_the_last_row(Some("cogvlm.cpp")).is_ok());
+        assert!(of(false).with_the_last_row(None).is_ok());
+        let why = match of(false).with_the_last_row(Some("cogvlm.cpp")) {
+            Ok(_) => panic!("an old dumper was taken"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            why.contains("cogvlm.cpp") && why.contains("rebuild"),
+            "{why}"
+        );
+        // Read, not included: the published crate has no `tools/`.
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/llama_logits.c");
+        let dumper = std::fs::read_to_string(source).expect("the dumper's source");
+        assert!(dumper.contains(&format!("printf(\"{EVERY_ROW_LINE}\\n\")")));
+        for def in frink_models::models::REGISTRY {
+            if def.facts.topology.keeps_every_row.is_some() {
+                let asked = format!("strcmp(arch, \"{}\") == 0", def.names[0]);
+                assert!(dumper.contains(&asked), "{:?}", def.names);
+            }
+        }
     }
 
     /// The dumper's self-report is read, and its absence is not

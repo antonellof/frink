@@ -179,6 +179,7 @@ fn a_prefill_stack_ropes_each_layer_with_its_own_freq_factors() {
             eps,
             false,
             None::<f32>.into(),
+            OutputRows::All,
         )
         .expect("prefill layer");
     }
@@ -385,17 +386,28 @@ fn the_decode_attn_block_takes_an_attention_width_unlike_the_hidden() {
     }
 }
 
-/// [`OutputRows`]: the layer that reads another's K/V runs on the row the
-/// caller reads and no other. That row is the whole batch's but for the
-/// GEMM's rounding, which one row does not take, and the caches are the
-/// same bytes whatever is read.
+/// [`OutputRows`]: a layer that reads another's K/V runs on the row the
+/// caller reads and no other, and so does the FFN of a last layer that has
+/// its own. That row is the whole batch's but for the GEMM's rounding, which
+/// one row does not take, and the caches are the same bytes whatever is read.
+///
+/// Sabotage: in `ends_in_the_last_layer`, return `false`; red on the second
+/// and the third stack.
 #[test]
 #[ignore = "needs a real Metal GPU"]
-fn a_layer_that_writes_no_kv_runs_on_the_output_row_alone() {
+fn the_end_of_a_stack_runs_on_the_output_row_alone() {
+    for own_kv in [&[true, false][..], &[true, true], &[true]] {
+        the_end_runs_on_the_output_row_alone(own_kv);
+    }
+}
+
+/// A stack with a layer for each of `own_kv`, which says whether it has K/V
+/// of its own or reads the first layer's.
+fn the_end_runs_on_the_output_row_alone(own_kv: &[bool]) {
     let (hidden, n_heads, n_kv_heads, head_dim, ffn) = (32usize, 2usize, 2usize, 16usize, 64usize);
     let (n_q, n_kv) = (n_heads * head_dim, n_kv_heads * head_dim);
     let (before, batch) = (3usize, 12usize);
-    let w: Vec<PrefillLayerBytes> = (0..2)
+    let w: Vec<PrefillLayerBytes> = (0..own_kv.len())
         .map(|i| PrefillLayerBytes::new(hidden, n_q, n_kv, ffn, i as f32 * 11.0))
         .collect();
     let rope = Some(LayerRope {
@@ -403,17 +415,25 @@ fn a_layer_that_writes_no_kv_runs_on_the_output_row_alone() {
         freq_factors: None,
         attn_factor: None,
     });
-    let own = prefill_layer_metal(&w[0], 0, rope, 0, hidden, n_q, n_kv, ffn);
-    let shared = PrefillDenseLayerMetal {
-        kv: LayerKv::Shared { slot: 0 },
-        ..prefill_layer_metal(&w[1], 0, rope, 1, hidden, n_q, n_kv, ffn)
-    };
-    let layers = [own, shared];
+    let layers: Vec<PrefillDenseLayerMetal<'_>> = (own_kv.iter().zip(&w).enumerate())
+        .map(|(i, (own, w))| {
+            let layer = prefill_layer_metal(w, i, rope, i as u32, hidden, n_q, n_kv, ffn);
+            match own {
+                true => layer,
+                false => PrefillDenseLayerMetal {
+                    kv: LayerKv::Shared { slot: 0 },
+                    ..layer
+                },
+            }
+        })
+        .collect();
     let rows: Vec<f32> = (0..(before + batch) * hidden)
         .map(|i| (i as f32 * 0.031).sin())
         .collect();
     let run = |outputs: OutputRows| {
-        let mut kvs = vec![MetalKvBuffers::with_capacity(n_kv_heads, head_dim, 32).expect("kv")];
+        let mut kvs: Vec<MetalKvBuffers> = (own_kv.iter().filter(|own| **own))
+            .map(|_| MetalKvBuffers::with_capacity(n_kv_heads, head_dim, 32).expect("kv"))
+            .collect();
         let mut launch = |rows: &[f32], at: usize, outputs| {
             let n = rows.len() / hidden;
             launch_prefill_dense_stack(
@@ -439,8 +459,12 @@ fn a_layer_that_writes_no_kv_runs_on_the_output_row_alone() {
         let (first, rest) = rows.split_at(before * hidden);
         launch(first, 0, OutputRows::All);
         let out = launch(rest, before, outputs);
-        assert_eq!(kvs[0].seq_len, before + batch);
-        (out, kvs[0].tokens_host(0, before + batch))
+        assert!(kvs.iter().all(|kv| kv.seq_len == before + batch));
+        let caches: Vec<_> = kvs
+            .iter()
+            .map(|kv| kv.tokens_host(0, before + batch))
+            .collect();
+        (out, caches)
     };
     let (all, cache) = run(OutputRows::All);
     let (last, cache_of_last) = run(OutputRows::Last);
@@ -455,8 +479,11 @@ fn a_layer_that_writes_no_kv_runs_on_the_output_row_alone() {
         d.fold(0.0f32, f32::max)
     };
     let (moved, next) = (far(&last, whole), far(whole, &all[(batch - 2) * hidden..]));
-    eprintln!("the last row moves by {moved:e}, the one before it is {next:e} away");
-    assert!(moved > 0.0, "one row still took the batch's kernels");
+    eprintln!("{own_kv:?}: the last row moves by {moved:e}, the one before it is {next:e} away");
+    assert!(
+        moved > 0.0,
+        "{own_kv:?}: one row still took the batch's kernels"
+    );
     assert!(
         moved * 20.0 < next,
         "{moved:e} is not the last row's rounding"

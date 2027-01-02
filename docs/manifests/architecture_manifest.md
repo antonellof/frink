@@ -25,6 +25,9 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `qwen3` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |
 | `qwen3vl` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |
 | `qwen3vlmoe` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |
+| `paddleocr` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `deepseek2-ocr` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
+| `cogvlm` | TextGeneration | StandardGqa | KvGqa | generic-gqa |
 | `aion` | TextGeneration | Qwen3Family | KvIswa | generic-gqa |
 | `qwen3moe` | TextGeneration | Qwen3Family | KvGqa | generic-gqa |
 | `bienenelfe1` | TextGeneration | StandardGqa | KvIswa | generic-gqa |
@@ -193,11 +196,8 @@ Measured against a serving engine that loads HuggingFace checkpoints directly in
 | `zonos3` | DeferredAudio | StandardGqa | None | deferred |
 | `moshi` | DeferredAudio | StandardGqa | None | deferred |
 | `yi-vl` | DeferredMultimodal | StandardGqa | None | deferred |
-| `cogvlm` | DeferredMultimodal | StandardGqa | None | deferred |
 | `chameleon` | DeferredMultimodal | StandardGqa | None | deferred |
 | `hunyuan_vl` | DeferredMultimodal | StandardGqa | None | deferred |
-| `paddleocr` | DeferredMultimodal | StandardGqa | None | deferred |
-| `deepseek2-ocr` | DeferredMultimodal | StandardGqa | None | deferred |
 | `dream` | DeferredDiffusion | StandardGqa | None | deferred |
 | `llada` | DeferredDiffusion | StandardGqa | None | deferred |
 | `llada-moe` | DeferredDiffusion | StandardGqa | None | deferred |

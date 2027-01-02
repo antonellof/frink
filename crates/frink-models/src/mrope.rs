@@ -12,6 +12,8 @@
 //! layout (`llama-model.cpp:4084-4087` at `752103e9`). `qwen2vl` answers
 //! MROPE and `qwen3vl`, `qwen3vlmoe`, `qwen35` and `qwen35moe` IMROPE
 //! whatever the file says (`:4070-4082`), and read the sections REQUIRED.
+//! `paddleocr` answers MROPE too; its read is optional, and a file without
+//! them aborts in ggml.
 //!
 //! # What a text position rotates
 //!
@@ -203,6 +205,15 @@ pub const MROPE_READERS: &[MropeReader] = &[
         sections: SectionsRead::Required,
         embedding_rows: EmbeddingRowsRule::Plain,
         lines: "src/models/qwen2vl.cpp:5,75-76; llama-model.cpp:4070-4072",
+    },
+    // The loader's read is optional and the rope type is MROPE all the
+    // same, so a file without the key aborts in ggml.
+    MropeReader {
+        arch: "paddleocr",
+        on_text: MropeOnText::Neox(MultiRope::Mrope),
+        sections: SectionsRead::Required,
+        embedding_rows: EmbeddingRowsRule::Refused,
+        lines: "src/models/ernie4-5.cpp:5; llama-model.cpp:3648-3650; ggml-cpu/ops.cpp:6572",
     },
     MropeReader {
         arch: "qwen3vl",

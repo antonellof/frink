@@ -26,6 +26,8 @@ use frink_gguf::ShardedGguf;
 /// and `falcon-h1` (step 9i: `falcon-h1.cpp:91` creates
 /// `attn_output.bias` `TENSOR_NOT_REQUIRED` and `build_attn` gets `NULL`
 /// for `wo_b`, so a file that carries it loads and never adds it).
+/// `cogvlm` is another case: its `vis_*` weights are required and read, but
+/// only for image rows, which Frink refuses with the projector (#1254).
 pub fn unread_layer_tensors(arch: &str) -> &'static [&'static str] {
     crate::models::ArchFacts::of(arch)
         .tensors
@@ -91,7 +93,7 @@ mod tests {
 
     /// The table answers for its rows and for nobody else, and every
     /// suffix is a `.bias` -- a weight llama.cpp ignored would be a
-    /// different finding.
+    /// different finding -- or CogVLM's image rows' half of a layer, whole.
     #[test]
     fn only_the_tabled_rows_have_unread_slots_and_each_is_a_bias() {
         assert_eq!(
@@ -106,7 +108,8 @@ mod tests {
         }
         for def in crate::models::REGISTRY {
             for s in def.facts.tensors.unread_layer_tensors {
-                assert!(s.ends_with(".bias"), "{:?}: {s}", def.names);
+                let image_row = def.names == ["cogvlm"] && s.starts_with("vis_");
+                assert!(s.ends_with(".bias") || image_row, "{:?}: {s}", def.names);
             }
         }
     }

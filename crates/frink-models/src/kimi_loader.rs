@@ -2000,6 +2000,7 @@ mod tests {
             alibi_max_bias: None,
             layer_loops: None,
             skip_stream: false,
+            keeps_every_row: None,
             parallel_ssm: false,
             swa_chunked: false,
             weightless_qk_norm: crate::weightless_qk_norm::WeightlessQkNorm::Off,

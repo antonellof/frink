@@ -73,7 +73,7 @@ pub enum QkvTensors {
 /// `src/models/*.cpp` at `604cc430` (`grep -nE 'ATTN_(QKV|Q|K|V) *,
 /// *"(weight|bias)"'`); every one states its row in `crate::models`
 /// (`plamo2` last, #403 step 9j). Not counted because frink does not run
-/// them on this loader: `modern-bert`, `neo-bert`, `cogvlm` (deferred),
+/// them on this loader: `modern-bert`, `neo-bert` (deferred),
 /// `gemma4` (its own engine), `granite-switch`, `lfm2`'s decision head
 /// and the MLA graphs (refused or dedicated).
 pub fn qkv_tensors(arch: &str) -> QkvTensors {

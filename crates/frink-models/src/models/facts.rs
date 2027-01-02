@@ -296,6 +296,10 @@ pub struct ScalingFacts {
     /// `{arch}.rope.scaling.alpha` (`hunyuan-vl.cpp:8-12`, inherited by
     /// `hunyuan-dense`).
     pub rope_ntk_alpha: bool,
+    /// `fixed_rope`: the graph replaces the model's rotation with a plain
+    /// one at 10000, over the whole head (`cogvlm`, `deepseek2-ocr`).
+    /// `None`: the file and the flags decide.
+    pub fixed_rope: Option<crate::fixed_rope::FixedRope>,
     /// `rope_factors`: whether the graph creates `rope_freqs.weight` and
     /// the LongRoPE pair, and whether `ggml_rope_ext` receives them.
     pub rope_factors: crate::rope_factors::RopeFactors,
@@ -311,6 +315,10 @@ pub struct TopologyFacts {
     /// `skip_stream::has_skip_stream`: the normed embedding is added
     /// into every layer's output (`talkie.cpp:50-52,123-126`).
     pub skip_stream: bool,
+    /// The line of a graph without `inp_out_ids`: it gathers no output rows,
+    /// so its last FFN and its head run on the whole batch. `None`: the rows
+    /// asked for are gathered after the last layer's attention.
+    pub keeps_every_row: Option<&'static str>,
     /// The recurrent block attention layers run beside attention.
     pub beside_attention: crate::beside_attention::BesideAttention,
     /// `alibi`: how the graph arrives at its ALiBi bias, which positions
@@ -588,12 +596,14 @@ impl ArchFacts {
             attn_temperature_keyed: None,
             reads_attn_value_scale: false,
             rope_ntk_alpha: false,
+            fixed_rope: None,
             rope_factors: crate::rope_factors::RopeFactors::NotCreated,
         },
         topology: TopologyFacts {
             pure_recurrent_block: None,
             rope_pattern_read: crate::rope_layers::RopePatternRead::Unread,
             skip_stream: false,
+            keeps_every_row: None,
             beside_attention: crate::beside_attention::BesideAttention::None,
             alibi: None,
             parallel_residual: None,
@@ -773,6 +783,8 @@ impl ArchFacts {
                 // No table: `mimo2` was the only row.
                 reads_attn_value_scale: false,
                 rope_ntk_alpha: crate::rope_ntk_alpha::rescales_rope_base_from_table(arch),
+                // No table: only a definition states it.
+                fixed_rope: None,
                 rope_factors: crate::rope_factors::rope_factors_from_table(arch),
             },
             topology: TopologyFacts {
@@ -782,6 +794,7 @@ impl ArchFacts {
                 rope_pattern_read: crate::rope_layers::RopePatternRead::Unread,
                 // No table: `talkie` was the only row.
                 skip_stream: false,
+                keeps_every_row: None,
                 // No table: `falcon-h1` was the only row.
                 beside_attention: crate::beside_attention::BesideAttention::None,
                 // No table: the five ALiBi graphs are in `crate::models`.

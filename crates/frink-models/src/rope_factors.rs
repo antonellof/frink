@@ -81,7 +81,7 @@
 //! | `falcon-h1` | `:97` | `rope_freqs` | `nullptr` `:142-145` | **unread** |
 //! | `refact` | `:42-48` | by scaling type | no RoPE (ALiBi) | **unread** |
 //! | `llada` | `:46` | `rope_freqs` | `nullptr` `:62-68` | **unread** (`crate::models::llada`) |
-//! | `cogvlm` | `:36` | | `ggml_rope`, no factors `:116-117` | not served |
+//! | `cogvlm` | `:36` | `rope_freqs` | `nullptr` `:60` | **unread** |
 //! | `minicpm3` | `:54-55` | LongRoPE pair | `get_rope_factors`, through `build_rope` `:165-171` | applied, on the MLA engine (`crate::mla_longrope`) |
 //! | `gemma4`, `gemma4-assistant` | `:96`, `:68` | | full layers only | own loader |
 //! | `eagle3`, `dflash` | `:99`, `:324` | | `get_rope_factors`, layer 0's | draft heads |
@@ -274,6 +274,7 @@ mod tests {
             ("pangu-embedded", Scaling),
             ("falcon-h1", Freqs),
             ("refact", Scaling),
+            ("cogvlm", Freqs),
         ];
         let find = |list: &[(&str, FactorTensors)], name: &str| {
             list.iter().find(|(a, _)| *a == name).map(|(_, w)| *w)

@@ -1,0 +1,138 @@
+fixture: crates/frink-models/tests/fixtures/cogvlm_gpu_q8_tiny.gguf
+config: ModelConfig {
+    name: "frink-cogvlm-fixture",
+    kv_types: KvTypes {
+        k: F32,
+        v: F32,
+    },
+    flash_attn: Auto,
+    flash_attn_forced_off: false,
+    n_layers: 2,
+    n_mtp_blocks: 0,
+    hidden_dim: 128,
+    n_heads: 2,
+    n_kv_heads: 2,
+    head_dim: 64,
+    v_head_dim: None,
+    head_dims_swa: None,
+    vocab_size: 48,
+    rope_theta: 10000.0,
+    rms_norm_eps: 1e-5,
+    post_norm_eps: 1e-5,
+    norm_function: Rms,
+    moe: MoeLayerConfig {
+        n_experts: 1,
+        n_experts_active: 1,
+        n_shared_experts: 0,
+        hidden_dim: 128,
+        expert_ffn_dim: 256,
+        gating: Softmax,
+        norm_topk_prob: true,
+        expert_group_count: None,
+        expert_group_used_count: None,
+        selection: BiasAfterGating,
+        expert_weights_scale: 1.0,
+        routed_weight_before_ffn: false,
+    },
+    attention: Gqa,
+    sliding_window: None,
+    n_dense_leading_layers: 0,
+    moe_interleave_step: None,
+    moe_latent: None,
+    expert_ffn_per_layer: None,
+    block_norms: BlockNorms {
+        post_attn: NormThenWeight,
+        post_ffn: NormThenWeight,
+        attn_out_heads: false,
+    },
+    value_experts: None,
+    mudd: None,
+    adapter_switch: None,
+    rope_freqs: None,
+    rope_freqs_long: None,
+    rope_freqs_short: None,
+    rope_orig_ctx: Some(
+        1024,
+    ),
+    rope_dim: None,
+    rope_dim_swa: None,
+    rope_attn_factor: 1.0,
+    rope_attn_factor_swa: None,
+    rope_layout: Neox,
+    qk_norm_style: WholeVector,
+    swa_layers: All,
+    rope_layers: All,
+    layer_shapes: Uniform,
+    attn_logit_softcap: None,
+    final_logit_softcap: None,
+    embedding_scale: None,
+    residual_scale: None,
+    normed_residual_scale: None,
+    residual_form: Sum,
+    logit_multiplier: None,
+    attention_scale: None,
+    scales_query: false,
+    clamp_kqv: None,
+    attn_temperature: None,
+    mrope: None,
+    text_position_embedding_rows: false,
+    router_input: NormedFfnInput,
+    block_sub_norms: false,
+    parallel_residual: false,
+    learned_positions: false,
+    attn_value_scale: None,
+    alibi_max_bias: None,
+    layer_loops: None,
+    skip_stream: false,
+    keeps_every_row: Some(
+        "cogvlm.cpp",
+    ),
+    parallel_ssm: false,
+    swa_chunked: false,
+    weightless_qk_norm: Off,
+    rope_theta_swa: None,
+    ffn_activation: Swiglu,
+    best_effort_fields: [
+        "head_dim (no attention.key_length key; derived as hidden_dim / n_heads)",
+    ],
+}
+cfg.layer[0].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
+cfg.layer[0].rotates: true
+cfg.layer[0].rope_theta: Some(10000.0)
+cfg.layer[0].attention_kind: Gqa
+cfg.layer[0].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 2 }, ffn_dim: 256 }
+cfg.layer[0].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[0].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[0].cache_geometry: (2, 64, 64)
+cfg.layer[1].rope: Some(theta=10000.0 rot_dim=None freq_factors=None)
+cfg.layer[1].rotates: true
+cfg.layer[1].rope_theta: Some(10000.0)
+cfg.layer[1].attention_kind: Gqa
+cfg.layer[1].shape: LayerShape { attention: Gqa { n_heads: 2, n_kv_heads: 2 }, ffn_dim: 256 }
+cfg.layer[1].ffn_acts: LayerFfnActs { routed: Swiglu, dense: Swiglu }
+cfg.layer[1].kv_types: KvTypes { k: F32, v: F32 }
+cfg.layer[1].cache_geometry: (2, 64, 64)
+decoder: LOADED
+dec.embedding: 48x128 Quantized Some(Q8_0)
+dec.final_norm: Rms(len=128 sum=129.0637024641037 fnv=bfeb9637f337d0a5)
+dec.output_head: 48x128 Quantized Some(Q8_0)
+dec.lora_adapters: 0
+dec.layers: 2
+dec.layer[0].attn.q_proj: 128x128 Quantized Some(Q8_0)
+dec.layer[0].attn.k_proj: 128x128 Quantized Some(Q8_0)
+dec.layer[0].attn.v_proj: 128x128 Quantized Some(Q8_0)
+dec.layer[0].attn.o_proj: 128x128 Quantized Some(Q8_0)
+dec.layer[0].attn.norm_weight: Rms(len=128 sum=127.44389867782593 fnv=fec97d9612419336)
+dec.layer[0].moe.router: 1x128 F32 None
+dec.layer[0].moe.experts: Resident(n=1 [gate 256x128 Quantized Some(Q8_0) up 256x128 Quantized Some(Q8_0) down 128x256 Quantized Some(Q8_0)])
+dec.layer[0].moe.norm_weight: Rms(len=128 sum=126.69741612672806 fnv=618c76eda6e2491a)
+dec.layer[0].moe.activation_counts: len=1
+dec.layer[1].attn.q_proj: 128x128 Quantized Some(Q8_0)
+dec.layer[1].attn.k_proj: 128x128 Quantized Some(Q8_0)
+dec.layer[1].attn.v_proj: 128x128 Quantized Some(Q8_0)
+dec.layer[1].attn.o_proj: 128x128 Quantized Some(Q8_0)
+dec.layer[1].attn.norm_weight: Rms(len=128 sum=127.41717529296875 fnv=4fc335efd8584265)
+dec.layer[1].moe.router: 1x128 F32 None
+dec.layer[1].moe.experts: Resident(n=1 [gate 256x128 Quantized Some(Q8_0) up 256x128 Quantized Some(Q8_0) down 128x256 Quantized Some(Q8_0)])
+dec.layer[1].moe.norm_weight: Rms(len=128 sum=124.85175347328186 fnv=868db515a4e6341f)
+dec.layer[1].moe.activation_counts: len=1

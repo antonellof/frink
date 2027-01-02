@@ -534,18 +534,11 @@ pub(super) const ROWS: &[ArchProfile] = &[
              and audio codes built by mtmd; deferred",
     ),
     ArchProfile::deferred("yi-vl", DeferredMultimodal, "Yi vision-language; deferred"),
-    ArchProfile::deferred("cogvlm", DeferredMultimodal, "vision-language; deferred"),
     ArchProfile::deferred("chameleon", DeferredMultimodal, "multimodal; deferred"),
     ArchProfile::deferred(
         "hunyuan_vl",
         DeferredMultimodal,
         "vision-language; deferred",
-    ),
-    ArchProfile::deferred("paddleocr", DeferredMultimodal, "OCR multimodal; deferred"),
-    ArchProfile::deferred(
-        "deepseek2-ocr",
-        DeferredMultimodal,
-        "OCR multimodal; deferred",
     ),
     ArchProfile::deferred(
         "dream",

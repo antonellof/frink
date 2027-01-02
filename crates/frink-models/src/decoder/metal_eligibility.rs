@@ -889,6 +889,7 @@ mod tests {
             alibi_max_bias: _,
             layer_loops: _,
             skip_stream: _,
+            keeps_every_row: _,
             parallel_ssm: _,
             weightless_qk_norm: _,
             rope_theta_swa: _,
