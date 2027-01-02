@@ -84,6 +84,20 @@ pub(crate) fn encode_attn_extras_batch(
             batch as u32,
         )?;
     }
+    // The norms read what the biases wrote, and three callers encode into a
+    // concurrent pass, where a bracket around both orders neither.
+    let both: Vec<_> = [
+        (&resident.q_bias, &resident.q_norm, q_buf),
+        (&resident.k_bias, &resident.k_norm, k_buf),
+        (&resident.v_bias, &resident.v_norm, v_buf),
+    ]
+    .into_iter()
+    .filter(|(bias, norm, _)| bias.is_some() && norm.is_some())
+    .map(|(_, _, buf)| buf)
+    .collect();
+    if !both.is_empty() {
+        memory_barrier_resources(encoder, &both);
+    }
     // Q/K norm style is inferred from the weight LENGTH, and that is
     // sound rather than a guess: `loader.rs`'s `refined_qk_norm` derives
     // `ModelConfig::qk_norm_style` from exactly this rule
