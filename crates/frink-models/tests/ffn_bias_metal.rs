@@ -13,6 +13,12 @@
 //! layer's FFN runs on the whole prompt here and on its last row there. That
 //! is so without biases too, and is not this test's subject.
 //!
+//! The prompts of 12 and 40 tokens were changed once, after GitHub's virtual GPU
+//! gave another token on the first 40: libllama's own two best logits come
+//! within 3.7e-4 there, and that GPU was up to 2.8e-2 from its answers. The
+//! new ones keep them 2.1e-1 apart or more on all prompts but the 20 tokens',
+//! which has 1.6e-1 (`tools/oracle/first_prompt.py`).
+//!
 //! A binary of its own: a process computes on one backend.
 #![cfg(feature = "metal")]
 
