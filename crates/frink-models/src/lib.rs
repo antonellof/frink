@@ -36,6 +36,7 @@ mod decoder_encoder;
 pub mod delta_attn;
 pub mod device_budget;
 pub mod dflash;
+pub mod diffusion;
 pub mod draft_model;
 pub mod draft_shape;
 pub mod dry;

@@ -7,6 +7,10 @@ use rayon::prelude::*;
 use super::lm_head::Logits;
 use super::Decoder;
 
+/// Rows the output head takes at a time in [`Decoder::logits_into`]: a
+/// multiple of every kernel's tile.
+const HEAD_PART: usize = 64;
+
 impl Decoder {
     /// One token's embedding row, scaled if this checkpoint scales it.
     ///
@@ -119,20 +123,50 @@ impl Decoder {
         flat: Vec<f32>,
         batch_size: usize,
     ) -> Vec<Vec<f32>> {
-        let vocab_size = self
-            .output_pad
-            .map_or(self.output_head.rows(), |p| p.n_vocab);
-        let logits_batch = Logits::from_output_head(
-            self.output_head.apply_batch(&flat, batch_size),
+        self.head_batch(&flat, batch_size)
+            .as_slice()
+            .chunks(self.logit_width())
+            .map(|c| c.to_vec())
+            .collect()
+    }
+
+    /// The logits of `flat`'s rows, end to end in `out`, which keeps its
+    /// allocation from one call to the next. The head runs over
+    /// [`HEAD_PART`] rows at a time, so a long text's logits are never
+    /// held twice.
+    pub(super) fn logits_into(&self, flat: &[f32], out: &mut Vec<f32>) {
+        let hidden = self.config.hidden_dim;
+        let mut left = flat.len() / hidden;
+        out.clear();
+        out.reserve_exact(left * self.logit_width());
+        let mut flat = flat;
+        while left > 0 {
+            // The last part takes the rest: some products pick their
+            // kernel by the row count, and a part is never a few rows of a
+            // text that has more.
+            let n = if left < 2 * HEAD_PART {
+                left
+            } else {
+                HEAD_PART
+            };
+            let (part, rest) = flat.split_at(n * hidden);
+            out.extend_from_slice(self.head_batch(part, n).as_slice());
+            (flat, left) = (rest, left - n);
+        }
+    }
+
+    fn logit_width(&self) -> usize {
+        self.output_pad
+            .map_or(self.output_head.rows(), |p| p.n_vocab)
+    }
+
+    fn head_batch(&self, flat: &[f32], batch_size: usize) -> Logits {
+        Logits::from_output_head(
+            self.output_head.apply_batch(flat, batch_size),
             self.output_bias.as_deref(),
             self.config.final_logit_softcap,
             self.config.logit_multiplier,
             self.output_pad,
-        );
-        logits_batch
-            .as_slice()
-            .chunks(vocab_size)
-            .map(|c| c.to_vec())
-            .collect()
+        )
     }
 }

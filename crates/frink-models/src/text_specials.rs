@@ -63,7 +63,7 @@ impl TextSpecials {
     }
 
     /// [`Self::text`] of the vocabulary in `file`, for the prompt an
-    /// encoder-decoder reads.
+    /// encoder-decoder or a masked-diffusion model reads.
     pub fn encoder_prompt(file: &impl TensorSource, pieces: &[usize]) -> Vec<usize> {
         let pieces: Vec<u32> = pieces.iter().map(|&t| t as u32).collect();
         let ids = Self::from_gguf(file).text(&pieces);
