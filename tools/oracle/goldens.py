@@ -87,6 +87,8 @@ MACROS = {
     "@APERIODIC_9": lambda: aperiodic_prompt(9),
     # Two ubatches, for inkling2_loop_wide.
     "@APERIODIC3_600": lambda: aperiodic_prompt(3, 600),
+    # 1280 cells, past the first step of ggml-metal's tuning table, for metis16_gpu.
+    "@APERIODIC1_1100": lambda: aperiodic_prompt(1, 1100),
     # 60 tokens, for mistral_large4_wide.
     "@APERIODIC_60_127": lambda: aperiodic_prompt(127, 60),
 }

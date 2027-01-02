@@ -169,9 +169,11 @@ impl PrefillAttnBlock<'_> {
     pub(crate) fn raise_lens(&self, kv: &MetalKvBuffers, lens: &mut [usize], rows: usize) {
         let q_width = self.n_heads * kv.head_dim;
         raise(lens, slot::AQ, rows * self.q.rows);
-        for s in [slot::AQR, slot::AG, slot::AATT] {
+        for s in [slot::AQR, slot::AG] {
             raise(lens, s, rows * q_width);
         }
+        let answer = crate::attn::answer_len(self.n_heads, kv.head_dim, &[rows]);
+        raise(lens, slot::AATT, answer);
         for s in [slot::AK, slot::AV] {
             raise(lens, s, rows * kv.elems_per_token());
         }

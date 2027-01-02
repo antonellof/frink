@@ -4,6 +4,7 @@ use crate::rope::tests::cpu_rope_norm;
 mod decode;
 mod decode_stack;
 mod extras;
+mod fa_batch;
 mod kv;
 mod prefill;
 mod prefill_stack;

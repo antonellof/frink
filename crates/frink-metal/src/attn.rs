@@ -44,8 +44,9 @@
 //!
 //! `FRINK_METAL_FA_VEC=0` disables llama-style FA-vec decode **and** prefill
 //! (default **on** for `head_dim` in {64,96,128,256,512}). Other head dims keep
-//! legacy online-softmax GQA. Prefill at `head_dim` 64/128/256 with `n_q >= 8`
-//! goes further and takes the simdgroup-MMA `flash_attn_ext` kernel, or on
+//! legacy online-softmax GQA. Prefill of fewer than 20 rows takes `fa_batch`,
+//! ggml-metal's vector kernel (32 wide too); at `head_dim` 64/128/256 with more
+//! it takes the simdgroup-MMA `flash_attn_ext` kernel, or on
 //! an M5 (64/128/256/512) the tensor-API one (`crate::fa_tensor`) where llama
 //! picks it; the
 //! parity tests reach a specific one through [`PrefillAttnKernel`], not an
@@ -153,6 +154,8 @@ pub fn metal_fa_vec_enabled() -> bool {
 mod dense_layer;
 mod encode;
 mod extras;
+mod fa_batch;
+mod fa_batch_table;
 mod fa_src;
 mod greedy_step;
 mod host;
@@ -169,12 +172,14 @@ mod scratch;
 pub use dense_layer::*;
 pub use encode::*;
 pub use extras::*;
+pub(crate) use fa_batch::answer_len;
 use fa_src::*;
 pub use greedy_step::*;
 pub use host::*;
 pub use kv_buffers::*;
 use lanes::check_lanes;
 pub use lanes::StackLane;
+pub(crate) use lanes::{encode_gqa_prefill_with_kv, encode_kv_append_lanes, AttnLane};
 pub use moe_decode::*;
 pub use moe_layer::*;
 pub use output_rows::OutputRows;
