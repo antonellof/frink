@@ -294,6 +294,7 @@ bailingmoe3_open_tiny                    match                        make_baili
 bailingmoe3_q8_tiny                      match                        make_bailingmoe3_fixture.py OUT --q8
 bailingmoe3_tiny                         match                        make_bailingmoe3_fixture.py OUT
 llama_gpu_q8_bias_tiny                   match                        make_llama_gpu_fixture.py OUT --q8-bias
+llada_moe_tiny                           refused                      make_diffusion_text_fixture.py OUT llada-moe  # as `llada_tiny`
 llada_text_tiny                          refused                      make_diffusion_text_fixture.py OUT llada --text  # as `llada_tiny`
 llada_tiny                               refused                      make_diffusion_text_fixture.py OUT llada  # only `frink diffusion` is to run it (#1261); the decode libllama is asked for here forgets every token before the last
 metis16_gpu_q8_tiny                      match                        make_metis16_fixture.py OUT --gpu-q8
@@ -585,6 +586,8 @@ ricursive_mixedvres_tiny                 both-fail                    make_ricur
 ricursive_plain_tiny                     match                        make_ricursive_fixture.py OUT --plain
 ricursive_ropemismatch_tiny              both-fail                    make_ricursive_fixture.py OUT --rope-mismatch  # refusal evidence: ricursive.cpp:42-47 throws unless rope_pattern rotates exactly the sliding layers
 ricursive_tiny                           match                        make_ricursive_fixture.py OUT
+rnd1_tied_tiny                           refused                      make_diffusion_text_fixture.py OUT rnd1 --tied  # as `llada_tiny`
+rnd1_tiny                                refused                      make_diffusion_text_fixture.py OUT rnd1  # as `llada_tiny`
 rwkv6_gpu_tiny                           match                        make_rwkv6_fixture.py OUT --gpu
 rwkv6_gpu_q8_tiny                        match                        make_rwkv6_fixture.py OUT --gpu-q8
 rwkv6_old_tiny                           match                        make_rwkv6_fixture.py OUT --old

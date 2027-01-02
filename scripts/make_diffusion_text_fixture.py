@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Generate the tiny synthetic GGUFs of llama.cpp's masked-diffusion text
-models, `dream` (src/models/dream.cpp) and `llada` (src/models/llada.cpp).
+models, `dream`, `llada`, `llada-moe` and `rnd1` (src/models/<arch>.cpp).
 
-Both are ordinary graphs without a causal mask: Qwen2's with half-split RoPE,
-and Llama's with pairs of neighbours. Each file holds what its loader takes
-and its graph never reads, drawn large, so that whoever applies it is far off:
+They are ordinary graphs without a causal mask: Qwen2's with half-split RoPE,
+Llama's with pairs of neighbours, and OLMoE's and Qwen3-MoE's. The first two
+files hold what their loaders take and their graphs never read, drawn large, so
+that whoever applies it is far off:
 
   dream   `output.bias`. Q, K and V have biases, which the graph does read.
           No `diffusion.shift_logits`, as its converter writes none, which
@@ -12,6 +13,16 @@ and its graph never reads, drawn large, so that whoever applies it is far off:
   llada   `attn_output.bias`, the three FFN biases and `rope_freqs.weight`
           (`get_rope_params` drops the factors). Its heads are wider than
           n_embd / n_head, and `diffusion.shift_logits` is false.
+
+The routed ones choose 3 of 8 experts, norm Q and K head by head, and name the
+opposite of what their graphs do with the chosen weights in
+`expert_weights_norm`, and a scale, which no one reads:
+
+  llada-moe  the weights stay as they are. No `expert_feed_forward_length`:
+             an expert is n_ff / 3 wide. `diffusion.shift_logits` is false.
+  rnd1       they are made to add up to 1. Experts as wide as the key says,
+             heads wider than n_embd / n_head, no `diffusion.shift_logits`.
+             `--tied` as above.
 
 `--text` has a vocabulary that spells printable ASCII, and a chat template,
 for the whole command; the other files only take token ids.
@@ -21,7 +32,8 @@ seed so the file is byte-stable.
 
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
-        python3 scripts/make_diffusion_text_fixture.py OUT.gguf dream|llada [--tied] [--text]
+        python3 scripts/make_diffusion_text_fixture.py OUT.gguf dream|llada|llada-moe|rnd1 \\
+            [--tied] [--text]
 
 The goldens come from tools/oracle/diffusion_ref.cpp.
 """
@@ -36,13 +48,17 @@ N_EMBD = 64
 N_HEAD = 4
 N_HEAD_KV = 2
 N_FF = 96
+N_EXPERT = 8
+N_EXPERT_USED = 3
 MASK = 47
 CTX = 1024
 TEMPLATE = (
     "{{ bos_token }}{% for m in messages %}[{{ m.role }}] {{ m.content }}\n{% endfor %}"
     "{% if add_generation_prompt %}[assistant]{% endif %}"
 )
-WIDTH = {"dream": N_EMBD // N_HEAD, "llada": 24}
+WIDTH = {"dream": N_EMBD // N_HEAD, "llada": 24, "llada-moe": N_EMBD // N_HEAD, "rnd1": 24}
+EXPERT_FF = {"llada-moe": N_FF // N_EXPERT_USED, "rnd1": 40}
+SEED = {"dream": 0, "llada": 1, "llada-moe": 4, "rnd1": 5}
 
 
 def main() -> None:
@@ -52,7 +68,8 @@ def main() -> None:
     ap.add_argument("--tied", action="store_true")
     ap.add_argument("--text", action="store_true")
     a = ap.parse_args()
-    llada, head = a.arch == "llada", WIDTH[a.arch]
+    dream, llada, head = a.arch == "dream", a.arch == "llada", WIDTH[a.arch]
+    n_ff_exp = EXPERT_FF.get(a.arch)
     if a.text:
         # The newline is a byte token, as in every vocabulary of this kind.
         spelled = ["<0x0A>", "\u2581"] + [chr(c) for c in range(0x21, 0x7F)]
@@ -60,7 +77,7 @@ def main() -> None:
         spelled = [f"tok{i}" for i in range(3, MASK)]
     tokens = ["<unk>", "<s>", "</s>"] + spelled + ["<mask>"]
     n_vocab, mask = len(tokens), len(tokens) - 1
-    rng = np.random.default_rng(0x1261 + llada + 2 * a.tied)
+    rng = np.random.default_rng(0x1261 + SEED[a.arch] + 2 * a.tied)
 
     def rnd(*shape: int) -> np.ndarray:
         return (rng.standard_normal(shape) * 0.25).astype(np.float32)
@@ -80,8 +97,15 @@ def main() -> None:
     w.add_rope_dimension_count(head)
     w.add_causal_attention(False)
     w.add_file_type(gguf.LlamaFileType.ALL_F32)
-    if llada:
+    if a.arch in ("llada", "llada-moe"):
         w.add_diffusion_shift_logits(False)
+    if n_ff_exp:
+        w.add_expert_count(N_EXPERT)
+        w.add_expert_used_count(N_EXPERT_USED)
+        w.add_expert_weights_norm(a.arch == "llada-moe")
+        w.add_expert_weights_scale(3.0)
+        if a.arch == "rnd1":
+            w.add_expert_feed_forward_length(n_ff_exp)
 
     types = [gguf.TokenType.NORMAL] * n_vocab
     for i in (0, 1, 2, mask):
@@ -114,11 +138,19 @@ def main() -> None:
         w.add_tensor(p + "attn_output.weight", rnd(N_EMBD, q))
         if llada:
             w.add_tensor(p + "attn_output.bias", rnd(N_EMBD) * 8.0)
-        else:
+        if n_ff_exp:
+            w.add_tensor(p + "attn_q_norm.weight", rnd(head) + 1.0)
+            w.add_tensor(p + "attn_k_norm.weight", rnd(head) + 1.0)
+        if dream:
             w.add_tensor(p + "attn_q.bias", rnd(q))
             w.add_tensor(p + "attn_k.bias", rnd(kv))
             w.add_tensor(p + "attn_v.bias", rnd(kv))
         w.add_tensor(p + "ffn_norm.weight", rnd(N_EMBD) + 1.0)
+        if n_ff_exp:
+            w.add_tensor(p + "ffn_gate_inp.weight", rnd(N_EXPERT, N_EMBD))
+            for name, rows, cols in (("gate", n_ff_exp, N_EMBD), ("up", n_ff_exp, N_EMBD), ("down", N_EMBD, n_ff_exp)):
+                w.add_tensor(p + f"ffn_{name}_exps.weight", rnd(N_EXPERT, rows, cols))
+            continue
         for name, rows, cols in (("gate", N_FF, N_EMBD), ("up", N_FF, N_EMBD), ("down", N_EMBD, N_FF)):
             w.add_tensor(p + f"ffn_{name}.weight", rnd(rows, cols))
             if llada:
@@ -126,7 +158,7 @@ def main() -> None:
     w.add_tensor("output_norm.weight", rnd(N_EMBD) + 1.0)
     if not a.tied:
         w.add_tensor("output.weight", rnd(n_vocab, N_EMBD))
-    if not llada:
+    if dream:
         w.add_tensor("output.bias", rnd(n_vocab) * 8.0)
 
     w.write_header_to_file()
