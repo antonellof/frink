@@ -573,6 +573,20 @@ impl Decoder {
         })
     }
 
+    /// The logits of every one of `tokens`, read as [`Self::hidden_rows`]
+    /// reads them, end to end in `out`: what a masked-diffusion model draws
+    /// from (`crate::diffusion`).
+    pub(crate) fn logit_rows(
+        &self,
+        tokens: &[usize],
+        attention: RowAttention,
+        out: &mut Vec<f32>,
+    ) -> Result<(), String> {
+        let rows = self.hidden_rows(tokens, attention)?;
+        par::on_workers(move || self.logits_into(&rows.concat(), out));
+        Ok(())
+    }
+
     /// Continuous-batching primitive: one decode step across N
     /// independent *sequences*, each contributing exactly one new
     /// token at its own current position, sharing every layer's

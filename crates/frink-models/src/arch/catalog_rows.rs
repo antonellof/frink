@@ -547,10 +547,22 @@ pub(super) const ROWS: &[ArchProfile] = &[
         DeferredMultimodal,
         "OCR multimodal; deferred",
     ),
-    ArchProfile::deferred("dream", DeferredDiffusion, "diffusion LM; deferred"),
-    ArchProfile::deferred("llada", DeferredDiffusion, "diffusion LM; deferred"),
-    ArchProfile::deferred("llada-moe", DeferredDiffusion, "diffusion LM; deferred"),
-    ArchProfile::deferred("rnd1", DeferredDiffusion, "diffusion LM; deferred"),
+    ArchProfile::deferred(
+        "dream",
+        DeferredDiffusion,
+        // `crate::models::dream`.
+        "fills in masks over the whole text and has no next token to give: run it with \
+             `frink diffusion`",
+    ),
+    ArchProfile::deferred(
+        "llada",
+        DeferredDiffusion,
+        // `crate::models::llada`.
+        "fills in masks over the whole text and has no next token to give: run it with \
+             `frink diffusion`",
+    ),
+    ArchProfile::deferred("llada-moe", DeferredDiffusion, "masked-diffusion text model; not run yet (#1261)"),
+    ArchProfile::deferred("rnd1", DeferredDiffusion, "masked-diffusion text model; not run yet (#1261)"),
     ArchProfile::deferred(
         "wavtokenizer-dec",
         DeferredAudio,

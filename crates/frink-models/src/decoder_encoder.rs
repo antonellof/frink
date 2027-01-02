@@ -1,6 +1,7 @@
 //! A generating decoder's layers as a [`TextEncoder`]: what the embedding
 //! architectures over [`Decoder`] share (`crate::models::llama_embed`,
-//! `crate::models::gemma_embedding`).
+//! `crate::models::gemma_embedding`), and how a file is read under another
+//! architecture's name, which `crate::models::dream` and `llada` do too.
 //!
 //! Such an architecture has the hyper-parameters, tensors and layers of a
 //! generating one and no head. Its file is read under that one's name
