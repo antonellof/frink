@@ -19,6 +19,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+## [0.99.1] - 2027-01-02
+
 ### Fixed
 
 - On Metal a model whose Q and K have both a bias and a norm could answer the same prompt
