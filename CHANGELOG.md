@@ -21,8 +21,8 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Added
 
-- `frink diffusion`, llama.cpp's `llama-diffusion-cli`, runs Dream (`dream`) and LLaDA (`llada`), text
-  models that fill in an answer of masks, on the CPU. Both schedules and all five algorithms give
+- `frink diffusion`, llama.cpp's `llama-diffusion-cli`, runs Dream (`dream`), LLaDA (`llada`),
+  LLaDA-MoE (`llada-moe`) and RND1 (`rnd1`), text models that fill in an answer of masks, on the CPU. Both schedules and all five algorithms give
   `diffusion.cpp`'s tokens for the same seed on small synthetic files. `--diffusion-alg-temp` and
   `--diffusion-cfg-scale` are refused, since llama-diffusion-cli never uses them. `frink run` and
   `frink-server` refuse these files and name the command (#1261).
