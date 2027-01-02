@@ -62,7 +62,8 @@ fn the_norm_of_the_biased_rows_gives_llama_cpps_tokens() {
 }
 
 /// Sabotage: in `encode_attn_extras_batch`, leave out the barrier between the
-/// biases and the norms.
+/// biases and the norms. A race, but red in 20 runs of 20 on an M5, and so was
+/// the test above; the `qwen3` file shows the decode's own.
 #[test]
 #[ignore = "needs Metal"]
 fn a_repeated_prompt_and_its_steps_are_the_same_bits() {

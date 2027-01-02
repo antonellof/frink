@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- On Metal a model whose Q and K have both a bias and a norm could answer the same prompt
+  differently from run to run, and with wrong tokens: the norm did not wait for the bias it reads.
+  GLM-4.5 is built that way, and any other model that norms Q and K may be where its file has the
+  biases. In every version since 0.3.0; the CPU was right (#1262).
 - On Metal, the prompt of a quantized model with biases in its gated FFN (`ffn_gate.bias`,
   `ffn_up.bias`, `ffn_down.bias`) was computed without them: a wrong answer, and no message.
   Those layers now run one at a time, with their biases. In every version since 0.22.0; the CPU

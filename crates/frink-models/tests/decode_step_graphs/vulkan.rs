@@ -102,8 +102,13 @@ const MIN_SERVED: usize = 49;
 ///   it declines both layers, and each Q8_0 matrix is a submission of its
 ///   own. Within rounding on lavapipe (2027-01-01): worst 4.0e-3 against a
 ///   bound of 8.4e-2.
+/// - `glm4moe_qk_bias_q8`: the stack takes no routed experts, so each Q8_0
+///   matrix is a submission of its own.
+/// - `qwen3_qk_bias_q8`: its head is Q8_0, a second submission, as for
+///   `llama_q2k` and the others there.
 pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "gemma_kv_q8",
+    "glm4moe_qk_bias_q8",
     "grovemoe_q8",
     "llama_gpu_q8_bias",
     "llama_q2k",
@@ -117,6 +122,7 @@ pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "quark_q8",
     "quark_wide_q8",
     "qwen3_kv_q8",
+    "qwen3_qk_bias_q8",
     "qwen3vlmoe_q8",
 ];
 
