@@ -407,15 +407,17 @@ impl Decoder {
     }
 
     /// Rows that stand for tokens, `hidden_dim` wide and at token
-    /// positions from `start_pos`: an MTP head's input (`crate::mtp`).
-    /// Under M-RoPE too, whose text positions the folded divisors rotate.
+    /// positions from `start_pos`: an MTP head's input (`crate::mtp`), or a
+    /// text whose tokens see the ones after them ([`Self::hidden_rows`]).
+    /// Images are another matter ([`Self::embedding_rows`]). Under M-RoPE too, whose text positions the folded divisors rotate.
     pub(crate) fn token_rows<'a>(
         &'a self,
         data: &'a [f32],
         start_pos: usize,
+        attention: RowAttention,
     ) -> Result<EmbdRows<'a>, String> {
-        self.refuse_rows(RowLayout::Text, RowAttention::Causal)?;
-        // An MTP head's rows skip the graph's embedding, and its norm.
+        self.refuse_rows(RowLayout::Text, attention)?;
+        // These rows skip the graph's embedding, and its norm.
         if !matches!(self.embedding_norm, NormOp::None) {
             return Err("token rows through a model with an embedding norm".into());
         }
@@ -425,7 +427,7 @@ impl Decoder {
             data,
             pos: EmbdPositions::Run(start_pos),
             n_rows: data.len() / width,
-            attention: RowAttention::Causal,
+            attention,
             width,
             n_deepstack_layers: 0,
             band_stream: &[],

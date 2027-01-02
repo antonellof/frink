@@ -1075,7 +1075,8 @@ unevidenced.
 ## Masked diffusion (`frink diffusion`)
 
 llama.cpp's `llama-diffusion-cli`, for the text models that start from
-an answer of masks and fill it in: Dream (`dream`) and LLaDA (`llada`).
+an answer of masks and fill it in: Dream (`dream`), LLaDA (`llada`),
+LLaDA-MoE (`llada-moe`) and RND1 (`rnd1`).
 
 ```bash
 frink diffusion -m dream.gguf -p "Write a haiku" -ub 512 \
@@ -1131,8 +1132,6 @@ it starts. As in `frink run`, an offload asked for by name is refused:
 `-ngl` with a number over 0 or `all`, or `-dev` with a GPU. The logits of
 every position are kept for the whole run in one buffer, `-ub` times the
 vocabulary in `f32`: some 300 MB for 512 positions and 150 000 tokens.
-
-LLaDA-MoE (`llada-moe`) and RND1 (`rnd1`) are not run yet (#1261).
 
 ## Quantize (`frink quantize`)
 

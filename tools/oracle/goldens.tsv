@@ -1193,11 +1193,15 @@ fixtures/decode_steps/qwen3_qk_bias_q8_metal_40_simd.txt metal REF_NGL=99 GGML_M
 # A limit is libllama's own spread over 64 copies with the last bit of every
 # weight moved, which leaves the tokens of all the runs as they are:
 # dream_24 5.4e-4, dream_300 3.4e-3, dream_tied_24 1.9e-3, llada_24 2.3e-4,
-# llada_300 1.4e-2. What Frink on an arm64 Mac is from the goldens, what it
-# is from libllama built on that Mac, and what the two builds are apart:
+# llada_300 1.4e-2, llada_moe_24 8.0e-5, llada_moe_300 2.8e-4, rnd1_24 1.4e-4,
+# rnd1_300 8.1e-4, rnd1_tied_24 6.7e-4. What Frink on an arm64 Mac is from the
+# goldens, what it is from libllama built on that Mac, and what the two builds
+# are apart:
 # dream_24 5.14e-4, 5.17e-5, 5.15e-4; dream_300 8.27e-4, 1.76e-3, 1.45e-3;
 # dream_tied_24 2.98e-5, 7.37e-5, 7.5e-5; llada_24 9.23e-5, 2.09e-4, 2.26e-4;
-# llada_300 9.51e-4, 1.17e-3, 1.18e-3.
+# llada_300 9.51e-4, 1.17e-3, 1.18e-3; llada_moe_24 2.03e-6, 2.03e-6, 2.27e-6;
+# llada_moe_300 5.25e-5, 2.46e-5, 5.52e-5; rnd1_24 2.48e-5, 2.28e-5, 5.24e-6;
+# rnd1_300 5.65e-4, 5.72e-4, 9.35e-5; rnd1_tied_24 3.81e-6, 4.77e-6, 4.53e-6.
 fixtures/diffusion/random.txt diffusion random
 fixtures/diffusion/table.txt diffusion table
 fixtures/diffusion/commands.json diffusion_cli $F/llada_text_tiny.gguf
@@ -1208,3 +1212,10 @@ fixtures/diffusion/dream_tied_24.txt diffusion_rows logits $F/dream_tied_tiny.gg
 fixtures/diffusion/llada_24.txt diffusion_rows logits $F/llada_tiny.gguf @MASKED_24
 fixtures/diffusion/llada_300.txt diffusion_rows DIFFUSION_ROWS=7 logits $F/llada_tiny.gguf @APERIODIC1_300
 fixtures/diffusion/llada_runs.txt diffusion run $F/llada_tiny.gguf @DIFFUSION_RUNS @GRAPH
+fixtures/diffusion/llada_moe_24.txt diffusion_rows logits $F/llada_moe_tiny.gguf @MASKED_24
+fixtures/diffusion/llada_moe_300.txt diffusion_rows DIFFUSION_ROWS=7 logits $F/llada_moe_tiny.gguf @APERIODIC1_300
+fixtures/diffusion/llada_moe_runs.txt diffusion run $F/llada_moe_tiny.gguf @DIFFUSION_RUNS @GRAPH
+fixtures/diffusion/rnd1_24.txt diffusion_rows logits $F/rnd1_tiny.gguf @MASKED_24
+fixtures/diffusion/rnd1_300.txt diffusion_rows DIFFUSION_ROWS=7 logits $F/rnd1_tiny.gguf @APERIODIC1_300
+fixtures/diffusion/rnd1_runs.txt diffusion run $F/rnd1_tiny.gguf @DIFFUSION_RUNS @GRAPH
+fixtures/diffusion/rnd1_tied_24.txt diffusion_rows logits $F/rnd1_tied_tiny.gguf @MASKED_24

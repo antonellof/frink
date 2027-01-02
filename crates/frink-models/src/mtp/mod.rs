@@ -131,7 +131,9 @@ impl MtpHead {
         layer.kv_window = crate::decoder::KvWindowPolicy::off();
 
         // The rows are refused here or never.
-        layer.token_rows(&[], 0).map_err(MtpError::Rows)?;
+        layer
+            .token_rows(&[], 0, crate::decoder::RowAttention::Causal)
+            .map_err(MtpError::Rows)?;
         let head = MtpHead { layer, input };
         head.check_target(target)?;
         Ok(head)

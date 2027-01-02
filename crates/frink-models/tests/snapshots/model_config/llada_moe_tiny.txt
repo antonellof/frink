@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/llada_moe_tiny.gguf
+config: REFUSED: architecture 'llada-moe' requires unimplemented feature: architecture deferred from Frink text-generation scope: fills in masks over the whole text and has no next token to give: run it with `frink diffusion`

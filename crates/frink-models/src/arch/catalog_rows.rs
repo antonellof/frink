@@ -561,8 +561,20 @@ pub(super) const ROWS: &[ArchProfile] = &[
         "fills in masks over the whole text and has no next token to give: run it with \
              `frink diffusion`",
     ),
-    ArchProfile::deferred("llada-moe", DeferredDiffusion, "masked-diffusion text model; not run yet (#1261)"),
-    ArchProfile::deferred("rnd1", DeferredDiffusion, "masked-diffusion text model; not run yet (#1261)"),
+    ArchProfile::deferred(
+        "llada-moe",
+        DeferredDiffusion,
+        // `crate::models::llada_moe`.
+        "fills in masks over the whole text and has no next token to give: run it with \
+             `frink diffusion`",
+    ),
+    ArchProfile::deferred(
+        "rnd1",
+        DeferredDiffusion,
+        // `crate::models::rnd1`.
+        "fills in masks over the whole text and has no next token to give: run it with \
+             `frink diffusion`",
+    ),
     ArchProfile::deferred(
         "wavtokenizer-dec",
         DeferredAudio,

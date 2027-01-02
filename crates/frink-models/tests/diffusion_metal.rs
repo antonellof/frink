@@ -17,7 +17,7 @@ fn a_pass_is_the_cpu_s_to_the_bit_while_metal_is_on() {
     let text = |n: usize| -> Vec<usize> { (0..n).map(|i| 3 + i * i % 41).collect() };
     let passes = || -> Vec<Vec<u32>> {
         let mut out = Vec::new();
-        for name in ["dream", "dream_tied", "llada"] {
+        for name in ["dream", "dream_tied", "llada", "llada_moe", "rnd1"] {
             let path = graph_fixture_path(name);
             let model = DiffusionModel::from_path(path).expect(name);
             // Under and over the rows from which a batch takes ggml's

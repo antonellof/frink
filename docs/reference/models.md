@@ -150,6 +150,8 @@ Only [`frink diffusion`](../CLI.md#masked-diffusion-frink-diffusion) runs these,
 |---|---|
 | Dream | `dream` |
 | LLaDA | `llada` |
+| LLaDA-MoE | `llada-moe` |
+| RND1 | `rnd1` |
 
 ## Not supported
 
