@@ -17,6 +17,7 @@ mod bench_suite;
 mod caps;
 mod chat;
 mod cli_output;
+mod diffusion;
 mod download;
 mod gguf_split;
 mod hf;
@@ -398,6 +399,9 @@ enum Commands {
         #[arg(long)]
         chunks: Option<usize>,
     },
+    /// Text from a model that fills in masks (`dream`, `llada`),
+    /// llama.cpp's `llama-diffusion-cli`.
+    Diffusion(Box<diffusion::DiffusionArgs>),
     /// Find the layer where a GPU backend starts disagreeing with the
     /// CPU reference, rather than the token.
     ///
@@ -632,6 +636,7 @@ fn instance_target(command: &Commands) -> Option<(&'static str, Option<String>)>
         // not a timing, so `--allow-multiple-instances` costs nothing but
         // the words.
         Commands::Perplexity { model, .. } => Some(("perplexity", Some(model.clone()))),
+        Commands::Diffusion(args) => Some(("diffusion", Some(args.model.clone()))),
         Commands::Bench(args) => {
             if args.suite || args.render || args.list_devices || args.model.is_none() {
                 return None;
@@ -723,6 +728,7 @@ fn main() -> anyhow::Result<()> {
         // `offload::select`, which checks that the flags took.
         Commands::Run(args) => run::apply_flags(args)?,
         Commands::QuantSensitivity { .. } => quant_sensitivity::select_host()?,
+        Commands::Diffusion(args) => args.apply_flags()?,
         _ => {}
     }
 
@@ -975,6 +981,7 @@ fn main() -> anyhow::Result<()> {
                 chunks,
             });
         }
+        Commands::Diffusion(args) => return diffusion::run(*args),
         Commands::LayerDivergence {
             model,
             backend,

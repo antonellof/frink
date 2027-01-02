@@ -19,6 +19,14 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- `frink diffusion`, llama.cpp's `llama-diffusion-cli`, runs Dream (`dream`) and LLaDA (`llada`), text
+  models that fill in an answer of masks, on the CPU. Both schedules and all five algorithms give
+  `diffusion.cpp`'s tokens for the same seed on small synthetic files. `--diffusion-alg-temp` and
+  `--diffusion-cfg-scale` are refused, since llama-diffusion-cli never uses them. `frink run` and
+  `frink-server` refuse these files and name the command (#1261).
+
 ### Changed
 
 - On Metal the prompt of an F32, F16 or BF16 model on the generic decoder runs on the same stack as
@@ -35,6 +43,11 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 - On Metal a prompt's chunk of one row runs on the same stack as a longer one. It ran on the host's
   norms and sums, so the last digits depended on where the prompt was cut, and a prompt with a
   cached prefix could differ from the same one without, where llama.cpp's own Metal does not (#1260).
+
+## [0.99.1] - 2027-01-02
+
+### Fixed
+
 - On Metal a model whose Q and K have both a bias and a norm could answer the same prompt
   differently from run to run, and with wrong tokens: the norm did not wait for the bias it reads.
   GLM-4.5 is built that way, and any other model that norms Q and K may be where its file has the

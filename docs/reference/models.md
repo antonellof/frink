@@ -142,6 +142,15 @@ These need their projector file and a CPU or Metal build. See
 
 The tokenizer can be WordPiece, Unigram (XLM-RoBERTa), SentencePiece or BPE.
 
+## Masked diffusion
+
+Only [`frink diffusion`](../CLI.md#masked-diffusion-frink-diffusion) runs these, on the CPU.
+
+| Models | Architecture |
+|---|---|
+| Dream | `dream` |
+| LLaDA | `llada` |
+
 ## Not supported
 
 | Models | Why |

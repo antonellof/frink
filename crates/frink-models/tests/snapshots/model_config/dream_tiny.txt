@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/dream_tiny.gguf
+config: REFUSED: architecture 'dream' requires unimplemented feature: architecture deferred from Frink text-generation scope: fills in masks over the whole text and has no next token to give: run it with `frink diffusion`
