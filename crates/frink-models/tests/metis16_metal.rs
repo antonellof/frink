@@ -101,7 +101,7 @@ const CASES: [MetalCase; 8] = [
     },
 ];
 
-/// The same of prompts in pieces, of 5, 5 and 2 tokens or of 20 and 20,
+/// The same of prompts in pieces, of 5, 5 and 2 tokens, of 20 and 20 or of 16,
 /// against libllama's answer to the same pieces.
 ///
 /// The limits are from before the first run of Frink too, and the goldens are
@@ -116,7 +116,12 @@ const CASES: [MetalCase; 8] = [
 /// | `metis16_gpu`, 40 | median | 1.0e-3 | 9.3e-4 |
 /// | `metis16_gpu`, 40, no tensor units | worst | 1.3e-2 | 1.3e-2 |
 /// | `metis16_gpu_q8`, 12 | worst | 7.6e-3 | 7.6e-3 |
-const PIECES: [(usize, MetalCase); 4] = [
+///
+/// The one of 1100 tokens by 16 is past the 1024 cells from which ggml-metal's
+/// attention goes by its tuning table (#1239): another number of keys at once
+/// for a head of 64. Its prompt is the first that libllama alone has a margin
+/// on, and its limits are from before Frink ran on it.
+const PIECES: [(usize, MetalCase); 5] = [
     (
         5,
         MetalCase {
@@ -135,6 +140,16 @@ const PIECES: [(usize, MetalCase); 4] = [
             prompt_row: [5.6e-3, 5.9e-3],
             worst_row: [9.1e-3, 1.1e-2],
             median_row: [7.3e-4, 7.8e-4],
+        },
+    ),
+    (
+        16,
+        MetalCase {
+            file: "metis16_gpu",
+            tokens: 1100,
+            prompt_row: [3.7e-3, 5.2e-3],
+            worst_row: [3.7e-3, 5.2e-3],
+            median_row: [6.9e-4, 9.0e-5],
         },
     ),
     (

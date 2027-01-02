@@ -24,6 +24,11 @@ of 20) and 600, whose answer has at least 8 different tokens and is the same in
 those batches as in one. `deepseek`'s choices of experts must pass
 `tools/oracle/choice_margin.py` for 12, 20 and 40 tokens as well.
 
+`--q8-bias` has its prompts of 12 and 40 tokens from the later rule of
+`tools/oracle/first_prompt.py` (12:5,5,2 20 40 600): on GitHub's virtual GPU one
+token of the 40-token answer fell the other way, where libllama's own two best
+logits are 3.7e-4 apart.
+
 Usage:
     PYTHONPATH=/path/to/llama.cpp/gguf-py \\
         python3 scripts/make_output_row_fixture.py OUT.gguf llama|deepseek [FLAG]

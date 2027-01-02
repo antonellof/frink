@@ -181,6 +181,7 @@ fn encode_prefill_dense_layer(
         AttnMask {
             sinks: resident.extras.sinks(),
             window: window_u32(layer.window),
+            first: 0,
             visible: None,
             blocks: None,
             more: None,
@@ -503,8 +504,16 @@ impl StackRun<'_> {
             })
             .max()
             .unwrap();
+        let rows: Vec<usize> = lanes.iter().map(|l| l.rows).collect();
+        // The layers past the last that writes K/V may have one row
+        // ([`OutputRows`]), behind which a longer batch may leave no room.
+        let attn = |l: &PrefillDenseLayerMetal<'_>| {
+            let of = |rows: &[usize]| answer_len(self.n_heads, l.q.rows / self.n_heads, rows);
+            of(&rows).max(of(&[1]))
+        };
         Ok(PrefillScratchCaps {
             batch,
+            attn: layers.iter().map(attn).max().unwrap(),
             hidden: hidden_dim,
             max_q: layers.iter().map(|l| l.q.rows).max().unwrap(),
             max_kv: layers

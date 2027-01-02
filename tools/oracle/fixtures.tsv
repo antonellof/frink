@@ -190,6 +190,7 @@ glm4_tiny                                match                        make_glm4_
 glm4moe_air_tiny                         match                        make_glm4moe_fixture.py OUT --no-qk-norm
 glm4moe_mrope_tiny                       match                        make_glm4moe_fixture.py OUT --mrope
 glm4moe_mtp_tiny                         match                        make_glm4moe_fixture.py OUT --mtp
+glm4moe_qk_bias_q8_tiny                  match                        make_qk_bias_norm_fixture.py OUT glm4moe
 glm4moe_tiny                             match                        make_glm4moe_fixture.py OUT
 glm5_next_dense_tiny                     match                        make_glm5_next_fixture.py OUT --dense
 glm5_next_mtp_tiny                       match                        make_glm5_next_fixture.py OUT --mtp
@@ -539,6 +540,7 @@ qwen2vl_mmproj_q8_0_tiny                 both-fail                    make_qwen2
 qwen2vl_mmproj_tiny                      both-fail                    make_qwen2vl_mmproj_fixture.py OUT  # an mmproj, not a text model; its oracle is libmtmd's image embeddings (goldens.tsv, kind mtmd)
 qwen2vl_sections_tiny                    match                        make_qwen2vl_mmproj_fixture.py OUT --text --sections 1,2,1,1 --freq-base 100
 qwen2vl_text_tiny                        match                        make_qwen2vl_mmproj_fixture.py OUT --text
+qwen3_qk_bias_q8_tiny                    match                        make_qk_bias_norm_fixture.py OUT qwen3
 qwen35_array_tiny                        match                        make_qwen35_fixture.py OUT --array
 qwen35_fused_q8_tiny                     match                        make_qwen35_fixture.py OUT --fused --q8
 qwen35_fused_tiny                        match                        make_qwen35_fixture.py OUT --fused

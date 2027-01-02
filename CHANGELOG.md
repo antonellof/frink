@@ -32,10 +32,18 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   and as on the CPU since #838. It ran on the whole prompt, which put the first logits a few
   thousandths from llama.cpp's own Metal. This concerns every model on the generic decoder: last
   digits move, so a token can change where two are nearly tied. The speed was not measured (#1260).
+- On Metal a model whose Q and K have both a bias and a norm could answer the same prompt
+  differently from run to run, and with wrong tokens: the norm did not wait for the bias it reads.
+  GLM-4.5 is built that way, and any other model that norms Q and K may be where its file has the
+  biases. In every version since 0.3.0; the CPU was right (#1262).
 - On Metal, the prompt of a quantized model with biases in its gated FFN (`ffn_gate.bias`,
   `ffn_up.bias`, `ffn_down.bias`) was computed without them: a wrong answer, and no message.
   Those layers now run one at a time, with their biases. In every version since 0.22.0; the CPU
   was right (#1257).
+- On Metal a prompt batch of fewer than 20 tokens attends in the steps of ggml-metal's vector kernel,
+  for heads 32, 64, 96, 128, 256 or 512 wide, with its table of sizes for a cache of 1024 cells
+  or more. It took the tiled kernel from 8 tokens on, and below that one that adds up in another
+  order. A token by itself and a batch in which each query has keys of its own are as before (#1239).
 - On Metal the residual streams of DeepSeek-V4, GLM-5.3-Flash, Xing 4.0, Hy4 and Hy4 Flash, and
   the kernels of Gemma 3n and Qwen4 around theirs, round and sum as ggml-metal's do, where some took
   a product and a sum in one rounding. On the small files they are tested with, Hy4, DeepSeek-V4,
