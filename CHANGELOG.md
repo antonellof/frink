@@ -32,6 +32,9 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
   and as on the CPU since #838. It ran on the whole prompt, which put the first logits a few
   thousandths from llama.cpp's own Metal. This concerns every model on the generic decoder: last
   digits move, so a token can change where two are nearly tied. The speed was not measured (#1260).
+- On Metal a prompt's chunk of one row runs on the same stack as a longer one. It ran on the host's
+  norms and sums, so the last digits depended on where the prompt was cut, and a prompt with a
+  cached prefix could differ from the same one without, where llama.cpp's own Metal does not (#1260).
 - On Metal a model whose Q and K have both a bias and a norm could answer the same prompt
   differently from run to run, and with wrong tokens: the norm did not wait for the bias it reads.
   GLM-4.5 is built that way, and any other model that norms Q and K may be where its file has the

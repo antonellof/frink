@@ -278,8 +278,11 @@ impl Decoder {
             let out_width = n_heads * v_head_dim;
 
             // Multi-layer dense prefill: one CB, activations stay on GPU.
+            // One row too: llama.cpp's graph has one set of kernels for a
+            // chunk of any length, so where a prompt is cut moves no bit
+            // that the choice by row count does not (#1260).
             #[cfg(feature = "metal")]
-            if use_metal_attn && frink_metal::few_row::takes_batch(batch_size) {
+            if use_metal_attn {
                 if let Some(arena) = metal_kv.as_mut() {
                     if let Some(metal_kvs) = arena.as_mut() {
                         if let Some(run_len) = self
@@ -387,7 +390,6 @@ impl Decoder {
             // It attends causally: a non-causal batch is the per-layer
             // arm's below.
             if use_metal_attn
-                && frink_metal::few_row::takes_batch(batch_size)
                 && !rows.non_causal()
                 && Self::metal_prefill_dense_layer_eligible(
                     layer,

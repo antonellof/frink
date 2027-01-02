@@ -436,9 +436,9 @@ impl StackRun<'_> {
         positions: &RopePositions<'_>,
     ) -> Result<PrefillScratchCaps, MetalError> {
         let (layers, batch, ple) = (self.layers, self.batch, self.ple);
-        // One row is one request's step in a continuous batch. A single
-        // sequence's own decode step has its own launch
-        // (`crate::few_row::takes_batch`, which its callers ask).
+        // One row is one request's step in a continuous batch, or a chunk
+        // of a prompt. A single sequence's own decode step has its own
+        // launch.
         assert!(batch > 0);
         assert!(!layers.is_empty());
         check_lanes(lanes, batch, positions)?;

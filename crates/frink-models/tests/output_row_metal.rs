@@ -278,10 +278,40 @@ fn a_float_prompt_is_as_few_submissions_as_a_quantized_one() {
     let prompt = common::engine_golden::aperiodic_prompt_of(512);
     for (file, want) in [("llama_gpu", 1), ("llama_gpu_q8", 2)] {
         let d = load(file);
-        for rows in [2, 12, 40, 512] {
+        for rows in [1, 2, 12, 40, 512] {
             let mut kv = d.config.new_kv_caches();
             let (n, _) = waits(|| d.forward_batch_last(&prompt[..rows], 0, &mut kv));
             assert_eq!(n, want, "{file}: {rows} rows");
+        }
+    }
+}
+
+/// Where a prompt is cut moves no bit of these F32 files: libllama's Metal
+/// answers each the same for all of these cuts, as its kernels for matrices
+/// this narrow do not go by the number of rows. Frink ran a chunk of one row
+/// on the host's norms and sums, up to 5e-5 from the same row in a longer one.
+///
+/// Sabotage: in `decoder/batch.rs`, ask `batch_size >= 2` before the stack and
+/// before the launch of one layer; red.
+#[test]
+#[ignore = "needs Metal"]
+fn where_a_prompt_is_cut_moves_no_bit() {
+    let _alone = alone();
+    let prompt: Vec<usize> = (1..=8).collect();
+    for file in ["mistral3", "exaone", "smollm3", "seed_oss", "ernie4_5"] {
+        let d = load(file);
+        let run = |cuts: &[usize]| {
+            let (mut kv, mut pos, mut out) = (d.config.new_kv_caches(), 0, vec![]);
+            for &rows in cuts {
+                out = d.forward_batch_last(&prompt[pos..pos + rows], pos, &mut kv);
+                pos += rows;
+            }
+            assert_eq!(pos, prompt.len());
+            out.iter().map(|x| x.to_bits()).collect::<Vec<u32>>()
+        };
+        let whole = run(&[8]);
+        for cuts in [&[3usize, 3, 2][..], &[7, 1], &[1, 1, 1, 1, 3, 1]] {
+            assert!(run(cuts) == whole, "{file}: {cuts:?}");
         }
     }
 }
