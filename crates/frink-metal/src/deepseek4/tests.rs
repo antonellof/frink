@@ -201,7 +201,7 @@ fn attention_reads_a_window_and_blocks_of_a_second_store() {
                 None::<f32>.into(),
                 mask,
                 auto,
-                false,
+                crate::kv_wire::MetalKvDtype::F16,
             )
             .unwrap();
             got = vec![out];

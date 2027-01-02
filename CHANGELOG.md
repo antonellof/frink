@@ -21,6 +21,10 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ### Fixed
 
+- On Metal a prompt batch of fewer than 20 tokens attends in the steps of ggml-metal's vector kernel,
+  for heads 32, 64, 96, 128, 256 or 512 wide, with its table of sizes for a cache of 1024 cells
+  or more. It took the tiled kernel from 8 tokens on, and below that one that adds up in another
+  order. A token by itself and a batch in which each query has keys of its own are as before (#1239).
 - On Metal the residual streams of DeepSeek-V4, GLM-5.3-Flash, Xing 4.0, Hy4 and Hy4 Flash, and
   the kernels of Gemma 3n and Qwen4 around theirs, round and sum as ggml-metal's do, where some took
   a product and a sum in one rounding. On the small files they are tested with, Hy4, DeepSeek-V4,
