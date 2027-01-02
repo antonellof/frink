@@ -22,6 +22,7 @@ grew its own names, and `docs/CLI.md` is 1400+ lines describing them.
   | `llama-bench` | `frink bench` |
   | `llama-quantize` | `frink quantize` |
   | `llama-perplexity` | `frink perplexity` |
+  | `llama-diffusion-cli` | `frink diffusion` |
 
 - `llama-server` flags and its `LLAMA_ARG_*` environment variables are
   accepted. Frink's own `FRINK_*` names stay as aliases.

@@ -19,6 +19,14 @@ Older releases: [0.50 to 0.69](docs/changelog/0.50-0.69.md),
 
 ## [Unreleased]
 
+### Added
+
+- `frink diffusion`, llama.cpp's `llama-diffusion-cli`, runs Dream (`dream`) and LLaDA (`llada`), text
+  models that fill in an answer of masks, on the CPU. Both schedules and all five algorithms give
+  `diffusion.cpp`'s tokens for the same seed on small synthetic files. `--diffusion-alg-temp` and
+  `--diffusion-cfg-scale` are refused, since llama-diffusion-cli never uses them. `frink run` and
+  `frink-server` refuse these files and name the command (#1261).
+
 ### Fixed
 
 - On Metal a prompt batch of fewer than 20 tokens attends in the steps of ggml-metal's vector kernel,

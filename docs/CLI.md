@@ -1072,6 +1072,68 @@ an `n_batch` split, and the output head runs at every position.
 KL-divergence are not implemented. Metal and CUDA perplexity is
 unevidenced.
 
+## Masked diffusion (`frink diffusion`)
+
+llama.cpp's `llama-diffusion-cli`, for the text models that start from
+an answer of masks and fill it in: Dream (`dream`) and LLaDA (`llada`).
+
+```bash
+frink diffusion -m dream.gguf -p "Write a haiku" -ub 512 \
+    --diffusion-eps 0.001 --diffusion-steps 256 --diffusion-visual
+frink diffusion -m llada.gguf -p "Write a haiku" -ub 512 \
+    --diffusion-block-length 32 --diffusion-steps 256
+```
+
+- `-ub N` is the length of prompt and answer together (default 512).
+  Every step reads all of it. `-b` must be at least as large.
+- Exactly one of `--diffusion-eps F`, which fills in the whole answer at
+  once, and `--diffusion-block-length N`, which goes block by block.
+  With blocks, `-ub` must be a multiple of `N`, and the steps a multiple
+  of the number of blocks.
+- `--diffusion-steps N` (default 128), `--diffusion-algorithm 0..4`
+  (origin, entropy, margin, random, confidence; default 4),
+  `--diffusion-add-gumbel-noise F` (on unless 0), `--temp` (0.8),
+  `--top-k` (40), `--top-p` (0.95), `-s`/`--seed`, `-c`, `-t`, `-f`,
+  `--no-escape` and `-sys` are llama-diffusion-cli's. `--diffusion-visual`
+  shows the answer as it fills in. The answer goes to stdout, the
+  progress to stderr.
+- `--no-cnv` takes the prompt without the chat template. It is Frink's:
+  llama-diffusion-cli always applies one.
+
+Same arguments and seed, same answer as llama-diffusion-cli built on
+Ubuntu 24.04 for x86-64, which the tests hold on small synthetic files;
+no real checkpoint was compared. Two things differ between builds of
+llama.cpp itself:
+
+- With `--diffusion-eps`, how many masks a step fills in is a truncated
+  product, and a compiler that fuses its multiplication and subtraction
+  gets another number now and then. llama.cpp's README runs Dream with
+  `--diffusion-eps 0.001 --diffusion-steps 256`, and there one count
+  differs. So a run with the same seed can differ on a Mac from a
+  llama-diffusion-cli built on that Mac.
+- One random number in 2^25 rounds up to 1 with a Mac's C++ library and
+  stays below it on Linux. Frink does as Linux.
+
+What differs on purpose:
+
+- `--diffusion-alg-temp` and `--diffusion-cfg-scale` are refused for any
+  value but 0. llama-diffusion-cli reads both and never uses them.
+- Where llama-diffusion-cli aborts (both schedules or none, lengths or
+  steps that do not divide, a file without a mask token), Frink gives an
+  error. So it does for a NaN among the logits it draws from, where
+  llama-diffusion-cli goes on.
+- `frink run` and `frink-server` refuse these files and name this
+  command. llama-completion runs them, one token at a time and each
+  without sight of the others, and writes text that means nothing.
+
+These models run on the CPU, on every build, and the command says so as
+it starts. As in `frink run`, an offload asked for by name is refused:
+`-ngl` with a number over 0 or `all`, or `-dev` with a GPU. The logits of
+every position are kept for the whole run in one buffer, `-ub` times the
+vocabulary in `f32`: some 300 MB for 512 positions and 150 000 tokens.
+
+LLaDA-MoE (`llada-moe`) and RND1 (`rnd1`) are not run yet (#1261).
+
 ## Quantize (`frink quantize`)
 
 Writes a `Q8_0`, `Q4_0`, `Q4_K_S`, `Q4_K_M`, `Q5_K_S`, `Q5_K_M` or
@@ -1818,7 +1880,7 @@ caches, lengths re-read from the KV, finite rates) refuse a bad row.
 ## One model at a time
 
 Every command that loads weights (`run`, `bench -m`, `batched-bench`,
-`perplexity`, `quant-sensitivity`, `smoke`, `run-kimi`, the per-backend
+`perplexity`, `diffusion`, `quant-sensitivity`, `smoke`, `run-kimi`, the per-backend
 children of `verify` and `layer-divergence`, and `frink-server`)
 registers itself, and stops when another frink process already holds a
 model, since two instances fight over the same cores;
