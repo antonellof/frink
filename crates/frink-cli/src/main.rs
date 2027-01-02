@@ -399,7 +399,7 @@ enum Commands {
         #[arg(long)]
         chunks: Option<usize>,
     },
-    /// Text from a model that fills in masks (`dream`, `llada`),
+    /// Text from a model that fills in masks (`dream`, `llada`, `llada-moe`, `rnd1`),
     /// llama.cpp's `llama-diffusion-cli`.
     Diffusion(Box<diffusion::DiffusionArgs>),
     /// Find the layer where a GPU backend starts disagreeing with the

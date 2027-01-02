@@ -53,7 +53,7 @@
 use frink_core::cache::{KvCache, PagedKvCache, PagedStoreExhausted, SharedPagedKv};
 use frink_core::par;
 
-use super::embd_rows::{BatchRows, EmbdPositions, RowAttention};
+use super::embd_rows::{BatchRows, RowAttention};
 use super::layer_taps::{LayerTapError, TappedBatch};
 use super::multi_seq::LaneRows;
 use super::{Decoder, MultiSeqKv};
@@ -512,7 +512,7 @@ impl Decoder {
         start_pos: usize,
         kv_caches: &mut [KvCache],
     ) -> Result<Vec<Vec<f32>>, String> {
-        let rows = BatchRows::Embd(self.token_rows(rows, start_pos)?);
+        let rows = BatchRows::Embd(self.token_rows(rows, start_pos, RowAttention::Causal)?);
         Ok(par::on_workers(move || {
             let mut no_taps = super::layer_taps::LayerTaps::new(&[]);
             self.forward_hidden_batch_tapped(rows, kv_caches, false, &mut no_taps, None)
@@ -546,8 +546,9 @@ impl Decoder {
     /// attending as `attention` says: what an embedding model over this
     /// decoder's layers pools (`crate::models::llama_embed`).
     ///
-    /// A non-causal text goes in as embedding rows, the batch that can
-    /// see ahead (`super::embd_rows`), and is refused where that is.
+    /// A non-causal text goes in as rows that stand for its tokens, the
+    /// batch that can see ahead ([`Self::token_rows`]), and is refused
+    /// where that is.
     pub(crate) fn hidden_rows(
         &self,
         tokens: &[usize],
@@ -561,7 +562,7 @@ impl Decoder {
         }
         par::on_workers(move || {
             let data = self.embed_tokens(tokens, |b| b);
-            let rows = self.embd_rows(&data, EmbdPositions::Run(0), attention)?;
+            let rows = self.token_rows(&data, 0, attention)?;
             let mut no_taps = super::layer_taps::LayerTaps::new(&[]);
             Ok(self.forward_hidden_batch_tapped(
                 BatchRows::Embd(rows),

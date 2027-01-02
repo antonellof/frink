@@ -27,16 +27,6 @@ pub(crate) fn load(file: &ShardedGguf) -> Result<DiffusionModel, LoadError> {
     })?;
     let view = DiffusionModel::without(&view, |name| name == "output.bias")?;
     let config = ModelConfig::from_gguf(&view)?;
-    // `:38` makes `attn_output` a square matrix.
-    let heads = config.n_heads * config.head_dim;
-    if heads != config.hidden_dim {
-        return Err(LoadError::UnsupportedFeature(
-            ARCH.into(),
-            format!(
-                "its heads are {heads} wide together, and dream.cpp:38 wants the model's width {}",
-                config.hidden_dim
-            ),
-        ));
-    }
+    DiffusionModel::heads_fill_the_width(ARCH, "dream.cpp:38", &config)?;
     DiffusionModel::load(file, ARCH, &view, config)
 }

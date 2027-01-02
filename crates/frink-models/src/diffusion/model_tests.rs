@@ -1,5 +1,5 @@
-//! `dream` and `llada` against libllama (`src/models/dream.cpp`, `llada.cpp`
-//! at `447c7e64`): every row of one pass, and whole runs of the loop.
+//! The masked-diffusion models against libllama (`src/models/dream.cpp`,
+//! `llada.cpp`, `llada-moe.cpp` and `rnd1.cpp` at `447c7e64`): every row of one pass, and whole runs of the loop.
 //!
 //! The goldens are `tools/oracle/diffusion_ref.cpp`'s, which CI regenerates.
 //! The fixtures (`scripts/make_diffusion_text_fixture.py`) hold large values
@@ -51,6 +51,11 @@ fn every_row_of_a_pass_is_libllamas() {
         ("dream_tied", &masked, 1, golden!("dream_tied_24"), 1.9e-3),
         ("llada", &masked, 1, golden!("llada_24"), 2.3e-4),
         ("llada", &long, 7, golden!("llada_300"), 1.4e-2),
+        ("llada_moe", &masked, 1, golden!("llada_moe_24"), 8.0e-5),
+        ("llada_moe", &long, 7, golden!("llada_moe_300"), 2.8e-4),
+        ("rnd1", &masked, 1, golden!("rnd1_24"), 1.4e-4),
+        ("rnd1", &long, 7, golden!("rnd1_300"), 8.1e-4),
+        ("rnd1_tied", &masked, 1, golden!("rnd1_tied_24"), 6.7e-4),
     ] {
         let model = model(name);
         let mut rows = Vec::new();
@@ -85,7 +90,7 @@ fn every_row_of_a_pass_is_libllamas() {
 /// those of the whole text at once. 300 rows are four parts, the last of 108.
 #[test]
 fn a_long_text_s_logits_are_one_product_s_in_one_buffer() {
-    for name in ["dream", "dream_tied", "llada"] {
+    for name in ["dream", "dream_tied", "llada", "llada_moe", "rnd1"] {
         let model = model(name);
         let mut rows = Vec::new();
         model.logits(&aperiodic(), &mut rows).expect("a pass");
@@ -115,6 +120,14 @@ fn whole_runs_over_a_model_are_llama_cpps() {
         (
             "llada",
             include_str!("../../tests/fixtures/diffusion/llada_runs.txt"),
+        ),
+        (
+            "llada_moe",
+            include_str!("../../tests/fixtures/diffusion/llada_moe_runs.txt"),
+        ),
+        (
+            "rnd1",
+            include_str!("../../tests/fixtures/diffusion/rnd1_runs.txt"),
         ),
     ] {
         let model = model(name);
@@ -153,6 +166,36 @@ fn a_file_llama_cpp_does_not_run_is_refused_by_name() {
             2,
             "heads are 32 wide",
         ),
+        (
+            "llada_moe",
+            "llada-moe.attention.head_count",
+            2,
+            "heads are 32 wide",
+        ),
+        (
+            "llada_moe",
+            "llada-moe.expert_count",
+            0,
+            "expert_count is 0",
+        ),
+        (
+            "llada_moe",
+            "llada-moe.expert_used_count",
+            0,
+            "expert_used_count is 0",
+        ),
+        (
+            "rnd1",
+            "rnd1.expert_used_count",
+            0,
+            "expert_used_count is 0",
+        ),
+        (
+            "rnd1",
+            "rnd1.rope.dimension_count",
+            8,
+            "turns 8 of a head's 24",
+        ),
     ] {
         let keys = [(key.to_string(), GgufValue::U32(value))];
         let changed = file(name)
@@ -160,6 +203,17 @@ fn a_file_llama_cpp_does_not_run_is_refused_by_name() {
             .expect("a view");
         let refused = DiffusionModel::from_gguf(&changed).err().expect(why);
         assert!(refused.to_string().contains(why), "{refused}");
+    }
+    // A generating graph of the same layers does without these norms. Of the
+    // heads, `llada-moe.cpp:23` requires its own and `rnd1.cpp` does not.
+    for (name, norm) in [
+        ("llada_moe", "blk.1.attn_q_norm.weight"),
+        ("rnd1", "blk.0.attn_k_norm.weight"),
+        ("llada_moe", "output.weight"),
+    ] {
+        let changed = DiffusionModel::without(&file(name), |n| n == norm).expect("a view");
+        let refused = DiffusionModel::from_gguf(&changed).err().expect(norm);
+        assert!(refused.to_string().contains(norm), "{refused}");
     }
     let refused = DiffusionModel::from_gguf(&file("qwen2moe"));
     assert!(refused.err().unwrap().to_string().contains("dream, llada"));
@@ -170,10 +224,10 @@ fn a_file_llama_cpp_does_not_run_is_refused_by_name() {
 /// its reason says where to go.
 #[test]
 fn every_other_command_is_told_where_these_models_run() {
-    for arch in ["dream", "llada"] {
+    for arch in ["dream", "llada", "llada-moe", "rnd1"] {
         assert!(is_diffusion_arch(arch));
         let refused = crate::engine_factory::select_engine_kind(arch).unwrap_err();
         assert!(refused.to_string().contains("frink diffusion"), "{refused}");
     }
-    assert!(!is_diffusion_arch("llada-moe") && !is_diffusion_arch("qwen2"));
+    assert!(!is_diffusion_arch("qwen2"));
 }

@@ -17,7 +17,7 @@ use frink_models::GgufTokenizer;
 
 #[derive(clap::Args, Debug)]
 pub struct DiffusionArgs {
-    /// GGUF of a masked-diffusion text model (`dream`, `llada`).
+    /// GGUF of a masked-diffusion text model (`dream`, `llada`, `llada-moe`, `rnd1`).
     #[arg(short = 'm', long)]
     pub model: String,
 
