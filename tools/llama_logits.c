@@ -681,6 +681,10 @@ static int cmd_logits(const char * model_path, const char * out_path, int n_toke
         return 1;
     }
 
+    char arch[64] = {0};
+    llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
+    const bool every_row = strcmp(arch, "cogvlm") == 0;
+
     struct llama_batch batch = llama_batch_init((int32_t) n_tokens, 0, 1);
     for (size_t i = 0; i < (size_t) n_tokens; i++) {
         batch.token[i]     = tokens[i];
@@ -688,8 +692,11 @@ static int cmd_logits(const char * model_path, const char * out_path, int n_toke
         batch.n_seq_id[i]  = 1;
         batch.seq_id[i][0] = 0;
         // Only the last position's logits are wanted; asking for all of
-        // them would allocate n_tokens*n_vocab floats for nothing.
-        batch.logits[i]    = (i + 1 == (size_t) n_tokens);
+        // them would allocate n_tokens*n_vocab floats for nothing. But
+        // `cogvlm.cpp` picks no output rows (it has no `inp_out_ids`), and
+        // llama.cpp copies its answer from the first row on: asked for the
+        // last row alone it returns the first one's (ADR 0009, #1254).
+        batch.logits[i]    = every_row || (i + 1 == (size_t) n_tokens);
     }
     batch.n_tokens = (int32_t) n_tokens;
 
@@ -700,8 +707,6 @@ static int cmd_logits(const char * model_path, const char * out_path, int n_toke
     // starts from a token of its own (tools/completion/completion.cpp:527).
     // By name: `llama_model_has_encoder` is also true of the EAGLE-3 and
     // DFlash draft heads, whose encoder reads features and not a prompt.
-    char arch[64] = {0};
-    llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch));
     int prompt_rc = 0;
     if (strcmp(arch, "t5") == 0) {
         prompt_rc = llama_encode(ctx, batch);
@@ -785,6 +790,9 @@ static int cmd_logits(const char * model_path, const char * out_path, int n_toke
 
     print_reference_identity();
     printf("n_vocab %d\n", n_vocab);
+    if (every_row) {
+        printf("asked for every row\n");
+    }
 
     llama_batch_free(batch);
     llama_free(ctx);

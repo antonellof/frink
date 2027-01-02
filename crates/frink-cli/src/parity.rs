@@ -219,7 +219,24 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
         );
     }
 
-    let references = collect_references(&dumpers, &path, &tokens, frink_logits.len())?;
+    // ONE value, read below by the DRIFT message too.
+    let gguf = frink_gguf::GgufFile::open(&path).ok();
+    let gathers_no_row = gguf
+        .as_ref()
+        .and_then(|f| f.metadata_str("general.architecture"))
+        .and_then(|arch| {
+            frink_models::models::ArchFacts::of(arch)
+                .topology
+                .keeps_every_row
+        });
+    let references =
+        collect_references(&dumpers, &path, &tokens, frink_logits.len(), gathers_no_row)?;
+    if let Some(graph) = gathers_no_row {
+        println!(
+            "llama.cpp was asked for every row of the prompt and the last is compared: {graph} \
+             picks no output rows, so asked for the last alone it returns the first row's (#1254)"
+        );
+    }
 
     // Dumped BEFORE the verdict is computed, so a run that ends in the
     // `bail!` below still leaves the evidence behind. The whole reason
@@ -245,7 +262,6 @@ pub fn run(args: ParityArgs) -> anyhow::Result<()> {
 
     // ONE value, read by the DRIFT message and by the uncalibrated
     // fallback of the WRONG line. Deriving it twice was #109.
-    let gguf = frink_gguf::GgufFile::open(&path).ok();
     let quant = DominantQuant::of(gguf.as_ref().map_or(&[][..], |f| &f.tensors));
 
     let band = Band::measure(&ref_logits, &frink_logits, &quant);

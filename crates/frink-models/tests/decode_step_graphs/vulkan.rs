@@ -108,7 +108,11 @@ const MIN_SERVED: usize = 49;
 ///   `llama_q2k` and the others there.
 /// - `llama_gpu_q8`: a Q8_0 head, as `qwen3_qk_bias_q8`.
 /// - `deepseek_gpu_q8`: routed experts, as `glm4moe_qk_bias_q8`.
+/// - `paddleocr_gpu_q8`, `cogvlm_gpu_q8`: a Q8_0 head, as `llama_gpu_q8`.
+/// - `deepseek2_ocr_gpu_q8`: routed experts, as `deepseek_gpu_q8`.
 pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
+    "cogvlm_gpu_q8",
+    "deepseek2_ocr_gpu_q8",
     "deepseek_gpu_q8",
     "gemma_kv_q8",
     "glm4moe_qk_bias_q8",
@@ -122,6 +126,7 @@ pub const KNOWN_VULKAN_DIVERGENCES: &[&str] = &[
     "llama_q51",
     "llama_q5k",
     "llama_q6k",
+    "paddleocr_gpu_q8",
     "plamo2_q8_out",
     "quark_q8",
     "quark_wide_q8",

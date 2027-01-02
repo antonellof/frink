@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/cogvlm_no_visexp_tiny.gguf
+config: REFUSED: architecture 'cogvlm' requires unimplemented feature: blk.0.vis_attn_qkv.weight is absent; cogvlm.cpp:33 creates it REQUIRED for `cogvlm`, so libllama refuses the file rather than run without it

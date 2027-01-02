@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/deepseek2_ocr_base_tiny.gguf
+config: REFUSED: architecture 'deepseek2-ocr' requires unimplemented feature: `deepseek2-ocr.rope.freq_base` is 500: the graph asserts 10000 (deepseek2ocr.cpp:77-92, deepseek2.cpp:479)

@@ -12,6 +12,8 @@
 //! layout (`llama-model.cpp:4084-4087` at `752103e9`). `qwen2vl` answers
 //! MROPE and `qwen3vl`, `qwen3vlmoe`, `qwen35` and `qwen35moe` IMROPE
 //! whatever the file says (`:4070-4082`), and read the sections REQUIRED.
+//! `paddleocr` answers MROPE too; its read is optional, and a file without
+//! them aborts in ggml.
 //!
 //! # What a text position rotates
 //!

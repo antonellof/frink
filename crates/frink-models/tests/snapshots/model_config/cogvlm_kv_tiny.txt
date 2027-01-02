@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/cogvlm_kv_tiny.gguf
+config: REFUSED: architecture 'cogvlm' requires unimplemented feature: `cogvlm.attention.head_count_kv` is not the head count: the graph reads one K and V head for each Q head (cogvlm.cpp:123-128)

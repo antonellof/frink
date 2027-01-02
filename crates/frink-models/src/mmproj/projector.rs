@@ -332,6 +332,11 @@ mod tests {
             "minicpmv4_7",
             "minicpm_ocr_1_0",
             "muse-spark-audio",
+            // Their text models run (#1254).
+            "paddleocr",
+            "cogvlm",
+            "deepseekocr",
+            "deepseekocr2",
         ] {
             assert_eq!(
                 classify(sibling),

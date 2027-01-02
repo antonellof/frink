@@ -92,6 +92,7 @@ config: ModelConfig {
         },
     ),
     skip_stream: false,
+    keeps_every_row: None,
     parallel_ssm: false,
     swa_chunked: false,
     weightless_qk_norm: Off,

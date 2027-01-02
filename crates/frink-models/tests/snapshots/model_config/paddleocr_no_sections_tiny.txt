@@ -1,0 +1,2 @@
+fixture: crates/frink-models/tests/fixtures/paddleocr_no_sections_tiny.gguf
+config: REFUSED: architecture 'paddleocr' requires unimplemented feature: `paddleocr.rope.dimension_sections` is absent: src/models/ernie4-5.cpp:5; llama-model.cpp:3648-3650; ggml-cpu/ops.cpp:6572 reads it REQUIRED

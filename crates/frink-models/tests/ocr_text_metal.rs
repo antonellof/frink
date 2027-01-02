@@ -290,22 +290,30 @@ fn a_prompt_in_pieces_is_llama_cpps_own_metal() {
     hold_pieces_to_libllamas_metal(&PIECES, load, metal_limit);
 }
 
-/// One wait for a batch of any size from two rows, and for a token: a prompt
-/// fed to the decode stack token by token, or left to the host, can answer
-/// within the limits too.
+/// PaddleOCR-VL's and CogVLM's layers are one wait for a batch of any size from
+/// two rows, and for a token: a prompt fed to the decode stack token by token,
+/// or left to the host, can answer within the limits too. The head after a
+/// batch is a second wait where it is Q8_0, and where CogVLM's F16 one reads
+/// more rows than the host multiplies. DeepSeek-OCR's routed layer waits for
+/// its experts on the host, as every layer with a shared expert.
 #[test]
 #[ignore = "needs Metal"]
-fn a_batch_is_one_submission() {
+fn the_layers_of_a_batch_are_one_submission() {
     let _alone = alone();
     let prompt = common::engine_golden::aperiodic_prompt_of(513);
-    for case in CASES.iter().filter(|c| c.tokens == 12) {
-        let d = load(case.file);
-        for rows in [2, 5, 12, 40, 512] {
+    for (file, head) in [
+        ("paddleocr_gpu", [0, 0, 0, 0, 0]),
+        ("paddleocr_gpu_q8", [1, 1, 1, 1, 1]),
+        ("cogvlm_gpu", [0, 0, 0, 1, 1]),
+        ("cogvlm_gpu_q8", [1, 1, 1, 1, 1]),
+    ] {
+        let d = load(file);
+        for (rows, head) in [2, 5, 12, 40, 512].into_iter().zip(head) {
             let mut kv = d.config.new_kv_caches();
             let (n, _) = waits(|| d.forward_batch_last(&prompt[..rows], 0, &mut kv));
-            assert_eq!(n, 1, "{}: {rows} rows", case.file);
+            assert_eq!(n, 1 + head, "{file}: {rows} rows");
             let (n, _) = waits(|| d.forward_token(prompt[rows], rows, &mut kv));
-            assert_eq!(n, 1, "{}: a token after {rows}", case.file);
+            assert_eq!(n, 1, "{file}: a token after {rows}");
         }
     }
 }

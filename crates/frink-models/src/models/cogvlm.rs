@@ -18,10 +18,10 @@
 //! **Which row libllama returns.** The graph never picks the rows that were
 //! asked for (it has no `inp_out_ids`), and `llama_context::decode` copies its
 //! answer from the first row on. So a prompt whose last row alone is asked for
-//! gets its FIRST row's logits: on the three files of
-//! `tests/ocr_text_graphs.rs` the answer is that of the first token alone to
-//! 8e-6, and up to 27 from that of the same prompt with every row asked for,
-//! or fed token by token, which agree to 3e-4. Frink answers with the row that
+//! gets its FIRST row's logits: on four files, two on libllama's CPU and two on
+//! its Metal, the answer is that of the first token alone to 8e-6, and 15 to 27
+//! from that of the same prompt with every row asked for, or fed token by
+//! token, which agree to 3e-4. Frink answers with the row that
 //! was asked for (ADR 0009); its goldens are taken with every row asked for.
 //! The last FFN and the head run on every row here too
 //! (`TopologyFacts::keeps_every_row`): another batch size is another kernel.
