@@ -1,0 +1,97 @@
+[
+ {
+  "args": [
+   "-p",
+   "Say hi",
+   "-ub",
+   "64",
+   "--diffusion-block-length",
+   "16",
+   "--diffusion-steps",
+   "16",
+   "--seed",
+   "7"
+  ],
+  "answer": "DDDDD>>>^  L1DD[ZZG>LL[[[3[[`v>k$$3"
+ },
+ {
+  "args": [
+   "-p",
+   "two\\nlines  here",
+   "-sys",
+   "Be brief",
+   "-ub",
+   "96",
+   "--diffusion-eps",
+   "0.001",
+   "--diffusion-steps",
+   "32",
+   "--seed",
+   "9",
+   "--diffusion-algorithm",
+   "1",
+   "--temp",
+   "0.6",
+   "--top-k",
+   "5",
+   "--top-p",
+   "0.8"
+  ],
+  "answer": ">}X>>>N>[[>3>D1_v]>L!6,>>!>DD$3>>3II>BBg"
+ },
+ {
+  "args": [
+   "-p",
+   "a</s>b<mask>c",
+   "-ub",
+   "48",
+   "--diffusion-eps",
+   "0.1",
+   "--diffusion-steps",
+   "9",
+   "--seed",
+   "3",
+   "--diffusion-algorithm",
+   "0",
+   "--top-k",
+   "0",
+   "--top-p",
+   "1"
+  ],
+  "answer": "De>_,{L8K>11FL[>1!"
+ },
+ {
+  "args": [
+   "-p",
+   "x",
+   "-ub",
+   "512",
+   "--diffusion-eps",
+   "0.001",
+   "--top-k",
+   "1",
+   "--seed",
+   "1"
+  ],
+  "answer": "DD`DDDDDD."
+ },
+ {
+  "args": [
+   "-p",
+   "noise",
+   "-ub",
+   "64",
+   "--diffusion-block-length",
+   "64",
+   "--diffusion-steps",
+   "8",
+   "--seed",
+   "5",
+   "--diffusion-algorithm",
+   "3",
+   "--diffusion-add-gumbel-noise",
+   "1"
+  ],
+  "answer": "DN>3N3>.33t33Z>~\n3^z>>3[[N1I!Xx7#"
+ }
+]

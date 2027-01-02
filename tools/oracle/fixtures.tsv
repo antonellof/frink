@@ -118,6 +118,8 @@ dflash_target_tiny                       match                        make_dflas
 dots3note_mtp_tiny                       match                        make_dots3note_fixture.py OUT --mtp
 dots3note_tied_tiny                      match                        make_dots3note_fixture.py OUT --tied
 dots3note_tiny                           match                        make_dots3note_fixture.py OUT
+dream_tied_tiny                          refused                      make_diffusion_text_fixture.py OUT dream --tied  # only `frink diffusion` is to run it (#1261); the decode libllama is asked for here forgets every token before the last
+dream_tiny                               refused                      make_diffusion_text_fixture.py OUT dream  # only `frink diffusion` is to run it (#1261); the decode libllama is asked for here forgets every token before the last
 dspark_bonus_draft_tiny                  both-fail                    make_dflash_fixture.py OUT --dspark bonus  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dspark_confidence_draft_tiny             both-fail                    make_dflash_fixture.py OUT --dspark confidence  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
 dspark_masks_draft_tiny                  both-fail                    make_dflash_fixture.py OUT --dspark masks --window 3  # a draft head, not a decoder, which libllama will not load alone either: tests/dflash_graphs.rs holds it to libllama through scripts/dflash_reference.cpp
@@ -310,6 +312,8 @@ llama_gpu_one_layer_tiny                 match                        make_outpu
 llama_gpu_q8_bias_tiny                   match                        make_output_row_fixture.py OUT llama --q8-bias
 llama_gpu_q8_tiny                        match                        make_output_row_fixture.py OUT llama --q8
 llama_gpu_tiny                           match                        make_output_row_fixture.py OUT llama
+llada_text_tiny                          refused                      make_diffusion_text_fixture.py OUT llada --text  # as `llada_tiny`
+llada_tiny                               refused                      make_diffusion_text_fixture.py OUT llada  # only `frink diffusion` is to run it (#1261); the decode libllama is asked for here forgets every token before the last
 metis16_gpu_q8_tiny                      match                        make_metis16_fixture.py OUT --gpu-q8
 metis16_gpu_tiny                         match                        make_metis16_fixture.py OUT --gpu
 metis16_no_attention_tiny                both-fail                    make_metis16_fixture.py OUT --no-attention  # refusal evidence: metis16.cpp:45-47 throws without an attention layer

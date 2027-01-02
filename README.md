@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/antonellof/frink/main/scripts/insta
 
 This installs `frink` and `frink-server` into `~/.local/bin`, for macOS
 arm64 (Metal) and Linux x86_64 (CPU). `FRINK_INSTALL_DIR` changes the
-folder and `FRINK_VERSION=v0.99.0` pins a version.
+folder and `FRINK_VERSION=v0.99.1` pins a version.
 
 With Cargo, choose the backend as a feature: `metal`, `cuda`, or none
 for the CPU.
