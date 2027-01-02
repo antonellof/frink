@@ -5,7 +5,7 @@
 use super::*;
 use frink_models::text_specials::TextSpecials;
 
-pub(super) fn apply_escapes(s: &str) -> String {
+pub(crate) fn apply_escapes(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {

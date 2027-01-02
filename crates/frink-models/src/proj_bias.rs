@@ -79,7 +79,8 @@ pub enum Presence {
 /// is `phi2.cpp:22` (REQUIRED, `:136`), `phimoe.cpp:23` (REQUIRED),
 /// `qwen2.cpp:27` (optional, `:147-148`), `gpt2.cpp:25` (optional,
 /// `:144-145`, since `ee467158`), every one a `crate::models` row, and
-/// `qwen2vl` / `dream` / `wavtokenizer-dec` on no engine here.
+/// `qwen2vl` / `wavtokenizer-dec` on no engine here, and `dream`, whose
+/// graph never adds it (`crate::models::dream`).
 pub fn output_presence(arch: &str) -> Option<Presence> {
     crate::models::ArchFacts::of(arch).tensors.output_bias
 }

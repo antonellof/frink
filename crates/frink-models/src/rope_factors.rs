@@ -80,7 +80,7 @@
 //! | `pangu-embedded` | `:41-46` | by scaling type | `nullptr` `:91-100` | **unread** |
 //! | `falcon-h1` | `:97` | `rope_freqs` | `nullptr` `:142-145` | **unread** |
 //! | `refact` | `:42-48` | by scaling type | no RoPE (ALiBi) | **unread** |
-//! | `llada` | `:46` | | `nullptr` `:99-102` | not served |
+//! | `llada` | `:46` | `rope_freqs` | `nullptr` `:62-68` | **unread** (`crate::models::llada`) |
 //! | `cogvlm` | `:36` | | `ggml_rope`, no factors `:116-117` | not served |
 //! | `minicpm3` | `:54-55` | LongRoPE pair | `get_rope_factors`, through `build_rope` `:165-171` | applied, on the MLA engine (`crate::mla_longrope`) |
 //! | `gemma4`, `gemma4-assistant` | `:96`, `:68` | | full layers only | own loader |

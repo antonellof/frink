@@ -31,8 +31,8 @@ use engines::{
 };
 use frink_models::text_loop::{TextLoop, TextOut};
 use frink_models::tokenizer::StopTokens;
-pub(crate) use prompt::check_vocab;
 use prompt::*;
+pub(crate) use prompt::{apply_escapes, check_vocab};
 
 /// The tokens that end this run: none under `--ignore-eos`.
 fn run_stops(args: &InferArgs, model: &StopTokens) -> StopTokens {
@@ -465,7 +465,7 @@ fn apply_backend_env(args: &InferArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn seed_from_args(seed: i64) -> u64 {
+pub(crate) fn seed_from_args(seed: i64) -> u64 {
     if seed < 0 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
